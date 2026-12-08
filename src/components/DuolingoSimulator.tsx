@@ -1,0 +1,805 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  RotateCcw,
+  Volume2,
+  Volume1,
+  ArrowRight,
+  Link2,
+} from 'lucide-react';
+import {
+  LessonChallenge,
+  LexiconEntry,
+  SIMULATOR_LESSONS,
+} from '../core/bilingualData';
+import {
+  evaluateAnswer,
+  fetchAiFallbackSuggestion,
+  solveChallenge,
+  SolverSuggestion,
+} from '../core/solverEngine';
+import { AutoSuggestPopup } from './AutoSuggestPopup';
+import { ExtensionSettings } from './ExtensionToolbarPopup';
+
+interface DuolingoSimulatorProps {
+  settings: ExtensionSettings;
+  customEntries: LexiconEntry[];
+  activeLessonIndex: number;
+  onSelectLessonIndex: (idx: number) => void;
+  onAddCustomEntry: (en: string, it: string, note?: string) => void;
+  onCopied: (text: string) => void;
+}
+
+const ITALIAN_ACCENTS = ['à', 'è', 'é', 'ì', 'ò', 'ù'];
+
+export function DuolingoSimulator({
+  settings,
+  customEntries,
+  activeLessonIndex,
+  onSelectLessonIndex,
+  onAddCustomEntry,
+  onCopied,
+}: DuolingoSimulatorProps) {
+  const lessons = SIMULATOR_LESSONS[settings.direction];
+  const baseChallenge: LessonChallenge =
+    lessons[activeLessonIndex] ?? lessons[0];
+
+  // For the 7th "unknown_or_custom" lesson, allow editing the prompt directly to test ANY sentence
+  const [customScenarioPrompt, setCustomScenarioPrompt] = useState(
+    baseChallenge.prompt
+  );
+
+  useEffect(() => {
+    setCustomScenarioPrompt(baseChallenge.prompt);
+  }, [baseChallenge.id, baseChallenge.prompt]);
+
+  const challenge: LessonChallenge = useMemo(
+    () =>
+      baseChallenge.type === 'unknown_or_custom'
+        ? { ...baseChallenge, prompt: customScenarioPrompt.trim() || baseChallenge.prompt }
+        : baseChallenge,
+    [baseChallenge, customScenarioPrompt]
+  );
+
+  const localSuggestion = useMemo(
+    () => solveChallenge(challenge, customEntries),
+    [challenge, customEntries]
+  );
+
+  // AI fallback state for prompts not found in local or custom dictionaries
+  const [aiSuggestion, setAiSuggestion] = useState<SolverSuggestion | null>(
+    null
+  );
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+
+  const runAiFallback = useCallback(
+    async (targetChallenge: LessonChallenge, signal?: AbortSignal) => {
+      setAiLoading(true);
+      setAiError(null);
+      try {
+        const result = await fetchAiFallbackSuggestion(targetChallenge, signal);
+        if (!signal?.aborted) {
+          setAiSuggestion(result);
+        }
+      } catch (err) {
+        if (signal?.aborted) return;
+        setAiError(
+          err instanceof Error
+            ? err.message
+            : 'Gagal menghubungi Fallback AI.'
+        );
+      } finally {
+        if (!signal?.aborted) {
+          setAiLoading(false);
+        }
+      }
+    },
+    []
+  );
+
+  // Automatically invoke AI fallback when enabled & phrase is missing from local + custom dictionaries
+  useEffect(() => {
+    setAiSuggestion(null);
+    setAiError(null);
+
+    if (!settings.autoSuggest || !settings.aiFallback || !localSuggestion.needsAiFallback) {
+      setAiLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      runAiFallback(challenge, controller.signal);
+    }, 280);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    challenge,
+    localSuggestion.needsAiFallback,
+    settings.autoSuggest,
+    settings.aiFallback,
+    runAiFallback,
+  ]);
+
+  const activeSuggestion =
+    !localSuggestion.needsAiFallback ? localSuggestion : aiSuggestion ?? localSuggestion;
+
+  // Interactive user answer states per challenge type
+  const [textAnswer, setTextAnswer] = useState('');
+  const [selectedWords, setSelectedWords] = useState<string[]>([]);
+  const [selectedChoice, setSelectedChoice] = useState<number | null>(null);
+  const [activeLeftPair, setActiveLeftPair] = useState<string | null>(null);
+  const [matchedPairs, setMatchedPairs] = useState<Record<string, string>>({});
+  const [checkResult, setCheckResult] = useState<{
+    isCorrect: boolean;
+    expected: string;
+  } | null>(null);
+  const [completedIds, setCompletedIds] = useState<string[]>([]);
+  const [audioStatus, setAudioStatus] = useState<'idle' | 'playing'>('idle');
+
+  useEffect(() => {
+    setTextAnswer('');
+    setSelectedWords([]);
+    setSelectedChoice(null);
+    setActiveLeftPair(null);
+    setMatchedPairs({});
+    setCheckResult(null);
+    setAudioStatus('idle');
+  }, [baseChallenge.id, settings.direction]);
+
+  const remainingWordBank = useMemo(() => {
+    if (!challenge.wordBank) return [];
+    const usedCounts: Record<string, number> = {};
+    for (const w of selectedWords) {
+      usedCounts[w] = (usedCounts[w] ?? 0) + 1;
+    }
+    return challenge.wordBank.filter((tile) => {
+      if ((usedCounts[tile] ?? 0) > 0) {
+        usedCounts[tile] -= 1;
+        return false;
+      }
+      return true;
+    });
+  }, [challenge.wordBank, selectedWords]);
+
+  const handleSpeak = (rate: number) => {
+    const text = challenge.audioText ?? challenge.prompt;
+    setAudioStatus('playing');
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(text);
+        utter.lang = challenge.promptLang === 'it' ? 'it-IT' : 'en-US';
+        utter.rate = rate;
+        utter.onend = () => setAudioStatus('idle');
+        utter.onerror = () => setAudioStatus('idle');
+        window.speechSynthesis.speak(utter);
+        return;
+      } catch {
+        // fallback timer below
+      }
+    }
+    window.setTimeout(() => setAudioStatus('idle'), 900);
+  };
+
+  const handleApplySuggestion = () => {
+    setCheckResult(null);
+    if (
+      challenge.type === 'translate_text' ||
+      challenge.type === 'fill_blank' ||
+      challenge.type === 'listening_text' ||
+      challenge.type === 'unknown_or_custom'
+    ) {
+      setTextAnswer(activeSuggestion.primaryAnswer);
+    } else if (challenge.type === 'word_bank' && activeSuggestion.wordOrder) {
+      setSelectedWords([...activeSuggestion.wordOrder]);
+    } else if (
+      challenge.type === 'multiple_choice' &&
+      activeSuggestion.choiceIndex !== undefined
+    ) {
+      setSelectedChoice(activeSuggestion.choiceIndex);
+    } else if (challenge.type === 'match_pairs' && activeSuggestion.matchedPairs) {
+      const next: Record<string, string> = {};
+      for (const pair of activeSuggestion.matchedPairs) {
+        next[pair.left] = pair.right;
+      }
+      setMatchedPairs(next);
+      setActiveLeftPair(null);
+    }
+  };
+
+  const handlePairRightClick = (rightWord: string) => {
+    if (!activeLeftPair) return;
+    setCheckResult(null);
+    setMatchedPairs((prev) => {
+      const cleaned: Record<string, string> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (v !== rightWord) cleaned[k] = v;
+      }
+      cleaned[activeLeftPair] = rightWord;
+      return cleaned;
+    });
+    setActiveLeftPair(null);
+  };
+
+  const canCheck = useMemo(() => {
+    if (
+      challenge.type === 'translate_text' ||
+      challenge.type === 'fill_blank' ||
+      challenge.type === 'listening_text' ||
+      challenge.type === 'unknown_or_custom'
+    ) {
+      return textAnswer.trim().length > 0;
+    }
+    if (challenge.type === 'word_bank') {
+      return selectedWords.length > 0;
+    }
+    if (challenge.type === 'multiple_choice') {
+      return selectedChoice !== null;
+    }
+    if (challenge.type === 'match_pairs') {
+      return (
+        Object.keys(matchedPairs).length === (challenge.leftColumn?.length ?? 0)
+      );
+    }
+    return false;
+  }, [
+    challenge.type,
+    challenge.leftColumn,
+    textAnswer,
+    selectedWords,
+    selectedChoice,
+    matchedPairs,
+  ]);
+
+  const handleCheck = () => {
+    const result = evaluateAnswer(
+      challenge,
+      {
+        text: textAnswer,
+        selectedWords,
+        selectedChoiceIndex: selectedChoice,
+        matchedPairs,
+      },
+      customEntries,
+      activeSuggestion
+    );
+    setCheckResult(result);
+    if (result.isCorrect && !completedIds.includes(baseChallenge.id)) {
+      setCompletedIds((prev) => [...prev, baseChallenge.id]);
+    }
+  };
+
+  const handleNextLesson = () => {
+    const nextIdx = (activeLessonIndex + 1) % lessons.length;
+    onSelectLessonIndex(nextIdx);
+  };
+
+  const completedInCourse = lessons.filter((l) =>
+    completedIds.includes(l.id)
+  ).length;
+  const progressPercent = Math.round(
+    (completedInCourse / lessons.length) * 100
+  );
+
+  return (
+    <div className="space-y-3.5">
+      {/* Lesson Type Selector Bar */}
+      <div
+        role="tablist"
+        aria-label="Pilih jenis lesson Duolingo"
+        className="flex items-center gap-1.5 p-1 bg-sky-50 border border-sky-100 rounded-xl overflow-x-auto"
+      >
+        {lessons.map((item, idx) => {
+          const isCurrent = idx === activeLessonIndex;
+          const isDone = completedIds.includes(item.id);
+          return (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={isCurrent}
+              onClick={() => onSelectLessonIndex(idx)}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
+                isCurrent
+                  ? 'bg-white text-sky-900 shadow-xs'
+                  : 'text-slate-600 hover:text-sky-800'
+              }`}
+            >
+              <span
+                className={`font-mono text-[11px] tabular-nums ${
+                  isCurrent ? 'text-orange-600' : 'text-slate-400'
+                }`}
+              >
+                {idx + 1}
+              </span>
+              <span>{item.typeLabel}</span>
+              {isDone && (
+                <CheckCircle2
+                  className="w-3.5 h-3.5 text-sky-600 shrink-0"
+                  aria-label="Selesai"
+                />
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Main Simulated Duolingo Stage Card */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        {/* Progress & Unit Header */}
+        <div className="px-5 py-3.5 border-b border-slate-100 space-y-2">
+          <div className="flex items-center justify-between gap-3 text-xs text-slate-500">
+            <span className="truncate font-medium text-slate-700">
+              {challenge.unitLabel}
+            </span>
+            <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
+              <span className="font-mono tabular-nums">
+                {completedInCourse}/{lessons.length} selesai
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Lesson {activeLessonIndex + 1} dari {lessons.length}
+              </span>
+            </div>
+          </div>
+          <div
+            role="progressbar"
+            aria-valuenow={progressPercent}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label="Progres lesson sesi ini"
+            className="h-1.5 bg-slate-100 rounded-full overflow-hidden"
+          >
+            <div
+              className="h-full bg-gradient-to-r from-sky-700 to-sky-400 rounded-full transition-transform duration-200 origin-left"
+              style={{
+                transform: `scaleX(${Math.max(
+                  0.06,
+                  completedInCourse / lessons.length
+                )})`,
+              }}
+            />
+          </div>
+        </div>
+
+        {/* Interactive Lesson Content + Automatic Popup */}
+        <div className="p-5 space-y-4">
+          <div>
+            <p className="text-xs font-medium text-slate-500">
+              {challenge.typeLabel} ·{' '}
+              {settings.direction === 'en-it'
+                ? 'Belajar Italia dari Inggris'
+                : 'Belajar Inggris dari Italia'}
+            </p>
+            <h2 className="text-lg sm:text-xl font-bold text-slate-900 mt-0.5">
+              {challenge.instruction}
+            </h2>
+          </div>
+
+          {/* Prompt area */}
+          {challenge.type === 'unknown_or_custom' ? (
+            <div className="space-y-1.5">
+              <label
+                htmlFor="unknown-scenario-prompt"
+                className="block text-xs font-medium text-slate-600"
+              >
+                Kalimat soal baru dari Duolingo (Anda bisa ubah kalimatnya untuk menguji Fallback AI & Kamus Kustom)
+              </label>
+              <input
+                id="unknown-scenario-prompt"
+                type="text"
+                value={customScenarioPrompt}
+                onChange={(e) => {
+                  setCustomScenarioPrompt(e.target.value);
+                  setCheckResult(null);
+                }}
+                className="w-full px-4 py-3 text-base font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:bg-white focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-600/15"
+              />
+            </div>
+          ) : challenge.type === 'listening_text' ? (
+            <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => handleSpeak(1)}
+                  className="inline-flex items-center gap-2 px-4 py-2 bg-sky-600 hover:bg-sky-700 text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Volume2 className="w-4 h-4" aria-hidden="true" />
+                  <span>
+                    {audioStatus === 'playing' ? 'Memutar Audio…' : 'Putar Audio'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSpeak(0.7)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Volume1 className="w-4 h-4" aria-hidden="true" />
+                  <span>Pelan (0.7×)</span>
+                </button>
+              </div>
+              <p className="text-xs text-slate-500">
+                Audio berbahasa{' '}
+                {challenge.promptLang === 'it' ? 'Italia (it-IT)' : 'Inggris (en-US)'}
+              </p>
+            </div>
+          ) : challenge.type !== 'match_pairs' ? (
+            <div className="px-4 py-3.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between gap-4">
+              <p className="text-base sm:text-lg font-semibold text-slate-900 leading-snug">
+                {challenge.prompt}
+              </p>
+              <button
+                type="button"
+                onClick={() => handleSpeak(0.95)}
+                aria-label="Dengarkan pelafalan kalimat soal"
+                className="p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 rounded-lg transition-colors cursor-pointer shrink-0"
+              >
+                <Volume2 className="w-5 h-5" aria-hidden="true" />
+              </button>
+            </div>
+          ) : null}
+
+          {/* Lesson Type Specific Interactive Area */}
+          {(challenge.type === 'translate_text' ||
+            challenge.type === 'listening_text' ||
+            challenge.type === 'unknown_or_custom') && (
+            <div className="space-y-2.5">
+              <label
+                htmlFor="duolingo-text-input"
+                className="block text-sm font-medium text-slate-700"
+              >
+                Ketik jawaban dalam bahasa{' '}
+                {challenge.targetLang === 'it' ? 'Italia' : 'Inggris'}
+              </label>
+              <textarea
+                id="duolingo-text-input"
+                rows={2}
+                value={textAnswer}
+                onChange={(e) => {
+                  setTextAnswer(e.target.value);
+                  setCheckResult(null);
+                }}
+                placeholder={
+                  challenge.targetLang === 'it'
+                    ? 'Ketik terjemahan bahasa Italia di sini atau salin dari popup…'
+                    : 'Ketik terjemahan bahasa Inggris di sini atau salin dari popup…'
+                }
+                className="w-full p-3 text-base bg-white border border-slate-300 rounded-xl text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-600/15 resize-none"
+              />
+              {challenge.targetLang === 'it' && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs text-slate-500 mr-1">
+                    Karakter aksen Italia:
+                  </span>
+                  {ITALIAN_ACCENTS.map((char) => (
+                    <button
+                      key={char}
+                      type="button"
+                      onClick={() => setTextAnswer((prev) => `${prev}${char}`)}
+                      className="w-8 h-7 text-sm font-medium bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-md transition-colors cursor-pointer"
+                    >
+                      {char}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {challenge.type === 'fill_blank' && (
+            <div className="space-y-2.5">
+              <label
+                htmlFor="duolingo-blank-input"
+                className="block text-sm font-medium text-slate-700"
+              >
+                Isi kata yang hilang pada bagian kosong (___)
+              </label>
+              <input
+                id="duolingo-blank-input"
+                type="text"
+                value={textAnswer}
+                onChange={(e) => {
+                  setTextAnswer(e.target.value);
+                  setCheckResult(null);
+                }}
+                placeholder="Ketik satu kata atau salin dari popup…"
+                className="w-full max-w-sm px-4 py-3 text-base bg-white border border-slate-300 rounded-xl text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-600/15"
+              />
+            </div>
+          )}
+
+          {challenge.type === 'word_bank' && (
+            <div className="space-y-4">
+              <div>
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-xs font-medium text-slate-500">
+                    Susunan jawabanmu (klik kata untuk menghapus)
+                  </span>
+                  {selectedWords.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedWords([]);
+                        setCheckResult(null);
+                      }}
+                      className="text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
+                    >
+                      Bersihkan
+                    </button>
+                  )}
+                </div>
+                <div className="min-h-14 p-3 bg-slate-50 border border-dashed border-slate-300 rounded-xl flex flex-wrap gap-2 items-center">
+                  {selectedWords.length === 0 ? (
+                    <span className="text-sm text-slate-400">
+                      Pilih kata di bawah sesuai urutan kalimat…
+                    </span>
+                  ) : (
+                    selectedWords.map((word, idx) => (
+                      <button
+                        key={`sel-${word}-${idx}`}
+                        type="button"
+                        onClick={() => {
+                          setSelectedWords((prev) =>
+                            prev.filter((_, i) => i !== idx)
+                          );
+                          setCheckResult(null);
+                        }}
+                        className="px-3.5 py-1.5 bg-white border border-slate-300 hover:border-slate-400 rounded-lg text-sm font-semibold text-slate-900 cursor-pointer"
+                      >
+                        {word}
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <p className="text-xs font-medium text-slate-500 mb-2">
+                  Bank kata tersedia
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {remainingWordBank.map((word, idx) => (
+                    <button
+                      key={`bank-${word}-${idx}`}
+                      type="button"
+                      onClick={() => {
+                        setSelectedWords((prev) => [...prev, word]);
+                        setCheckResult(null);
+                      }}
+                      className="px-3.5 py-1.5 bg-white border border-slate-200 hover:border-sky-400 hover:text-sky-800 rounded-lg text-sm font-medium text-slate-800 transition-colors cursor-pointer"
+                    >
+                      {word}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {challenge.type === 'multiple_choice' && challenge.choices && (
+            <div
+              role="radiogroup"
+              aria-label="Opsi jawaban pilihan ganda"
+              className="grid grid-cols-1 gap-2"
+            >
+              {challenge.choices.map((choice, idx) => {
+                const isSelected = selectedChoice === idx;
+                return (
+                  <button
+                    key={choice}
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    onClick={() => {
+                      setSelectedChoice(idx);
+                      setCheckResult(null);
+                    }}
+                    className={`w-full text-left px-4 py-3 rounded-xl border transition-colors flex items-center gap-3 cursor-pointer ${
+                      isSelected
+                        ? 'bg-sky-50/80 border-sky-600 text-slate-900'
+                        : 'bg-white border-slate-200 hover:border-sky-300 text-slate-800'
+                    }`}
+                  >
+                    <span
+                      className={`w-7 h-7 rounded-md text-xs font-mono font-semibold flex items-center justify-center shrink-0 tabular-nums ${
+                        isSelected
+                          ? 'bg-sky-700 text-white'
+                          : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      {idx + 1}
+                    </span>
+                    <span className="text-sm sm:text-base font-medium">
+                      {choice}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {challenge.type === 'match_pairs' &&
+            challenge.leftColumn &&
+            challenge.rightColumn && (
+              <div className="space-y-3">
+                <p className="text-xs text-slate-500">
+                  Klik satu kata di kolom kiri, lalu klik terjemahannya di kolom kanan.
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-2">
+                    {challenge.leftColumn.map((word) => {
+                      const paired = matchedPairs[word];
+                      const isActive = activeLeftPair === word;
+                      return (
+                        <button
+                          key={word}
+                          type="button"
+                          onClick={() => setActiveLeftPair(word)}
+                          className={`w-full px-4 py-2.5 rounded-xl border text-left text-sm font-medium flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                            isActive
+                              ? 'border-orange-500 bg-orange-50 text-orange-900'
+                              : paired
+                              ? 'border-sky-300 bg-sky-50/70 text-slate-900'
+                              : 'border-slate-200 bg-white hover:border-sky-300 text-slate-800'
+                          }`}
+                        >
+                          <span>{word}</span>
+                          {paired && (
+                            <span className="inline-flex items-center gap-1 text-xs font-semibold text-sky-700">
+                              <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
+                              {paired}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="space-y-2">
+                    {challenge.rightColumn.map((word) => {
+                      const matchedLeft = Object.entries(matchedPairs).find(
+                        ([, r]) => r === word
+                      )?.[0];
+                      return (
+                        <button
+                          key={word}
+                          type="button"
+                          onClick={() => handlePairRightClick(word)}
+                          disabled={!activeLeftPair}
+                          className={`w-full px-4 py-2.5 rounded-xl border text-left text-sm font-medium flex items-center justify-between gap-2 transition-colors ${
+                            matchedLeft
+                              ? 'border-sky-300 bg-sky-50/70 text-slate-900'
+                              : activeLeftPair
+                              ? 'border-slate-300 bg-white hover:border-orange-500 text-slate-900 cursor-pointer'
+                              : 'border-slate-200 bg-slate-50 text-slate-600 cursor-not-allowed'
+                          }`}
+                        >
+                          <span>{word}</span>
+                          {matchedLeft && (
+                            <span className="text-xs text-slate-500">
+                              ← {matchedLeft}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+
+          {/* Automatic In-Page Extension Suggestion Popup */}
+          {settings.autoSuggest && (
+            <AutoSuggestPopup
+              challenge={challenge}
+              suggestion={activeSuggestion}
+              direction={settings.direction}
+              showGrammar={settings.showGrammar}
+              compactMode={settings.compactMode}
+              aiLoading={aiLoading}
+              aiError={aiError}
+              onTriggerAiFallback={() => runAiFallback(challenge)}
+              onSaveToCustom={(en, it, note) => onAddCustomEntry(en, it, note)}
+              onApplyAnswer={handleApplySuggestion}
+              onCopied={onCopied}
+            />
+          )}
+        </div>
+
+        {/* Lesson Footer: Validation Feedback + Check/Next Actions */}
+        <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-4">
+          <div className="min-w-0 flex-1">
+            {checkResult ? (
+              <div
+                role="status"
+                className={`flex items-start gap-2.5 text-sm ${
+                  checkResult.isCorrect ? 'text-emerald-800' : 'text-rose-700'
+                }`}
+              >
+                {checkResult.isCorrect ? (
+                  <CheckCircle2
+                    className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <AlertCircle
+                    className="w-5 h-5 text-rose-600 shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                )}
+                <div>
+                  <p className="font-semibold">
+                    {checkResult.isCorrect
+                      ? 'Benar! Jawaban sesuai.'
+                      : 'Belum tepat. Periksa kembali jawabanmu.'}
+                  </p>
+                  {!checkResult.isCorrect && (
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      Jawaban benar:{' '}
+                      <span className="font-semibold">{checkResult.expected}</span>
+                    </p>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500">
+                {settings.autoSuggest
+                  ? 'Ekstensi otomatis mencocokkan kamus kustom, kamus lokal, lalu Fallback AI bila perlu.'
+                  : 'Saran otomatis sedang nonaktif. Aktifkan kembali di panel Popup Ekstensi.'}
+              </p>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setTextAnswer('');
+                setSelectedWords([]);
+                setSelectedChoice(null);
+                setMatchedPairs({});
+                setActiveLeftPair(null);
+                setCheckResult(null);
+              }}
+              aria-label="Ulangi jawaban lesson ini"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <RotateCcw className="w-4 h-4" aria-hidden="true" />
+              <span>Reset</span>
+            </button>
+
+            {checkResult?.isCorrect ? (
+              <button
+                type="button"
+                onClick={handleNextLesson}
+                className="inline-flex items-center gap-2 px-5 py-2 text-sm font-semibold text-white bg-sky-700 hover:bg-sky-800 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <span>Lesson Berikutnya</span>
+                <ArrowRight className="w-4 h-4" aria-hidden="true" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleCheck}
+                disabled={!canCheck}
+                className={`px-5 py-2 text-sm font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                  canCheck
+                    ? 'bg-slate-900 hover:bg-slate-800 text-white cursor-pointer'
+                    : 'bg-slate-200 text-slate-500 cursor-not-allowed'
+                }`}
+              >
+                Periksa Jawaban
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

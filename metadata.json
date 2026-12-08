@@ -1,0 +1,6 @@
+{
+  "name": "PonteDuo",
+  "description": "Ekstensi Chrome dan Brave untuk membantu belajar bahasa Italia dari Inggris dan bahasa Inggris dari Italia di Duolingo dengan usulan jawaban otomatis dan tombol salin.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
