@@ -151,6 +151,96 @@ export function pickBestChoiceByReverseTranslations(
   return best;
 }
 
+const STORY_NOISE_WORDS = new Set([
+  'the', 'a', 'an', 'to', 'of', 'in', 'on', 'at', 'for', 'is', 'are', 'was', 'were',
+  'be', 'been', 'and', 'or', 'but', 'with', 'that', 'this', 'from', 'her', 'his',
+  'she', 'he', 'they', 'their', 'you', 'your', 'its', 'has', 'have', 'had', 'does',
+  'did', 'not', 'yes', 'no', 'why', 'what', 'where', 'when', 'who', 'how',
+  'il', 'lo', 'la', 'i', 'gli', 'le', 'un', 'uno', 'una', 'di', 'da', 'su', 'per',
+  'con', 'che', 'non', 'del', 'della', 'al', 'alla', 'nel', 'nella', 'e', 'o', 'ma',
+  'sua', 'suo', 'mio', 'mia', 'loro', 'sono', 'sei', 'ha', 'hai', 'ho',
+]);
+
+function extractStoryKeywords(text: string): string[] {
+  return stripAccents(normalizeText(text))
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !STORY_NOISE_WORDS.has(w));
+}
+
+/**
+ * Scores Duolingo Story comprehension choices against the translated dialogue context.
+ * Prioritizes the most recent dialogue lines (where the answer usually lives) while
+ * avoiding false matches on generic Yes/No choices unless explicitly clear.
+ */
+export function scoreStoryChoiceAgainstContext(
+  question: string,
+  choices: string[],
+  contextLines: string[]
+): { index: number; text: string; score: number } | null {
+  if (!Array.isArray(choices) || choices.length === 0) return null;
+  const cleanChoices = choices.map(cleanDuolingoChoiceText).filter(Boolean);
+  if (cleanChoices.length === 0) return null;
+
+  // Skip lexical overlap heuristic on pure Yes/No true-false prompts (let AI handle reasoning)
+  const isYesNoOnly = cleanChoices.every((c) =>
+    /^(yes|no|sì|si)\b/i.test(c.trim())
+  );
+  if (isYesNoOnly) return null;
+
+  const cleanContext = (contextLines || []).map((l) => String(l || '').trim()).filter(Boolean);
+  if (cleanContext.length === 0) return null;
+
+  // Weight recent story lines higher than earlier narration
+  const weightedContextKeywords = new Map<string, number>();
+  cleanContext.forEach((line, idx) => {
+    const recencyWeight = idx >= cleanContext.length - 2 ? 2 : 1;
+    const words = extractStoryKeywords(line);
+    for (const w of words) {
+      weightedContextKeywords.set(w, Math.max(weightedContextKeywords.get(w) ?? 0, recencyWeight));
+    }
+  });
+
+  const questionKeywords = new Set(extractStoryKeywords(question));
+  const scored: Array<{ index: number; text: string; score: number }> = [];
+
+  for (let i = 0; i < cleanChoices.length; i++) {
+    const choiceWords = Array.from(new Set(extractStoryKeywords(cleanChoices[i])));
+    if (choiceWords.length === 0) {
+      scored.push({ index: i, text: cleanChoices[i], score: 0 });
+      continue;
+    }
+
+    let score = 0;
+    for (const cw of choiceWords) {
+      // Exact keyword hit in story dialogue
+      let weight = weightedContextKeywords.get(cw) ?? 0;
+      // Prefix stem match (e.g. "forgot"/"forgotten", "wallet"/"wallets", "stazione")
+      if (weight === 0 && cw.length >= 5) {
+        const stem = cw.slice(0, 5);
+        for (const [kw, wVal] of weightedContextKeywords.entries()) {
+          if (kw.startsWith(stem) || cw.startsWith(kw.slice(0, 5))) {
+            weight = Math.max(weight, wVal * 0.8);
+          }
+        }
+      }
+      if (weight > 0) {
+        // Slightly down-weight words that only repeat the question itself
+        score += questionKeywords.has(cw) ? weight * 0.4 : weight * 1.5;
+      }
+    }
+
+    // Penalize negation mismatch lightly if choice says "does not" / "closed" when not in context
+    scored.push({ index: i, text: cleanChoices[i], score: Math.round(score * 10) });
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  const top = scored[0];
+  const second = scored[1];
+  if (!top || top.score < 20) return null;
+  if (second && top.score - second.score < 8) return null;
+  return top;
+}
+
 export interface BlankExtractionResult {
   missingParts: string[];
   copyText: string;
@@ -1022,6 +1112,42 @@ export function solveChallenge(
     };
   }
 
+  if (challenge.type === 'story_mode') {
+    const choices = challenge.choices ?? [];
+    const contextLines = (challenge.storyLines ?? []).flatMap((line) =>
+      [line.text, line.translation].filter((s): s is string => Boolean(s && s.trim()))
+    );
+    const contextMatch = scoreStoryChoiceAgainstContext(
+      challenge.prompt,
+      choices,
+      contextLines
+    );
+    if (contextMatch) {
+      return {
+        primaryAnswer: contextMatch.text,
+        alternatives: [],
+        showCopyButton: false,
+        choiceIndex: contextMatch.index,
+        grammarNote: `Cocok dengan Opsi ${contextMatch.index + 1} berdasarkan konteks dialog Story di atas.`,
+        sourceLabel: 'Mode Story · Analisis Konteks',
+        confidence: 'exact',
+        needsAiFallback: false,
+      };
+    }
+
+    return {
+      primaryAnswer: '',
+      alternatives: [],
+      showCopyButton: false,
+      choiceIndex: undefined,
+      grammarNote:
+        'Pertanyaan pemahaman Story memerlukan analisis konteks dialog — meminta bantuan Fallback AI...',
+      sourceLabel: 'Mode Story (Disarankan AI)',
+      confidence: 'composed',
+      needsAiFallback: true,
+    };
+  }
+
   if (challenge.type === 'multiple_choice') {
     const choices = challenge.choices ?? [];
     const matched = matchChoiceLocally(
@@ -1130,6 +1256,11 @@ export async function fetchAiFallbackSuggestion(
       ? challenge.prompt
       : undefined;
 
+  const storyContext =
+    Array.isArray(challenge.storyLines) && challenge.storyLines.length > 0
+      ? challenge.storyLines.map((l) => (l.speaker ? `${l.speaker}: ${l.text}` : l.text))
+      : undefined;
+
   const res = await fetch('/api/solve', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1143,6 +1274,7 @@ export async function fetchAiFallbackSuggestion(
       leftColumn: challenge.leftColumn,
       rightColumn: challenge.rightColumn,
       blankTemplate,
+      storyContext,
     }),
   });
 
@@ -1165,7 +1297,8 @@ export async function fetchAiFallbackSuggestion(
         ? data.wordOrder
         : undefined,
     choiceIndex:
-      challenge.type === 'multiple_choice' && typeof data.choiceIndex === 'number'
+      (challenge.type === 'multiple_choice' || challenge.type === 'story_mode') &&
+      typeof data.choiceIndex === 'number'
         ? data.choiceIndex
         : undefined,
     blankParts: Array.isArray(data.blankParts) ? data.blankParts : undefined,
@@ -1215,7 +1348,7 @@ export function evaluateAnswer(
     return { isCorrect, expected: suggestion.primaryAnswer };
   }
 
-  if (challenge.type === 'multiple_choice') {
+  if (challenge.type === 'multiple_choice' || challenge.type === 'story_mode') {
     const isCorrect =
       userResponse.selectedChoiceIndex !== null &&
       userResponse.selectedChoiceIndex !== undefined &&

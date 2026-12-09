@@ -8,7 +8,8 @@ export type LessonType =
   | 'match_pairs'
   | 'fill_blank'
   | 'listening_text'
-  | 'unknown_or_custom';
+  | 'unknown_or_custom'
+  | 'story_mode';
 
 export type LexiconCategory =
   | 'Kustom'
@@ -56,6 +57,9 @@ export interface LessonChallenge {
   sentenceTemplate?: string;
   /** Audio text spoken in listening_text */
   audioText?: string;
+  /** Story title and preceding dialogue lines for Duolingo Story Mode */
+  storyTitle?: string;
+  storyLines?: Array<{ speaker: string; text: string; translation?: string }>;
   /** Context label for unit */
   unitLabel: string;
 }
@@ -68,6 +72,7 @@ export const LESSON_TYPE_LABELS: Record<LessonType, string> = {
   fill_blank: 'Lengkapi Kalimat',
   listening_text: 'Latihan Mendengar',
   unknown_or_custom: 'Soal Baru / AI',
+  story_mode: 'Mode Story',
 };
 
 export const BILINGUAL_LEXICON: LexiconEntry[] = [
@@ -725,6 +730,41 @@ export const SIMULATOR_LESSONS: Record<CourseDirection, LessonChallenge[]> = {
       isTextInput: true,
       unitLabel: 'Unit 7 · Soal Baru & Fallback AI',
     },
+    {
+      id: 'en-it-8',
+      direction: 'it-en',
+      type: 'story_mode',
+      typeLabel: LESSON_TYPE_LABELS.story_mode,
+      instruction: 'Jawab pertanyaan pemahaman berdasarkan dialog Story',
+      prompt: 'Why is Lin worried at the restaurant?',
+      promptLang: 'en',
+      targetLang: 'en',
+      isTextInput: false,
+      storyTitle: 'Una cena al ristorante',
+      storyLines: [
+        {
+          speaker: 'Narratore',
+          text: 'Lin è in un ristorante con sua nonna.',
+          translation: 'Lin is at a restaurant with her grandmother.',
+        },
+        {
+          speaker: 'Nonna',
+          text: 'Vorrei una pizza e un bicchiere di vino rosso.',
+          translation: 'I would like a pizza and a glass of red wine.',
+        },
+        {
+          speaker: 'Lin',
+          text: 'Nonna, non hai soldi! Hai dimenticato il portafoglio a casa.',
+          translation: 'Grandma, you have no money! You forgot your wallet at home.',
+        },
+      ],
+      choices: [
+        'The restaurant is already closed',
+        'Her grandmother forgot her wallet and has no money',
+        'She does not like pizza or red wine',
+      ],
+      unitLabel: 'Story · Una cena al ristorante',
+    },
   ],
   'it-en': [
     {
@@ -822,6 +862,41 @@ export const SIMULATOR_LESSONS: Record<CourseDirection, LessonChallenge[]> = {
       isTextInput: true,
       unitLabel: 'Unit 7 · Soal Baru & Fallback AI',
     },
+    {
+      id: 'it-en-8',
+      direction: 'en-it',
+      type: 'story_mode',
+      typeLabel: LESSON_TYPE_LABELS.story_mode,
+      instruction: 'Pilih jawaban yang tepat sesuai percakapan Story',
+      prompt: 'Dove deve andare Marco alle otto?',
+      promptLang: 'it',
+      targetLang: 'it',
+      isTextInput: false,
+      storyTitle: 'Il biglietto per Roma',
+      storyLines: [
+        {
+          speaker: 'Narratore',
+          text: 'Marco is in a hurry at the hotel.',
+          translation: 'Marco ha fretta in albergo.',
+        },
+        {
+          speaker: 'Marco',
+          text: 'I need a ticket to Rome. My train leaves at eight!',
+          translation: 'Ho bisogno di un biglietto per Roma. Il mio treno parte alle otto!',
+        },
+        {
+          speaker: 'Sofia',
+          text: 'Hurry up! The station is near the square.',
+          translation: 'Sbrigati! La stazione è vicino alla piazza.',
+        },
+      ],
+      choices: [
+        'Al ristorante con sua sorella',
+        'Al supermercato vicino al fiume',
+        'Alla stazione per prendere il treno per Roma',
+      ],
+      unitLabel: 'Story · Il biglietto per Roma',
+    },
   ],
 };
 
@@ -829,7 +904,7 @@ export function getSimulatorLessons(mode: DirectionMode): LessonChallenge[] {
   if (mode === 'en-it' || mode === 'it-en') {
     return SIMULATOR_LESSONS[mode];
   }
-  // Mode Otomatis: mensimulasikan pelajaran Duolingo asli yang bergantian EN -> IT dan IT -> EN
+  // Mode Otomatis: mensimulasikan pelajaran Duolingo asli yang bergantian EN -> IT dan IT -> EN + Mode Story
   return [
     SIMULATOR_LESSONS['en-it'][0], // 1. Isian Teks (EN -> IT)
     SIMULATOR_LESSONS['it-en'][1], // 2. Susun Kata (IT -> EN)
@@ -838,6 +913,7 @@ export function getSimulatorLessons(mode: DirectionMode): LessonChallenge[] {
     SIMULATOR_LESSONS['en-it'][4], // 5. Lengkapi Kalimat (EN -> IT)
     SIMULATOR_LESSONS['it-en'][5], // 6. Latihan Mendengar (IT -> EN)
     SIMULATOR_LESSONS['en-it'][6], // 7. Soal Baru / AI (auto-detects EN or IT live!)
+    SIMULATOR_LESSONS['en-it'][7], // 8. Mode Story (Dialog + Pemahaman Konteks)
   ];
 }
 

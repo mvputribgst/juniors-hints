@@ -168,7 +168,9 @@ export function AutoSuggestPopup({
                 >
                   <Loader2 className="w-4 h-4 animate-spin text-orange-500 shrink-0" aria-hidden="true" />
                   <span>
-                    Kalimat belum ada di kamus lokal — menyusun jawaban lewat Fallback AI…
+                    {challenge.type === 'story_mode'
+                      ? 'Membaca konteks dialog Mode Story lewat Fallback AI…'
+                      : 'Kalimat belum ada di kamus lokal — menyusun jawaban lewat Fallback AI…'}
                   </span>
                 </div>
               ) : challenge.type === 'word_bank' && suggestion.wordOrder ? (
@@ -208,11 +210,13 @@ export function AutoSuggestPopup({
                     ))}
                   </ul>
                 </div>
-              ) : challenge.type === 'multiple_choice' &&
+              ) : (challenge.type === 'multiple_choice' || challenge.type === 'story_mode') &&
                 suggestion.choiceIndex !== undefined ? (
                 <div>
                   <p className="text-xs font-medium text-slate-600">
-                    Pilihan yang disarankan · Opsi {suggestion.choiceIndex + 1}
+                    {challenge.type === 'story_mode'
+                      ? `Jawaban Mode Story · Opsi ${suggestion.choiceIndex + 1}`
+                      : `Pilihan yang disarankan · Opsi ${suggestion.choiceIndex + 1}`}
                   </p>
                   <p className="text-base font-bold text-slate-900 leading-snug mt-0.5">
                     {suggestion.primaryAnswer}

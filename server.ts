@@ -37,12 +37,12 @@ function isAllowedExtensionOrigin(origin: string | undefined): boolean {
   );
 }
 
-function sanitizeStringList(input: unknown, maxItems = 20): string[] | undefined {
+function sanitizeStringList(input: unknown, maxItems = 20, maxChars = 120): string[] | undefined {
   if (!Array.isArray(input)) return undefined;
   return input
     .slice(0, maxItems)
     .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-    .map((v) => v.trim().slice(0, 120));
+    .map((v) => v.trim().slice(0, maxChars));
 }
 
 function createGeminiClient() {
@@ -130,6 +130,7 @@ async function startServer() {
     const wordBank = sanitizeStringList(body?.wordBank, 24);
     const leftColumn = sanitizeStringList(body?.leftColumn, 12);
     const rightColumn = sanitizeStringList(body?.rightColumn, 12);
+    const storyContext = sanitizeStringList(body?.storyContext, 16, 220);
     const blankTemplate =
       typeof body?.blankTemplate === 'string' && /___+/.test(body.blankTemplate)
         ? body.blankTemplate.trim().slice(0, 400)
@@ -142,6 +143,20 @@ async function startServer() {
       `Duolingo challenge type: ${challengeType}`,
       `Prompt: "${prompt}"`,
     ];
+    if (storyContext?.length) {
+      userMessageLines.push(
+        `Preceding Duolingo Story dialogue (in chronological order):\n${storyContext.map((line, i) => `${i + 1}. ${line}`).join('\n')}`
+      );
+      if (challengeType === 'story_line') {
+        userMessageLines.push(
+          `MANDATORY: Translate the current Story dialogue line in Prompt from ${sourceLang} into natural ${targetLang}, using the preceding dialogue for speaker gender/tone context.`
+        );
+      } else {
+        userMessageLines.push(
+          'MANDATORY: This is a Duolingo Story Mode question. Base your answer strictly on the preceding story dialogue above (whether it is a comprehension question, Yes/No true-false check, inline tap-the-word question, or word-order prompt).'
+        );
+      }
+    }
     if (choices?.length) {
       userMessageLines.push(
         `Choices (0-indexed): ${JSON.stringify(choices)}`,
@@ -175,7 +190,7 @@ async function startServer() {
         config: {
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           systemInstruction:
-            'You are a precise Duolingo EN <-> IT language assistant. Return the single most natural, Duolingo-accepted answer in the target language, up to 2 valid alternatives, and a concise 1-2 sentence grammar explanation written in Indonesian. When Choices are provided, primaryAnswer MUST match one of the provided choices verbatim and choiceIndex MUST be its 0-based index—never propose a synonym outside the provided choices. When a Blank template with "___" is provided, primaryAnswer MUST contain ONLY the missing word(s) for the blank (not the surrounding fixed words), blankParts must list each blank answer in order, and fullSentence must contain the complete filled sentence. Keep answers faithful to Duolingo conventions (proper Italian accents and contractions like dov\'è, l\'acqua).',
+            'You are a precise Duolingo EN <-> IT language assistant supporting standard lessons and Duolingo Story Mode. Return the single most natural, Duolingo-accepted answer, up to 2 valid alternatives, and a concise 1-2 sentence explanation written in Indonesian. When preceding Story dialogue is provided, use that transcript to answer comprehension, true/false, tap-the-word, or contextual dialogue translation accurately. When Choices are provided, primaryAnswer MUST match one of the provided choices verbatim and choiceIndex MUST be its 0-based index—never propose a synonym outside the provided choices. When a Blank template with "___" is provided, primaryAnswer MUST contain ONLY the missing word(s) for the blank (not the surrounding fixed words), blankParts must list each blank answer in order, and fullSentence must contain the complete filled sentence. Keep answers faithful to Duolingo conventions (proper Italian accents and contractions like dov\'è, l\'acqua).',
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,

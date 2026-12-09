@@ -54,9 +54,9 @@ function buildManifestJson(apiOrigin: string): string {
     {
       manifest_version: 3,
       name: "Junior's Hints — Study Helper for Duolingo",
-      version: '1.6.0',
+      version: '1.7.0',
       description:
-        "Don't tell Duo. Membantu belajar bahasa Italia ↔ Inggris di Duolingo dengan deteksi bahasa otomatis, salin cerdas Lengkapi Kalimat, Susun Kata terkunci kepingan layar, Pasangkan Kata 1-ke-1, Pilihan Ganda dua arah, Auto-Learn, & Fallback AI.",
+        "Don't tell Duo. Membantu belajar bahasa Italia ↔ Inggris di Duolingo (termasuk Mode Story) dengan deteksi bahasa otomatis, salin cerdas Lengkapi Kalimat, Susun Kata terkunci kepingan layar, Pasangkan Kata 1-ke-1, Pilihan Ganda dua arah, Auto-Learn, & Fallback AI.",
       permissions: ['storage', 'activeTab', 'clipboardWrite'],
       host_permissions: hostPermissions,
       background: {
@@ -94,12 +94,12 @@ function buildManifestJson(apiOrigin: string): string {
 }
 
 function buildBackgroundJs(defaultApiEndpoint: string): string {
-  return `// Junior's Hints MV3 Background Service Worker v1.6.0 (Don't tell Duo)
-// 1) Mencoba server Gemini Fallback AI (/api/solve) tanpa memicu error redirect CORS.
+  return `// Junior's Hints MV3 Background Service Worker v1.7.0 (Don't tell Duo)
+// 1) Mencoba server Gemini Fallback AI (/api/solve) dengan konteks Mode Story tanpa memicu error redirect CORS.
 // 2) Jika server preview belum dipublikasikan/butuh login, otomatis beralih ke cadangan terjemahan neural
 //    (Google Translate + sinonim bilingual, lalu MyMemory tersaring sebagai cadangan kedua) untuk
-//    Isian Teks, Lengkapi Kalimat (hanya kata hilang), Susun Kata (terkunci kepingan layar),
-//    Pasangkan Kata 1-ke-1, dan Pilihan Ganda dua arah.
+//    Mode Story (terjemahan dialog, pilih kata, & pemahaman), Isian Teks, Lengkapi Kalimat (hanya kata hilang),
+//    Susun Kata (terkunci kepingan layar), Pasangkan Kata 1-ke-1, dan Pilihan Ganda dua arah.
 const DEFAULT_API_ENDPOINT = ${JSON.stringify(defaultApiEndpoint)};
 
 function isValidEndpointUrl(url) {
@@ -221,6 +221,102 @@ function pickBestChoice(candidates, choices) {
     }
   }
   return best;
+}
+
+function extractQuotedPromptFromInstruction(instruction) {
+  const raw = String(instruction || '').trim();
+  if (!raw) return null;
+  const patterns = [
+    /[“"]([^”"]{1,140})[”"]/,
+    /«([^»]{1,140})»/,
+    /(?:^|\\s)[‘']([^’']{1,140})[’'](?=[?!.,\\s]|$)/,
+  ];
+  for (const re of patterns) {
+    const m = raw.match(re);
+    if (m && m[1] && m[1].trim()) {
+      return m[1].trim();
+    }
+  }
+  return null;
+}
+
+const STORY_STOPWORDS = new Set([
+  'the', 'a', 'an', 'to', 'of', 'in', 'on', 'at', 'for', 'is', 'are', 'was', 'were',
+  'be', 'been', 'being', 'have', 'has', 'had', 'do', 'does', 'did', 'and', 'or', 'but',
+  'he', 'she', 'it', 'they', 'we', 'you', 'i', 'her', 'his', 'their', 'our', 'my', 'your',
+  'him', 'them', 'this', 'that', 'these', 'those', 'with', 'from', 'about', 'because',
+  'what', 'why', 'where', 'when', 'who', 'which', 'how', 'does', 'want', 'wants', 'says',
+  'il', 'lo', 'la', 'i', 'gli', 'le', 'un', 'uno', 'una', 'di', 'da', 'su', 'per', 'che',
+  'non', 'si', 'no', 'ma', 'con', 'del', 'della', 'nel', 'nella', 'al', 'alla', 'e', 'è',
+]);
+
+function storyContentTokens(str) {
+  return normalizeText(str)
+    .split(/\\s+/)
+    .filter((t) => t.length >= 3 && !STORY_STOPWORDS.has(t));
+}
+
+function scoreStoryChoiceAgainstContext(question, choices, contextLines) {
+  if (!Array.isArray(choices) || choices.length === 0) return null;
+  const cleanChoices = choices.map(cleanChoiceText);
+  if (
+    cleanChoices.every((c) =>
+      /^(yes|no|si|sì|true|false|yes that'?s right|no that'?s not right|vero|falso)/i.test(
+        normalizeText(c)
+      )
+    )
+  ) {
+    return null;
+  }
+
+  const lines = (Array.isArray(contextLines) ? contextLines : [])
+    .map((l) => String(l || '').trim())
+    .filter(Boolean);
+  if (lines.length === 0) return null;
+
+  const recentStart = Math.max(0, lines.length - 3);
+  const tokenWeights = new Map();
+  lines.forEach((line, idx) => {
+    const weight = idx >= recentStart ? 2 : 1;
+    for (const tok of storyContentTokens(line)) {
+      tokenWeights.set(tok, Math.max(tokenWeights.get(tok) || 0, weight));
+    }
+  });
+  if (tokenWeights.size === 0) return null;
+
+  const qTokens = new Set(storyContentTokens(question));
+  const scored = cleanChoices.map((text, index) => {
+    const tokens = storyContentTokens(text);
+    if (tokens.length === 0) return { index, text, score: 0 };
+    let weightedHits = 0;
+    let uniqueNonQuestionHits = 0;
+    for (const tok of tokens) {
+      let w = tokenWeights.get(tok) || 0;
+      if (!w && tok.length >= 4) {
+        const stem = tok.slice(0, 4);
+        for (const [ctxTok, ctxW] of tokenWeights.entries()) {
+          if (ctxTok.startsWith(stem) || tok.startsWith(ctxTok.slice(0, 4))) {
+            w = Math.max(w, ctxW * 0.7);
+          }
+        }
+      }
+      if (w > 0) {
+        const factor = qTokens.has(tok) ? 0.35 : 1;
+        weightedHits += w * factor;
+        if (!qTokens.has(tok)) uniqueNonQuestionHits += 1;
+      }
+    }
+    const coverage = weightedHits / Math.max(1, tokens.length);
+    const score = Math.round(coverage * 40 + uniqueNonQuestionHits * 15);
+    return { index, text, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+  const top = scored[0];
+  const second = scored[1];
+  if (!top || top.score < 30) return null;
+  if (second && top.score - second.score < 10) return null;
+  return top;
 }
 
 function fillBlankTemplate(blankTemplate, parts) {
@@ -764,10 +860,109 @@ async function queryPublicTranslationFallback(payload) {
     const cleanWordBank = Array.isArray(payload.wordBank)
       ? payload.wordBank.map((w) => String(w || '').trim()).filter(Boolean).slice(0, 24)
       : [];
+    const cleanStoryContext = Array.isArray(payload.storyContext)
+      ? payload.storyContext.map((l) => String(l || '').trim().slice(0, 220)).filter(Boolean).slice(0, 16)
+      : [];
     const blankTemplate =
       typeof payload.blankTemplate === 'string' && /___+/.test(payload.blankTemplate)
         ? payload.blankTemplate.trim()
         : '';
+
+    // 1b. Mode Story — Dialog bacaan (story_line): terjemahkan langsung baris dialog aktif
+    if (challengeType === 'story_line') {
+      const lineCandidates = await fetchOnlineCandidates(prompt, direction, controller.signal);
+      const lineTranslation = lineCandidates[0] || '';
+      if (!lineTranslation) return null;
+      return {
+        ok: true,
+        data: {
+          primaryAnswer: lineTranslation,
+          alternatives: lineCandidates.slice(1, 3),
+          grammarNote: 'Terjemahan otomatis dialog Mode Story via cadangan neural daring EN <-> IT.',
+          choiceMatched: true,
+          source: 'Terjemahan Daring · Story',
+        },
+      };
+    }
+
+    // 1c. Mode Story — Pertanyaan pemahaman / pilih kata (story_mode)
+    if (challengeType === 'story_mode' && cleanChoices.length > 0) {
+      const quoted = extractQuotedPromptFromInstruction(prompt);
+      if (quoted) {
+        const fwdQuoted = await fetchOnlineCandidates(quoted, direction, controller.signal);
+        let matched = pickBestChoice(fwdQuoted, cleanChoices);
+        if (!matched) {
+          const revQuoted = await fetchOnlineCandidates(quoted, reverseDir, controller.signal);
+          matched = pickBestChoice(revQuoted, cleanChoices);
+        }
+        if (!matched) {
+          const revLists = await Promise.all(
+            cleanChoices.slice(0, 6).map((ch) =>
+              fetchOnlineCandidates(ch, reverseDir, controller.signal)
+            )
+          );
+          let bestRev = null;
+          for (let i = 0; i < revLists.length; i++) {
+            for (const rev of revLists[i] || []) {
+              const s = scoreTranslationMatch(rev, quoted);
+              if (s >= 55 && (!bestRev || s > bestRev.score)) {
+                bestRev = { index: i, text: cleanChoices[i], score: s };
+              }
+            }
+          }
+          matched = bestRev;
+        }
+        if (matched) {
+          return {
+            ok: true,
+            data: {
+              primaryAnswer: matched.text,
+              alternatives: [],
+              choiceIndex: matched.index,
+              choiceMatched: true,
+              grammarNote:
+                'Cocok dengan Opsi ' +
+                (matched.index + 1) +
+                ' untuk kata "' +
+                quoted +
+                '" di Mode Story.',
+              source: 'Terjemahan Daring · Story',
+            },
+          };
+        }
+      }
+
+      if (cleanStoryContext.length > 0) {
+        const recentLines = cleanStoryContext.slice(-6);
+        const translatedContext = await Promise.all(
+          recentLines.map(async (line) => {
+            const stripped = line.replace(/^[^:]{1,24}:\\s*/, '').trim() || line;
+            const cands = await fetchOnlineCandidates(stripped, direction, controller.signal);
+            return cands[0] || '';
+          })
+        );
+        const combinedContext = [...recentLines, ...translatedContext.filter(Boolean)];
+        const scored = scoreStoryChoiceAgainstContext(prompt, cleanChoices, combinedContext);
+        if (scored) {
+          return {
+            ok: true,
+            data: {
+              primaryAnswer: scored.text,
+              alternatives: [],
+              choiceIndex: scored.index,
+              choiceMatched: true,
+              grammarNote:
+                'Cocok dengan Opsi ' +
+                (scored.index + 1) +
+                ' berdasarkan terjemahan konteks dialog Mode Story.',
+              source: 'Terjemahan Daring · Story',
+            },
+          };
+        }
+      }
+
+      return null;
+    }
 
     const forwardCandidates = await fetchOnlineCandidates(prompt, direction, controller.signal);
     const mainText = forwardCandidates[0] || '';
@@ -927,6 +1122,9 @@ async function queryGeminiServer(endpoint, payload) {
   const cleanRight = Array.isArray(payload.rightColumn)
     ? payload.rightColumn.map(cleanChoiceText).filter(Boolean).slice(0, 10)
     : [];
+  const cleanStoryContext = Array.isArray(payload.storyContext)
+    ? payload.storyContext.map((l) => String(l || '').trim().slice(0, 220)).filter(Boolean).slice(0, 16)
+    : [];
   const blankTemplate =
     typeof payload.blankTemplate === 'string' && /___+/.test(payload.blankTemplate)
       ? payload.blankTemplate.trim()
@@ -951,6 +1149,7 @@ async function queryGeminiServer(endpoint, payload) {
         blankTemplate,
         leftColumn: cleanLeft.length > 0 ? cleanLeft : undefined,
         rightColumn: cleanRight.length > 0 ? cleanRight : undefined,
+        storyContext: cleanStoryContext.length > 0 ? cleanStoryContext : undefined,
       }),
     });
 
@@ -1078,7 +1277,7 @@ function buildDictionaryJs(): string {
     cat: item.category,
   }));
 
-  return `// Kamus EN <-> IT Diperluas + Dukungan Kamus Kustom Junior's Hints v1.6.0
+  return `// Kamus EN <-> IT Diperluas + Dukungan Kamus Kustom & Mode Story Junior's Hints v1.7.0
 window.JuniorsHintsDict = (() => {
   const LEXICON = ${JSON.stringify(entries, null, 2)};
   const GLOSSARY_EN_IT = ${JSON.stringify(WORD_GLOSSARY_EN_TO_IT)};
@@ -1679,6 +1878,84 @@ window.JuniorsHintsDict = (() => {
     return { direction: fallback, reason: 'fallback' };
   }
 
+  const STORY_STOPWORDS = new Set([
+    'the','a','an','to','of','in','on','at','for','is','are','was','were','be','been','being',
+    'have','has','had','do','does','did','and','or','but','he','she','it','they','we','you','i',
+    'her','his','their','our','my','your','him','them','this','that','these','those','with','from',
+    'about','because','what','why','where','when','who','which','how','want','wants','says',
+    'il','lo','la','i','gli','le','un','uno','una','di','da','su','per','che','non','si','no',
+    'ma','con','del','della','nel','nella','al','alla','e','è'
+  ]);
+
+  function storyContentTokens(str) {
+    return stripAccents(normalize(str))
+      .split(/\\s+/)
+      .filter((t) => t.length >= 3 && !STORY_STOPWORDS.has(t));
+  }
+
+  function scoreStoryChoiceAgainstContext(question, choices, contextLines) {
+    if (!Array.isArray(choices) || choices.length === 0) return null;
+    const cleanChoices = choices.map(cleanChoiceText);
+    if (
+      cleanChoices.every((c) =>
+        /^(yes|no|si|true|false|yes that'?s right|no that'?s not right|vero|falso)/i.test(
+          stripAccents(normalize(c))
+        )
+      )
+    ) {
+      return null;
+    }
+
+    const lines = (Array.isArray(contextLines) ? contextLines : [])
+      .map((l) => String(l || '').trim())
+      .filter(Boolean);
+    if (lines.length === 0) return null;
+
+    const recentStart = Math.max(0, lines.length - 3);
+    const tokenWeights = new Map();
+    lines.forEach((line, idx) => {
+      const weight = idx >= recentStart ? 2 : 1;
+      for (const tok of storyContentTokens(line)) {
+        tokenWeights.set(tok, Math.max(tokenWeights.get(tok) || 0, weight));
+      }
+    });
+    if (tokenWeights.size === 0) return null;
+
+    const qTokens = new Set(storyContentTokens(question));
+    const scored = cleanChoices.map((text, index) => {
+      const tokens = storyContentTokens(text);
+      if (tokens.length === 0) return { index, text, score: 0 };
+      let weightedHits = 0;
+      let uniqueNonQuestionHits = 0;
+      for (const tok of tokens) {
+        let w = tokenWeights.get(tok) || 0;
+        if (!w && tok.length >= 4) {
+          const stem = tok.slice(0, 4);
+          for (const [ctxTok, ctxW] of tokenWeights.entries()) {
+            if (ctxTok.startsWith(stem) || tok.startsWith(ctxTok.slice(0, 4))) {
+              w = Math.max(w, ctxW * 0.7);
+            }
+          }
+        }
+        if (w > 0) {
+          const factor = qTokens.has(tok) ? 0.35 : 1;
+          weightedHits += w * factor;
+          if (!qTokens.has(tok)) uniqueNonQuestionHits += 1;
+        }
+      }
+      const coverage = weightedHits / Math.max(1, tokens.length);
+      const score = Math.round(coverage * 40 + uniqueNonQuestionHits * 15);
+      return { index, text, score };
+    });
+
+    scored.sort((a, b) => b.score - a.score);
+    const top = scored[0];
+    const second = scored[1];
+    if (!top || top.score < 35) return null;
+    if (second && top.score - second.score < 12) return null;
+    return top;
+  }
+
   return {
     LEXICON,
     normalize,
@@ -1691,6 +1968,7 @@ window.JuniorsHintsDict = (() => {
     matchChoiceLocally,
     matchWordBankLocally,
     matchPairsLocally,
+    scoreStoryChoiceAgainstContext,
     detectDirection,
   };
 })();
@@ -1698,7 +1976,7 @@ window.JuniorsHintsDict = (() => {
 }
 
 function buildContentJs(defaultApiEndpoint: string): string {
-  return `// Junior's Hints Content Script v1.6.0 (Don't tell Duo)
+  return `// Junior's Hints Content Script v1.7.0 (Don't tell Duo · Mode Story Ready)
 (() => {
   const HOST_ID = 'juniors-hints-shadow-host';
   const DEFAULT_API_ENDPOINT = ${JSON.stringify(defaultApiEndpoint)};
@@ -1970,7 +2248,410 @@ function buildContentJs(defaultApiEndpoint: string): string {
     return null;
   }
 
+  function isElementVisible(el) {
+    if (!el || !el.getBoundingClientRect) return false;
+    const style = window.getComputedStyle ? window.getComputedStyle(el) : null;
+    if (style && (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0)) {
+      return false;
+    }
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+
+  function isButtonDisabled(btn) {
+    if (!btn) return true;
+    return Boolean(
+      btn.disabled ||
+      btn.getAttribute('disabled') !== null ||
+      btn.getAttribute('aria-disabled') === 'true'
+    );
+  }
+
+  function isStoryPage() {
+    const path = (window.location && window.location.pathname) || '';
+    if (path.includes('/stories')) return true;
+    return Boolean(
+      document.querySelector(
+        '[data-test="stories-player"], [data-test="stories-element"], [data-test*="stories-choice"], [data-test*="stories-phrase"]'
+      )
+    );
+  }
+
+  function cleanStoryDialogueElement(el) {
+    if (!el) return '';
+    const phraseNodes = Array.from(
+      el.querySelectorAll('[data-test="stories-phrase"], [data-test*="stories-phrase-text"]')
+    );
+    let bodyText = '';
+    if (phraseNodes.length > 0) {
+      bodyText = phraseNodes
+        .map((n) => (n.textContent || '').trim())
+        .filter(Boolean)
+        .join(' ')
+        .replace(/\\s+/g, ' ')
+        .trim();
+    } else {
+      const clone = el.cloneNode(true);
+      clone
+        .querySelectorAll('button, svg, audio, img, [aria-hidden="true"], [data-test*="audio"]')
+        .forEach((n) => n.remove());
+      bodyText = (clone.textContent || '').replace(/\\s+/g, ' ').trim();
+    }
+    if (!bodyText || bodyText.length < 2) return '';
+
+    const speakerEl = el.querySelector('[data-test*="speaker"], [data-test*="character-name"]');
+    const speaker = speakerEl && speakerEl.textContent ? speakerEl.textContent.trim() : '';
+    if (speaker && speaker.length <= 24 && !bodyText.toLowerCase().startsWith(speaker.toLowerCase())) {
+      return speaker + ': ' + bodyText;
+    }
+    return bodyText;
+  }
+
+  function extractStoryContextLines(root, stopBeforeEl) {
+    const storyElements = Array.from(root.querySelectorAll('[data-test="stories-element"]'));
+    const lines = [];
+    for (const el of storyElements) {
+      if (stopBeforeEl && (el === stopBeforeEl || el.contains(stopBeforeEl))) {
+        break;
+      }
+      if (!isElementVisible(el)) continue;
+      if (
+        el.querySelector(
+          '[data-test="stories-choice"], [data-test*="stories-choice"], [data-test="challenge-choice"], button[data-test*="challenge-tap-token"]'
+        )
+      ) {
+        continue;
+      }
+      const line = cleanStoryDialogueElement(el);
+      if (line && lines[lines.length - 1] !== line) {
+        lines.push(line);
+      }
+    }
+
+    if (lines.length === 0) {
+      const phraseEls = Array.from(root.querySelectorAll('[data-test="stories-phrase"]'));
+      for (const p of phraseEls) {
+        if (stopBeforeEl && (p === stopBeforeEl || stopBeforeEl.contains(p))) break;
+        if (!isElementVisible(p)) continue;
+        const txt = (p.textContent || '').replace(/\\s+/g, ' ').trim();
+        if (txt && lines[lines.length - 1] !== txt) {
+          lines.push(txt);
+        }
+      }
+    }
+
+    return lines.slice(-12);
+  }
+
+  function extractStoryQuestionText(container) {
+    if (!container) return '';
+    const explicit =
+      container.querySelector(
+        '[data-test*="stories-prompt"], [data-test*="challenge-header"], h1, h2, h3, [data-test="stories-phrase"]'
+      );
+    if (explicit && !explicit.closest('button') && explicit.textContent && explicit.textContent.trim()) {
+      return explicit.textContent.replace(/\\s+/g, ' ').trim();
+    }
+    const clone = container.cloneNode(true);
+    clone
+      .querySelectorAll(
+        '[data-test="stories-choice"], [data-test*="stories-choice"], [data-test="challenge-choice"], button, svg, ul, ol'
+      )
+      .forEach((n) => n.remove());
+    return (clone.textContent || '').replace(/\\s+/g, ' ').trim();
+  }
+
+  function detectStoryMode() {
+    if (!isStoryPage()) return null;
+    const root =
+      document.querySelector('[data-test="stories-player"]') ||
+      document.querySelector('main') ||
+      document.body;
+    if (!root) return null;
+
+    const storyElements = Array.from(root.querySelectorAll('[data-test="stories-element"]')).filter(
+      isElementVisible
+    );
+    const activeEl = storyElements.length > 0 ? storyElements[storyElements.length - 1] : root;
+
+    // 1. Mode Story — Penutup Pasangkan Kata (Match Pairs)
+    const activeTapTokens = getOuterTapTokenButtons(activeEl).filter((item) => !isButtonDisabled(item.el));
+    const activeText = (activeEl.textContent || '').toLowerCase();
+    const looksLikeMatchHeader =
+      /\\b(tap the pairs|select the matching pairs|match the pairs|pasangkan|coppie)\\b/i.test(activeText) ||
+      Boolean(activeEl.querySelector('[data-test*="match"]'));
+
+    if (activeTapTokens.length >= 4 && looksLikeMatchHeader) {
+      const rects = activeTapTokens.map((item) => {
+        const r = item.el.getBoundingClientRect ? item.el.getBoundingClientRect() : null;
+        return { text: item.text, left: r ? r.left : 0, top: r ? r.top : 0, width: r ? r.width : 0 };
+      });
+      const validRects = rects.filter((r) => r.width > 0);
+      let left = [];
+      let right = [];
+      if (validRects.length === rects.length) {
+        const xs = validRects.map((r) => r.left);
+        const minX = Math.min(...xs);
+        const maxX = Math.max(...xs);
+        if (maxX - minX > 60) {
+          const midX = (minX + maxX) / 2;
+          left = validRects.filter((r) => r.left <= midX).sort((a, b) => a.top - b.top).map((r) => r.text);
+          right = validRects.filter((r) => r.left > midX).sort((a, b) => a.top - b.top).map((r) => r.text);
+        }
+      }
+      if (left.length === 0 || right.length === 0) {
+        const half = Math.floor(activeTapTokens.length / 2);
+        left = activeTapTokens.slice(0, half).map((b) => b.text);
+        right = activeTapTokens.slice(half).map((b) => b.text);
+      }
+
+      const resolvedDirection = resolveEffectiveDirection({
+        prompt: left.join(' '),
+        instruction: activeText,
+        choices: right,
+      });
+      const localPairs = window.JuniorsHintsDict.matchPairsLocally(
+        left,
+        right,
+        resolvedDirection,
+        state.customEntries,
+        state.learnedEntries
+      );
+      return {
+        type: 'match_pairs',
+        typeLabel: 'Mode Story · Pasangkan Kata',
+        promptText: 'Cocokkan pasangan kata Story',
+        resolvedDirection,
+        isTextInput: false,
+        leftColumn: left,
+        rightColumn: right,
+        matchedPairs: localPairs.pairs,
+        answer: localPairs.pairs.map((p) => p.left + ' -> ' + p.right).join('\\n'),
+        note: localPairs.allMatched
+          ? 'Cocokkan setiap kata kolom kiri dengan pasangannya di kolom kanan.'
+          : 'Mencocokkan pasangan kata penutup Mode Story otomatis...',
+        exact: localPairs.allMatched,
+        source: localPairs.allMatched ? 'Kamus Lokal · Story' : 'Mode Story · Pasangkan',
+      };
+    }
+
+    // 2. Mode Story — Pilihan Ganda / Pemahaman Cerita / Benar-Salah
+    const choiceNodes = Array.from(
+      activeEl.querySelectorAll(
+        '[data-test="stories-choice"], [data-test*="stories-choice"], [data-test="challenge-choice"], button[role="radio"]'
+      )
+    ).filter((el) => isElementVisible(el) && !isButtonDisabled(el));
+
+    if (choiceNodes.length >= 2) {
+      const choices = choiceNodes.map(extractChoiceText).filter(Boolean).slice(0, 8);
+      if (choices.length >= 2) {
+        const questionText = extractStoryQuestionText(activeEl) || 'Pilih jawaban yang tepat sesuai cerita';
+        const storyContext = extractStoryContextLines(root, activeEl);
+        const quoted = window.JuniorsHintsDict.extractQuotedPromptFromInstruction(questionText);
+        const contextSample = storyContext.slice(-4).join(' ');
+        const resolvedDirection = resolveEffectiveDirection({
+          prompt: quoted || contextSample || questionText,
+          instruction: questionText,
+          choices,
+        });
+
+        // Sub-kasus 2a: "Tap the option that means ..." -> cocokkan kosa kata lokal terlebih dahulu
+        if (quoted) {
+          const localChoice = window.JuniorsHintsDict.matchChoiceLocally(
+            quoted,
+            resolvedDirection,
+            choices,
+            state.customEntries,
+            state.learnedEntries
+          );
+          if (localChoice) {
+            return {
+              type: 'multiple_choice',
+              typeLabel: 'Mode Story · Pilih Kata',
+              promptText: quoted,
+              storyContext,
+              resolvedDirection,
+              isTextInput: false,
+              answer: localChoice.text,
+              choiceIndex: localChoice.index,
+              note:
+                'Cocok dengan Opsi ' +
+                (localChoice.index + 1) +
+                (localChoice.note ? ' — ' + localChoice.note : '.'),
+              exact: true,
+              source: (localChoice.source || 'Kamus Lokal') + ' · Story',
+              choices,
+            };
+          }
+        }
+
+        // Sub-kasus 2b: Pertanyaan pemahaman / Benar-Salah berdasarkan dialog cerita
+        const localStoryMatch = window.JuniorsHintsDict.scoreStoryChoiceAgainstContext(
+          questionText,
+          choices,
+          storyContext
+        );
+        if (localStoryMatch && localStoryMatch.score >= 55) {
+          return {
+            type: 'story_mode',
+            typeLabel: 'Mode Story · Pilihan',
+            promptText: questionText,
+            storyContext,
+            resolvedDirection,
+            isTextInput: false,
+            answer: localStoryMatch.text,
+            choiceIndex: localStoryMatch.index,
+            note: 'Cocok dengan Opsi ' + (localStoryMatch.index + 1) + ' berdasarkan konteks dialog cerita.',
+            exact: true,
+            source: 'Konteks Story',
+            choices,
+          };
+        }
+
+        return {
+          type: 'story_mode',
+          typeLabel: 'Mode Story · Pilihan',
+          promptText: questionText,
+          storyContext,
+          resolvedDirection,
+          isTextInput: false,
+          answer: '',
+          choiceIndex: undefined,
+          note: 'Membaca konteks dialog Mode Story untuk menentukan jawaban terbaik...',
+          exact: false,
+          source: 'Mode Story',
+          choices,
+        };
+      }
+    }
+
+    // 3. Mode Story — Inline Tap-the-Word / Susun Kata di dalam Story Element aktif
+    if (activeTapTokens.length >= 2) {
+      const questionText = extractStoryQuestionText(activeEl);
+      const storyContext = extractStoryContextLines(root, activeEl);
+      const quoted = window.JuniorsHintsDict.extractQuotedPromptFromInstruction(questionText);
+      const isTapWordPrompt =
+        Boolean(quoted) && /\\b(tap|select|means|word|phrase|pilih|arti)\\b/i.test(questionText);
+
+      if (isTapWordPrompt && quoted) {
+        const inlineChoices = activeTapTokens.map((b) => b.text).slice(0, 8);
+        const resolvedDirection = resolveEffectiveDirection({
+          prompt: quoted,
+          instruction: questionText,
+          choices: inlineChoices,
+        });
+        const localChoice = window.JuniorsHintsDict.matchChoiceLocally(
+          quoted,
+          resolvedDirection,
+          inlineChoices,
+          state.customEntries,
+          state.learnedEntries
+        );
+        if (localChoice) {
+          return {
+            type: 'multiple_choice',
+            typeLabel: 'Mode Story · Pilih Kata',
+            promptText: quoted,
+            storyContext,
+            resolvedDirection,
+            isTextInput: false,
+            answer: localChoice.text,
+            choiceIndex: localChoice.index,
+            note: 'Cocok dengan Opsi ' + (localChoice.index + 1) + ' untuk kata "' + quoted + '".',
+            exact: true,
+            source: (localChoice.source || 'Kamus Lokal') + ' · Story',
+            choices: inlineChoices,
+          };
+        }
+        return {
+          type: 'multiple_choice',
+          typeLabel: 'Mode Story · Pilih Kata',
+          promptText: quoted,
+          storyContext,
+          resolvedDirection,
+          isTextInput: false,
+          answer: '',
+          choiceIndex: undefined,
+          note: 'Mencocokkan kata "' + quoted + '" dengan tombol dialog di layar...',
+          exact: false,
+          source: 'Mode Story',
+          choices: inlineChoices,
+        };
+      }
+
+      // Susun Kata (Put the words in order / Arrange) di dalam Mode Story
+      const wordBank = activeTapTokens.map((b) => b.text).slice(0, 24);
+      const promptForArrange =
+        questionText ||
+        (storyContext.length > 0 ? storyContext[storyContext.length - 1] : 'Susun kalimat Mode Story');
+      const resolvedDirection = resolveEffectiveDirection({
+        prompt: promptForArrange,
+        wordBank,
+      });
+      const wbMatch = window.JuniorsHintsDict.matchWordBankLocally(
+        promptForArrange,
+        resolvedDirection,
+        wordBank,
+        state.customEntries,
+        state.learnedEntries
+      );
+      return {
+        type: 'word_bank',
+        typeLabel: 'Mode Story · Susun Kata',
+        promptText: promptForArrange,
+        storyContext,
+        resolvedDirection,
+        isTextInput: false,
+        answer: wbMatch ? wbMatch.answer : '',
+        note: wbMatch
+          ? wbMatch.note
+          : 'Menyusun kalimat Mode Story hanya dari kepingan kata yang tersedia di layar...',
+        exact: Boolean(wbMatch),
+        source: wbMatch ? (wbMatch.source || 'Kamus Lokal') + ' · Story' : 'Mode Story',
+        wordBank,
+      };
+    }
+
+    // 4. Mode Story — Dialog Bacaan Aktif (terjemahkan baris dialog terbaru secara langsung!)
+    const allLines = extractStoryContextLines(root, null);
+    if (allLines.length > 0) {
+      const latestFullLine = allLines[allLines.length - 1];
+      const strippedLine = latestFullLine.replace(/^[^:]{1,24}:\\s*/, '').trim() || latestFullLine;
+      const prevContext = allLines.slice(0, -1);
+      const resolvedDirection = resolveEffectiveDirection({
+        prompt: strippedLine,
+      });
+      const solved = window.JuniorsHintsDict.lookup(
+        strippedLine,
+        resolvedDirection,
+        state.customEntries,
+        state.learnedEntries
+      );
+      return {
+        type: 'story_line',
+        typeLabel: 'Mode Story · Dialog',
+        promptText: strippedLine,
+        originalLine: latestFullLine,
+        storyContext: prevContext,
+        resolvedDirection,
+        isTextInput: false,
+        answer: solved && solved.exact ? solved.answer : '',
+        note:
+          solved && solved.exact
+            ? solved.note || 'Terjemahan dialog Mode Story dari kamus lokal.'
+            : 'Menerjemahkan baris dialog Mode Story aktif...',
+        exact: Boolean(solved && solved.exact),
+        source: solved && solved.exact ? (solved.source || 'Kamus Lokal') + ' · Story' : 'Dialog Story',
+      };
+    }
+
+    return null;
+  }
+
   function detectChallenge() {
+    const storyDetected = detectStoryMode();
+    if (storyDetected) return storyDetected;
+
     const root =
       document.querySelector('[data-test*="challenge"]') ||
       document.querySelector('main');
@@ -2334,6 +3015,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
             blankTemplate: data.blankTemplate,
             leftColumn: data.leftColumn,
             rightColumn: data.rightColumn,
+            storyContext: data.storyContext,
           },
         },
         (resp) => {
@@ -2457,7 +3139,9 @@ function buildContentJs(defaultApiEndpoint: string): string {
     const contextEl = shadow.getElementById('pd-context');
 
     const isMcWithChoices =
-      data.type === 'multiple_choice' && Array.isArray(data.choices) && data.choices.length > 0;
+      (data.type === 'multiple_choice' || data.type === 'story_mode') &&
+      Array.isArray(data.choices) &&
+      data.choices.length > 0;
     const blankParts = Array.isArray(data.blankParts) ? data.blankParts.filter(Boolean) : [];
 
     if (isMcWithChoices && typeof data.choiceIndex === 'number') {
@@ -2466,6 +3150,8 @@ function buildContentJs(defaultApiEndpoint: string): string {
       answerEl.className = 'answer answer-hint';
       answerEl.textContent = data.answer
         ? 'Arti umum: ' + data.answer + ' (tidak ada di opsi)'
+        : data.type === 'story_mode'
+        ? 'Membaca konteks Mode Story...'
         : 'Mencocokkan opsi di layar...';
     } else if (data.type === 'match_pairs') {
       answerEl.className = 'answer answer-pairs';
@@ -2477,6 +3163,8 @@ function buildContentJs(defaultApiEndpoint: string): string {
           ? 'Mencari kata yang hilang...'
           : data.type === 'word_bank'
           ? 'Menyusun kepingan kata di layar...'
+          : data.type === 'story_line'
+          ? 'Menerjemahkan dialog Mode Story...'
           : 'Memuat saran jawaban...';
     } else {
       answerEl.textContent = data.answer || 'Menunggu saran...';
@@ -2484,21 +3172,28 @@ function buildContentJs(defaultApiEndpoint: string): string {
 
     if (data.type === 'fill_blank' && data.fullSentence) {
       contextEl.textContent = 'Kalimat lengkap: ' + data.fullSentence;
+    } else if (data.type === 'story_line' && data.originalLine) {
+      contextEl.textContent = 'Dialog asli: ' + data.originalLine;
     } else {
       contextEl.remove();
     }
 
     const noteEl = shadow.getElementById('pd-note');
     if (opts.loadingAi) {
-      noteEl.textContent = isMcWithChoices
-        ? 'Mencocokkan setiap pilihan layar dengan soal...'
-        : data.type === 'match_pairs'
-        ? 'Mencocokkan pasangan kata kolom kiri & kanan...'
-        : data.type === 'word_bank'
-        ? 'Menyesuaikan terjemahan dengan kepingan kata yang ada di layar...'
-        : data.type === 'fill_blank'
-        ? 'Mengekstrak hanya kata yang perlu diketik...'
-        : 'Kalimat baru terdeteksi — sedang meminta Fallback AI...';
+      noteEl.textContent =
+        data.type === 'story_mode'
+          ? 'Membaca konteks cerita & memilih jawaban terbaik...'
+          : data.type === 'story_line'
+          ? 'Menerjemahkan dialog Mode Story dengan konteks cerita...'
+          : isMcWithChoices
+          ? 'Mencocokkan setiap pilihan layar dengan soal...'
+          : data.type === 'match_pairs'
+          ? 'Mencocokkan pasangan kata kolom kiri & kanan...'
+          : data.type === 'word_bank'
+          ? 'Menyesuaikan terjemahan dengan kepingan kata yang ada di layar...'
+          : data.type === 'fill_blank'
+          ? 'Mengekstrak hanya kata yang perlu diketik...'
+          : 'Kalimat baru terdeteksi — sedang meminta Fallback AI...';
     } else if (opts.aiError) {
       noteEl.className = 'note note-err';
       noteEl.textContent = opts.aiError;
@@ -2578,6 +3273,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
       Array.isArray(detected.wordBank) ? detected.wordBank.join(';') : '',
       Array.isArray(detected.leftColumn) ? detected.leftColumn.join(';') : '',
       Array.isArray(detected.rightColumn) ? detected.rightColumn.join(';') : '',
+      Array.isArray(detected.storyContext) ? detected.storyContext.slice(-4).join(';') : '',
     ].join('|');
   }
 
@@ -2603,14 +3299,14 @@ function buildContentJs(defaultApiEndpoint: string): string {
 
     if (resp && resp.ok && resp.data) {
       const hasChoices =
-        detected.type === 'multiple_choice' &&
+        (detected.type === 'multiple_choice' || detected.type === 'story_mode') &&
         Array.isArray(detected.choices) &&
         detected.choices.length > 0;
       const matchedChoiceIndex =
         typeof resp.data.choiceIndex === 'number' ? resp.data.choiceIndex : undefined;
 
       let savedAutoLearn = false;
-      if (state.autoLearn && detected.type !== 'speaking_hint') {
+      if (state.autoLearn && detected.type !== 'speaking_hint' && detected.type !== 'story_mode') {
         if (
           detected.type === 'match_pairs' &&
           Array.isArray(resp.data.matchedPairs) &&
@@ -2704,6 +3400,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
           Array.isArray(detected.wordBank) ? detected.wordBank : [],
           Array.isArray(detected.leftColumn) ? detected.leftColumn : [],
           Array.isArray(detected.rightColumn) ? detected.rightColumn : [],
+          Array.isArray(detected.storyContext) ? detected.storyContext.slice(-4) : [],
           state.direction,
           state.showGrammar,
           state.aiFallback,
@@ -4116,11 +4813,12 @@ document.addEventListener('DOMContentLoaded', () => {
 }
 
 function buildReadmeTxt(defaultApiEndpoint: string): string {
-  return `Junior's Hints — Study Helper for Duolingo (v1.6.0)
+  return `Junior's Hints — Study Helper for Duolingo (v1.7.0)
 Tagline: Don't tell Duo
 ==================================================================
 
 Fitur Utama:
+- Dukungan Mode Story Penuh: otomatis membaca alur dialog Duolingo Stories untuk menerjemahkan baris dialog aktif secara langsung, menjawab pertanyaan pemahaman & Benar/Salah dengan konteks cerita, memilih kata inline ("Tap the word that means ..."), menyusun kalimat dari kepingan kata, hingga mencocokkan pasangan kata penutup Story 1-ke-1.
 - Deteksi Bahasa Otomatis (Otomatis EN ↔ IT): otomatis mendeteksi arah Inggris → Italia atau Italia → Inggris pada setiap soal Duolingo termasuk soal gambar dengan judul berkutip ("Which one of these is “radiator”?").
 - Salin Cerdas Lengkapi Kalimat: tombol Salin Jawaban otomatis hanya menyalin kata yang hilang (bukan seluruh kalimat), termasuk tombol Salin #1/#2 terpisah bila ada lebih dari satu kolom kosong, sambil menampilkan kalimat lengkap sebagai konteks.
 - Susun Kata Terkunci Kepingan Layar: mendeteksi seluruh kepingan kata di layar (termasuk bentuk elisi seperti "Un'idea" dan sinonim layar seperti "passata") agar tidak pernah menyarankan kata yang tidak tersedia.
@@ -4135,7 +4833,7 @@ Cara Memasang di Google Chrome atau Brave Browser:
 2. Buka chrome://extensions (Chrome) atau brave://extensions (Brave).
 3. Aktifkan "Mode pengembang" (Developer mode) di sudut kanan atas.
 4. Klik "Muat yang belum dibuka" (Load unpacked) lalu pilih folder hasil ekstrak.
-5. Buka https://www.duolingo.com dan mulai lesson EN <-> IT.
+5. Buka https://www.duolingo.com dan mulai lesson atau Mode Story EN <-> IT.
 `;
 }
 
@@ -4147,25 +4845,25 @@ export function getExtensionSourceFiles(explicitApiOrigin?: string): ExtensionSo
     {
       path: 'manifest.json',
       language: 'json',
-      summary: 'Konfigurasi Manifest V3 v1.6.0 dengan izin cadangan neural Google Translate, deteksi bahasa otomatis, & halaman Pengaturan',
+      summary: 'Konfigurasi Manifest V3 v1.7.0 dengan dukungan Mode Story, izin cadangan neural Google Translate, deteksi bahasa otomatis, & halaman Pengaturan',
       content: buildManifestJson(apiOrigin),
     },
     {
       path: 'background.js',
       language: 'javascript',
-      summary: 'Service worker MV3 untuk Fallback AI (/api/solve), cadangan neural daring (Google Translate + MyMemory tersaring), ekstraksi kata hilang, Susun Kata, & Pasangkan Kata 1-ke-1',
+      summary: 'Service worker MV3 untuk Fallback AI (/api/solve) berkonteks Mode Story, cadangan neural daring (Google Translate + MyMemory tersaring), ekstraksi kata hilang, Susun Kata, & Pasangkan Kata 1-ke-1',
       content: buildBackgroundJs(defaultApiEndpoint),
     },
     {
       path: 'content.js',
       language: 'javascript',
-      summary: 'Detektor DOM Duolingo v1.6.0 dengan salin cerdas Lengkapi Kalimat, deteksi kepingan Susun Kata, Pasangkan Kata bersih 0–9, & isolasi prompt soal gambar berkutip',
+      summary: 'Detektor DOM Duolingo v1.7.0 untuk Mode Story (dialog aktif, pemahaman, pilih kata, susun kata, pasangan penutup) & seluruh tipe lesson reguler',
       content: buildContentJs(defaultApiEndpoint),
     },
     {
       path: 'dictionary.js',
       language: 'javascript',
-      summary: 'Kamus frasa multi-sinonim, detektor bahasa otomatis EN ↔ IT, ekstraksi kata hilang, & pencocokan opsi/bank kata/pasangan lokal',
+      summary: 'Kamus frasa multi-sinonim, detektor bahasa otomatis EN ↔ IT, pencocokan konteks Mode Story, ekstraksi kata hilang, & pencocokan opsi/bank kata/pasangan lokal',
       content: buildDictionaryJs(),
     },
     {
@@ -4207,7 +4905,7 @@ export function getExtensionSourceFiles(explicitApiOrigin?: string): ExtensionSo
     {
       path: 'README.txt',
       language: 'text',
-      summary: 'Panduan pemasangan Load Unpacked & fitur v1.6.0 di Chrome & Brave',
+      summary: 'Panduan pemasangan Load Unpacked & fitur Mode Story v1.7.0 di Chrome & Brave',
       content: buildReadmeTxt(defaultApiEndpoint),
     },
   ];

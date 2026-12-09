@@ -6,6 +6,7 @@ import {
   Volume2,
   Volume1,
   ArrowRight,
+  BookOpen,
   Link2,
 } from 'lucide-react';
 import {
@@ -196,6 +197,7 @@ export function DuolingoSimulator({
   } | null>(null);
   const [completedIds, setCompletedIds] = useState<string[]>([]);
   const [audioStatus, setAudioStatus] = useState<'idle' | 'playing'>('idle');
+  const [showStoryTranslations, setShowStoryTranslations] = useState(false);
 
   useEffect(() => {
     setTextAnswer('');
@@ -205,6 +207,7 @@ export function DuolingoSimulator({
     setMatchedPairs({});
     setCheckResult(null);
     setAudioStatus('idle');
+    setShowStoryTranslations(false);
   }, [baseChallenge.id, settings.direction]);
 
   const remainingWordBank = useMemo(() => {
@@ -222,14 +225,14 @@ export function DuolingoSimulator({
     });
   }, [challenge.wordBank, selectedWords]);
 
-  const handleSpeak = (rate: number) => {
-    const text = challenge.audioText ?? challenge.prompt;
+  const handleSpeak = (rate: number, overrideText?: string, overrideLang?: 'it-IT' | 'en-US') => {
+    const text = overrideText ?? challenge.audioText ?? challenge.prompt;
     setAudioStatus('playing');
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
         window.speechSynthesis.cancel();
         const utter = new SpeechSynthesisUtterance(text);
-        utter.lang = challenge.promptLang === 'it' ? 'it-IT' : 'en-US';
+        utter.lang = overrideLang ?? (challenge.promptLang === 'it' ? 'it-IT' : 'en-US');
         utter.rate = rate;
         utter.onend = () => setAudioStatus('idle');
         utter.onerror = () => setAudioStatus('idle');
@@ -254,7 +257,7 @@ export function DuolingoSimulator({
     } else if (challenge.type === 'word_bank' && activeSuggestion.wordOrder) {
       setSelectedWords([...activeSuggestion.wordOrder]);
     } else if (
-      challenge.type === 'multiple_choice' &&
+      (challenge.type === 'multiple_choice' || challenge.type === 'story_mode') &&
       activeSuggestion.choiceIndex !== undefined
     ) {
       setSelectedChoice(activeSuggestion.choiceIndex);
@@ -294,7 +297,7 @@ export function DuolingoSimulator({
     if (challenge.type === 'word_bank') {
       return selectedWords.length > 0;
     }
-    if (challenge.type === 'multiple_choice') {
+    if (challenge.type === 'multiple_choice' || challenge.type === 'story_mode') {
       return selectedChoice !== null;
     }
     if (challenge.type === 'match_pairs') {
@@ -485,6 +488,91 @@ export function DuolingoSimulator({
                 {challenge.promptLang === 'it' ? 'Italia (it-IT)' : 'Inggris (en-US)'}
               </p>
             </div>
+          ) : challenge.type === 'story_mode' ? (
+            <div className="space-y-3" data-testid="story-mode-stage">
+              <div className="bg-slate-50 border border-slate-200 rounded-xl overflow-hidden">
+                <div className="px-4 py-2.5 bg-sky-50/80 border-b border-sky-100 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <BookOpen className="w-4 h-4 text-sky-700 shrink-0" aria-hidden="true" />
+                    <span className="text-sm font-bold text-slate-900 truncate">
+                      {challenge.storyTitle ?? 'Duolingo Story'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowStoryTranslations((prev) => !prev)}
+                    className="text-xs font-semibold text-sky-700 hover:text-orange-600 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    {showStoryTranslations ? 'Sembunyikan Terjemahan' : 'Lihat Terjemahan Dialog'}
+                  </button>
+                </div>
+
+                <div className="p-4 space-y-2.5">
+                  {(challenge.storyLines ?? []).map((line, idx) => {
+                    const isNarrator =
+                      line.speaker.toLowerCase() === 'narratore' ||
+                      line.speaker.toLowerCase() === 'narrator';
+                    return (
+                      <div
+                        key={`${line.speaker}-${idx}`}
+                        className={`flex items-start justify-between gap-3 rounded-lg px-3.5 py-2.5 border ${
+                          isNarrator
+                            ? 'bg-slate-100/80 border-slate-200/80'
+                            : 'bg-white border-slate-200'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <span
+                            className={`text-[11px] font-bold uppercase tracking-wide ${
+                              isNarrator ? 'text-slate-500' : 'text-sky-700'
+                            }`}
+                          >
+                            {line.speaker}
+                          </span>
+                          <p
+                            className={`text-sm sm:text-[15px] mt-0.5 leading-snug ${
+                              isNarrator
+                                ? 'italic text-slate-700'
+                                : 'font-medium text-slate-900'
+                            }`}
+                          >
+                            {line.text}
+                          </p>
+                          {showStoryTranslations && line.translation && (
+                            <p className="text-xs text-slate-500 mt-1 border-t border-slate-100 pt-1">
+                              {line.translation}
+                            </p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleSpeak(
+                              0.95,
+                              line.text,
+                              challenge.direction === 'it-en' ? 'it-IT' : 'en-US'
+                            )
+                          }
+                          aria-label={`Dengarkan dialog ${line.speaker}`}
+                          className="p-1.5 text-slate-500 hover:text-sky-700 hover:bg-sky-50 rounded-md transition-colors cursor-pointer shrink-0"
+                        >
+                          <Volume2 className="w-4 h-4" aria-hidden="true" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="px-4 py-3 bg-sky-50/60 border border-sky-200/80 rounded-xl">
+                <p className="text-xs font-semibold text-sky-800 uppercase tracking-wide">
+                  Pertanyaan Pemahaman Story
+                </p>
+                <p className="text-base font-bold text-slate-900 mt-0.5 leading-snug">
+                  {challenge.prompt}
+                </p>
+              </div>
+            </div>
           ) : challenge.type !== 'match_pairs' ? (
             <div className="px-4 py-3.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between gap-4">
               <p className="text-base sm:text-lg font-semibold text-slate-900 leading-snug">
@@ -638,12 +726,17 @@ export function DuolingoSimulator({
             </div>
           )}
 
-          {challenge.type === 'multiple_choice' && challenge.choices && (
-            <div
-              role="radiogroup"
-              aria-label="Opsi jawaban pilihan ganda"
-              className="grid grid-cols-1 gap-2"
-            >
+          {(challenge.type === 'multiple_choice' || challenge.type === 'story_mode') &&
+            challenge.choices && (
+              <div
+                role="radiogroup"
+                aria-label={
+                  challenge.type === 'story_mode'
+                    ? 'Opsi jawaban Mode Story'
+                    : 'Opsi jawaban pilihan ganda'
+                }
+                className="grid grid-cols-1 gap-2"
+              >
               {challenge.choices.map((choice, idx) => {
                 const isSelected = selectedChoice === idx;
                 return (

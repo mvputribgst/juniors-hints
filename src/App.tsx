@@ -225,7 +225,7 @@ export default function App() {
                 </p>
               </div>
               <p className="text-xs text-slate-500 whitespace-nowrap shrink-0">
-                7 skenario lesson · Deteksi Otomatis EN ↔ IT · Manifest V3
+                8 skenario lesson · Mode Story · Manifest V3
               </p>
             </div>
 

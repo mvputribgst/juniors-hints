@@ -25,6 +25,7 @@ import {
   matchPairsBipartite,
   pickBestChoiceByReverseTranslations,
   pickBestChoiceFromCandidates,
+  scoreStoryChoiceAgainstContext,
   solveChallenge,
   solveCustomPrompt,
 } from './solverEngine';
@@ -41,9 +42,9 @@ test('expanded EN-IT lexicon and glossary cover broad daily vocabulary', () => {
   assert.ok(Object.keys(WORD_GLOSSARY_EN_TO_IT).length >= 140);
 });
 
-test('solves all 7 lesson scenarios for EN -> IT including unknown AI fallback flag', () => {
+test('solves all 8 lesson scenarios for EN -> IT including unknown AI fallback and Story Mode', () => {
   const lessons = SIMULATOR_LESSONS['en-it'];
-  assert.equal(lessons.length, 7);
+  assert.equal(lessons.length, 8);
 
   // 1. translate_text -> must show Copy button
   const translate = solveChallenge(lessons[0]);
@@ -81,11 +82,17 @@ test('solves all 7 lesson scenarios for EN -> IT including unknown AI fallback f
   assert.equal(unknown.showCopyButton, true);
   assert.equal(unknown.needsAiFallback, true);
   assert.equal(unknown.confidence, 'composed');
+
+  // 8. story_mode -> solves from story dialogue context
+  const story = solveChallenge(lessons[7]);
+  assert.equal(story.choiceIndex, 1);
+  assert.equal(story.showCopyButton, false);
+  assert.equal(story.needsAiFallback, false);
 });
 
-test('solves all 7 lesson scenarios for IT -> EN accurately', () => {
+test('solves all 8 lesson scenarios for IT -> EN accurately including Story Mode', () => {
   const lessons = SIMULATOR_LESSONS['it-en'];
-  assert.equal(lessons.length, 7);
+  assert.equal(lessons.length, 8);
 
   assert.equal(solveChallenge(lessons[0]).primaryAnswer, 'She speaks Italian and English');
   assert.deepEqual(solveChallenge(lessons[1]).wordOrder, ['The', 'train', 'leaves', 'at', 'eight']);
@@ -94,6 +101,7 @@ test('solves all 7 lesson scenarios for IT -> EN accurately', () => {
   assert.equal(solveChallenge(lessons[4]).primaryAnswer, 'studies');
   assert.equal(solveChallenge(lessons[5]).primaryAnswer, 'Good morning, how are you?');
   assert.equal(solveChallenge(lessons[6]).needsAiFallback, true);
+  assert.equal(solveChallenge(lessons[7]).choiceIndex, 2);
 });
 
 test('custom user dictionary takes top priority and clears AI fallback flag', () => {
@@ -313,13 +321,14 @@ test('detectCourseDirection automatically distinguishes EN -> IT vs IT -> EN acr
     'it-en'
   );
 
-  // Alternating simulator lessons in auto mode
+  // Alternating simulator lessons in auto mode (including Story Mode #8)
   const autoLessons = getSimulatorLessons('auto');
-  assert.equal(autoLessons.length, 7);
+  assert.equal(autoLessons.length, 8);
   assert.equal(autoLessons[0].direction, 'en-it');
   assert.equal(autoLessons[1].direction, 'it-en');
   assert.equal(autoLessons[2].direction, 'en-it');
   assert.equal(autoLessons[3].direction, 'it-en');
+  assert.equal(autoLessons[7].type, 'story_mode');
 });
 
 test('strict multiple-choice validation, choice badge cleaning, reverse matching, and multi-synonym Auto-Learn (treatment -> cura case)', () => {
@@ -521,7 +530,37 @@ test('v1.6.0 real-world Duolingo fixes: fill_blank smart copy, word_bank tile al
   assert.deepEqual(radiatorPick, { index: 2, text: 'termosifone', score: 100 });
 });
 
-test('generates valid v1.6.0 Manifest V3 extension with neural fallback, smart blank copy, tile-constrained word bank, clean pairs, and isolated picture choice prompts', () => {
+test('v1.7.0 Story Mode solver scores contextual comprehension, skips pure Yes/No for AI, and evaluates answers', () => {
+  const storyEnIt = SIMULATOR_LESSONS['en-it'][7];
+  const suggestion = solveChallenge(storyEnIt);
+  assert.equal(suggestion.choiceIndex, 1);
+  assert.equal(
+    evaluateAnswer(storyEnIt, { selectedChoiceIndex: 1 }, [], suggestion).isCorrect,
+    true
+  );
+  assert.equal(
+    evaluateAnswer(storyEnIt, { selectedChoiceIndex: 0 }, [], suggestion).isCorrect,
+    false
+  );
+
+  // Pure Yes/No true-false prompts should return null locally so AI evaluates truth accurately
+  const yesNo = scoreStoryChoiceAgainstContext(
+    'Lin has enough money to pay for dinner.',
+    ["Yes, that's right.", "No, that's not right."],
+    ['Lin: Oh no! I forgot my wallet at home!']
+  );
+  assert.equal(yesNo, null);
+
+  // Comprehension with explicit dialogue cues picks the right option
+  const contextual = scoreStoryChoiceAgainstContext(
+    'Where did Lin leave her wallet?',
+    ['At the restaurant.', 'At home.', 'On the train.'],
+    ['Nonna: Dove sono i soldi?', 'Lin: I left my wallet at home!']
+  );
+  assert.equal(contextual?.index, 1);
+});
+
+test('generates valid v1.7.0 Manifest V3 extension with Story Mode, neural fallback, smart blank copy, tile-constrained word bank, clean pairs, and isolated picture choice prompts', () => {
   const testOrigin = 'https://juniors-hints.run.app';
   const files = getExtensionSourceFiles(testOrigin);
   const manifestFile = files.find((f) => f.path === 'manifest.json');
@@ -550,7 +589,7 @@ test('generates valid v1.6.0 Manifest V3 extension with neural fallback, smart b
 
   const parsed = JSON.parse(manifestFile.content);
   assert.equal(parsed.manifest_version, 3);
-  assert.equal(parsed.version, '1.6.0');
+  assert.equal(parsed.version, '1.7.0');
   assert.equal(parsed.name, "Junior's Hints — Study Helper for Duolingo");
   assert.equal(parsed.background?.service_worker, 'background.js');
   assert.equal(parsed.options_ui?.page, 'options.html');
@@ -562,6 +601,7 @@ test('generates valid v1.6.0 Manifest V3 extension with neural fallback, smart b
     'https://juniors-hints.run.app/*',
   ]);
   assert.ok(parsed.description.includes("Don't tell Duo"));
+  assert.ok(parsed.description.includes('Mode Story'));
 
   assert.ok(dictionaryFile.content.includes('detectDirection'));
   assert.ok(dictionaryFile.content.includes('extractQuotedPromptFromInstruction'));
@@ -569,6 +609,7 @@ test('generates valid v1.6.0 Manifest V3 extension with neural fallback, smart b
   assert.ok(dictionaryFile.content.includes('matchChoiceLocally'));
   assert.ok(dictionaryFile.content.includes('matchWordBankLocally'));
   assert.ok(dictionaryFile.content.includes('matchPairsLocally'));
+  assert.ok(dictionaryFile.content.includes('scoreStoryChoiceAgainstContext'));
   assert.ok(dictionaryFile.content.includes('cleanChoiceText'));
   assert.ok(backgroundFile.content.includes('https://juniors-hints.run.app/api/solve'));
   assert.ok(backgroundFile.content.includes('https://translate.googleapis.com/translate_a/single'));
@@ -577,12 +618,19 @@ test('generates valid v1.6.0 Manifest V3 extension with neural fallback, smart b
   assert.ok(backgroundFile.content.includes('extractMissingBlankParts'));
   assert.ok(backgroundFile.content.includes('alignWordBankToTiles'));
   assert.ok(backgroundFile.content.includes('matchPairsBipartite'));
+  assert.ok(backgroundFile.content.includes('scoreStoryChoiceAgainstContext'));
+  assert.ok(backgroundFile.content.includes('storyContext'));
+  assert.ok(backgroundFile.content.includes("challengeType === 'story_line'"));
   assert.ok(backgroundFile.content.includes("redirect: 'manual'"));
   assert.ok(backgroundFile.content.includes('Terjemahan Daring (Arti Balik)'));
   assert.ok(backgroundFile.content.includes("message.type === 'OPEN_OPTIONS'"));
   assert.ok(backgroundFile.content.includes("message.type !== 'AI_SOLVE'"));
   assert.ok(contentFile.content.includes('juniors-hints-shadow-host'));
   assert.ok(contentFile.content.includes("direction: 'auto'"));
+  assert.ok(contentFile.content.includes('detectStoryMode'));
+  assert.ok(contentFile.content.includes('extractStoryContextLines'));
+  assert.ok(contentFile.content.includes('Mode Story · Dialog'));
+  assert.ok(contentFile.content.includes('Mode Story · Pilihan'));
   assert.ok(contentFile.content.includes('extractBlankTemplate'));
   assert.ok(contentFile.content.includes('extractTapTokenText'));
   assert.ok(contentFile.content.includes('findIsolatedPromptElement'));
