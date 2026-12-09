@@ -1,4 +1,4 @@
-import { CourseDirection, LexiconEntry } from './bilingualData';
+import { DirectionMode, LexiconEntry } from './bilingualData';
 
 export const CUSTOM_DICT_STORAGE_KEY = 'ponteduo_custom_lexicon_v1';
 export const LEARNED_DICT_STORAGE_KEY = 'juniors_hints_learned_lexicon_v1';
@@ -18,7 +18,7 @@ export interface BackupPreferences {
   compactMode: boolean;
   aiFallback: boolean;
   autoLearn: boolean;
-  direction: CourseDirection;
+  direction: DirectionMode;
   apiEndpoint?: string;
 }
 
@@ -256,7 +256,12 @@ export function buildBackupPayload(params: {
       compactMode: Boolean(params.preferences.compactMode),
       aiFallback: Boolean(params.preferences.aiFallback),
       autoLearn: Boolean(params.preferences.autoLearn),
-      direction: params.preferences.direction === 'it-en' ? 'it-en' : 'en-it',
+      direction:
+        params.preferences.direction === 'en-it' ||
+        params.preferences.direction === 'it-en' ||
+        params.preferences.direction === 'auto'
+          ? params.preferences.direction
+          : 'auto',
       ...(isSafeEndpointUrl(params.preferences.apiEndpoint)
         ? { apiEndpoint: params.preferences.apiEndpoint.trim() }
         : {}),
@@ -350,7 +355,11 @@ export function parseAndValidateBackupJson(rawText: string): ParsedBackupResult 
     if (typeof p.compactMode === 'boolean') preferences.compactMode = p.compactMode;
     if (typeof p.aiFallback === 'boolean') preferences.aiFallback = p.aiFallback;
     if (typeof p.autoLearn === 'boolean') preferences.autoLearn = p.autoLearn;
-    if (p.direction === 'en-it' || p.direction === 'it-en') {
+    if (
+      p.direction === 'auto' ||
+      p.direction === 'en-it' ||
+      p.direction === 'it-en'
+    ) {
       preferences.direction = p.direction;
     }
     if (isSafeEndpointUrl(p.apiEndpoint)) {

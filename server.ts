@@ -136,10 +136,16 @@ async function startServer() {
       `Prompt: "${prompt}"`,
     ];
     if (choices?.length) {
-      userMessageLines.push(`Choices (0-indexed): ${JSON.stringify(choices)}`);
+      userMessageLines.push(
+        `Choices (0-indexed): ${JSON.stringify(choices)}`,
+        'MANDATORY: You MUST choose the single best answer exclusively from the Choices array above (even if another synonym exists). Copy the chosen option verbatim into primaryAnswer and set choiceIndex to its exact 0-based index.'
+      );
     }
     if (wordBank?.length) {
-      userMessageLines.push(`Available word tiles: ${JSON.stringify(wordBank)}`);
+      userMessageLines.push(
+        `Available word tiles: ${JSON.stringify(wordBank)}`,
+        'MANDATORY: Construct wordOrder and primaryAnswer using ONLY tiles present in Available word tiles.'
+      );
     }
 
     try {
@@ -149,14 +155,14 @@ async function startServer() {
         config: {
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           systemInstruction:
-            'You are a precise Duolingo EN <-> IT language assistant. Return the single most natural, Duolingo-accepted answer in the target language, up to 2 valid alternatives, and a concise 1-2 sentence grammar explanation written in Indonesian. Keep answers faithful to Duolingo conventions (proper Italian accents and contractions like dov\'è, l\'acqua).',
+            'You are a precise Duolingo EN <-> IT language assistant. Return the single most natural, Duolingo-accepted answer in the target language, up to 2 valid alternatives, and a concise 1-2 sentence grammar explanation written in Indonesian. When Choices are provided, primaryAnswer MUST match one of the provided choices verbatim and choiceIndex MUST be its 0-based index—never propose a synonym outside the provided choices. Keep answers faithful to Duolingo conventions (proper Italian accents and contractions like dov\'è, l\'acqua).',
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
             properties: {
               primaryAnswer: {
                 type: Type.STRING,
-                description: 'The single best Duolingo-accepted answer.',
+                description: 'The single best Duolingo-accepted answer. When choices are provided, must match one choice verbatim.',
               },
               alternatives: {
                 type: Type.ARRAY,
@@ -198,8 +204,37 @@ async function startServer() {
         return;
       }
 
+      let resolvedAnswer = parsed.primaryAnswer.trim();
+      let resolvedChoiceIndex =
+        typeof parsed.choiceIndex === 'number' ? parsed.choiceIndex : undefined;
+
+      // Server-side guardrail: snap multiple-choice output strictly to the provided choices
+      if (choices?.length) {
+        const norm = (s: string) =>
+          s
+            .trim()
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/[.,!?;:"()]/g, '')
+            .replace(/\s+/g, ' ');
+        const matchedByText = choices.findIndex((c) => norm(c) === norm(resolvedAnswer));
+        if (matchedByText >= 0) {
+          resolvedChoiceIndex = matchedByText;
+          resolvedAnswer = choices[matchedByText];
+        } else if (
+          typeof resolvedChoiceIndex === 'number' &&
+          resolvedChoiceIndex >= 0 &&
+          resolvedChoiceIndex < choices.length
+        ) {
+          resolvedAnswer = choices[resolvedChoiceIndex];
+        } else {
+          resolvedChoiceIndex = undefined;
+        }
+      }
+
       res.json({
-        primaryAnswer: parsed.primaryAnswer.trim(),
+        primaryAnswer: resolvedAnswer,
         alternatives: Array.isArray(parsed.alternatives)
           ? parsed.alternatives.filter((a) => typeof a === 'string').slice(0, 2)
           : [],
@@ -207,8 +242,7 @@ async function startServer() {
           typeof parsed.grammarNote === 'string' && parsed.grammarNote.trim()
             ? parsed.grammarNote.trim()
             : 'Terjemahan disusun otomatis oleh Fallback AI.',
-        choiceIndex:
-          typeof parsed.choiceIndex === 'number' ? parsed.choiceIndex : undefined,
+        choiceIndex: resolvedChoiceIndex,
         wordOrder: Array.isArray(parsed.wordOrder)
           ? parsed.wordOrder.filter((w) => typeof w === 'string')
           : undefined,

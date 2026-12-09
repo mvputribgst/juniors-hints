@@ -12,10 +12,11 @@ import {
   Upload,
 } from 'lucide-react';
 import {
-  CourseDirection,
+  DirectionMode,
   LessonChallenge,
   LexiconEntry,
 } from '../core/bilingualData';
+import { detectCourseDirection } from '../core/languageDetector';
 import {
   fetchAiFallbackSuggestion,
   solveCustomPrompt,
@@ -30,7 +31,7 @@ export interface ExtensionSettings {
   compactMode: boolean;
   aiFallback: boolean;
   autoLearn: boolean;
-  direction: CourseDirection;
+  direction: DirectionMode;
 }
 
 interface ExtensionToolbarPopupProps {
@@ -77,9 +78,20 @@ export function ExtensionToolbarPopup({
   const [newIt, setNewIt] = useState('');
   const [addError, setAddError] = useState<string | null>(null);
 
+  const detectedQuery = detectCourseDirection({
+    prompt: customQuery,
+    customEntries,
+    learnedEntries,
+    fallbackDirection: activeChallenge.direction,
+  });
+  const effectiveQueryDirection =
+    settings.direction === 'auto'
+      ? detectedQuery.direction
+      : settings.direction;
+
   const localQuerySuggestion = solveCustomPrompt(
     customQuery,
-    settings.direction,
+    effectiveQueryDirection,
     customEntries,
     learnedEntries
   );
@@ -101,20 +113,22 @@ export function ExtensionToolbarPopup({
     try {
       const result = await fetchAiFallbackSuggestion({
         id: 'quick-ai',
-        direction: settings.direction,
+        direction: effectiveQueryDirection,
         type: 'translate_text',
         typeLabel: 'Isian Teks',
         instruction: '',
         prompt: trimmed,
-        promptLang: settings.direction === 'en-it' ? 'en' : 'it',
-        targetLang: settings.direction === 'en-it' ? 'it' : 'en',
+        promptLang: effectiveQueryDirection === 'en-it' ? 'en' : 'it',
+        targetLang: effectiveQueryDirection === 'en-it' ? 'it' : 'en',
         isTextInput: true,
         unitLabel: 'Uji Cepat',
       });
       setAiQueryResult(result);
       if (settings.autoLearn && result.primaryAnswer.trim()) {
-        const en = settings.direction === 'en-it' ? trimmed : result.primaryAnswer;
-        const it = settings.direction === 'en-it' ? result.primaryAnswer : trimmed;
+        const en =
+          effectiveQueryDirection === 'en-it' ? trimmed : result.primaryAnswer;
+        const it =
+          effectiveQueryDirection === 'en-it' ? result.primaryAnswer : trimmed;
         onAutoLearnEntry(en, it, result.grammarNote);
       }
     } catch (err) {
@@ -183,8 +197,24 @@ export function ExtensionToolbarPopup({
           <div
             role="group"
             aria-label="Pilih arah kursus bahasa"
-            className="grid grid-cols-2 gap-1 p-1 bg-sky-50 border border-sky-100 rounded-lg"
+            className="grid grid-cols-3 gap-1 p-1 bg-sky-50 border border-sky-100 rounded-lg"
           >
+            <button
+              type="button"
+              onClick={() => {
+                onUpdateSettings({ direction: 'auto' });
+                setAiQueryResult(null);
+                setAiQueryError(null);
+              }}
+              aria-pressed={settings.direction === 'auto'}
+              className={`px-2 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                settings.direction === 'auto'
+                  ? 'bg-white text-sky-800 shadow-xs'
+                  : 'text-slate-600 hover:text-sky-800'
+              }`}
+            >
+              Otomatis
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -193,13 +223,13 @@ export function ExtensionToolbarPopup({
                 setAiQueryError(null);
               }}
               aria-pressed={settings.direction === 'en-it'}
-              className={`px-3 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+              className={`px-2 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                 settings.direction === 'en-it'
                   ? 'bg-white text-sky-800 shadow-xs'
                   : 'text-slate-600 hover:text-sky-800'
               }`}
             >
-              Inggris → Italia
+              EN → IT
             </button>
             <button
               type="button"
@@ -209,15 +239,20 @@ export function ExtensionToolbarPopup({
                 setAiQueryError(null);
               }}
               aria-pressed={settings.direction === 'it-en'}
-              className={`px-3 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+              className={`px-2 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                 settings.direction === 'it-en'
                   ? 'bg-white text-sky-800 shadow-xs'
                   : 'text-slate-600 hover:text-sky-800'
               }`}
             >
-              Italia → Inggris
+              IT → EN
             </button>
           </div>
+          {settings.direction === 'auto' && (
+            <p className="text-[11px] text-slate-500 mt-1.5 leading-snug">
+              Mendeteksi arah EN ↔ IT otomatis tiap soal Duolingo berpindah bahasa.
+            </p>
+          )}
         </div>
 
         {/* Functional Extension Toggles */}
@@ -465,7 +500,11 @@ export function ExtensionToolbarPopup({
             className="block text-xs font-semibold text-slate-700"
           >
             Uji Kalimat Sendiri (
-            {settings.direction === 'en-it' ? 'Inggris → Italia' : 'Italia → Inggris'}
+            {settings.direction === 'auto'
+              ? 'Otomatis · EN ↔ IT'
+              : settings.direction === 'en-it'
+              ? 'Inggris → Italia'
+              : 'Italia → Inggris'}
             )
           </label>
           <div className="relative">
@@ -484,7 +523,9 @@ export function ExtensionToolbarPopup({
                 setAiQueryError(null);
               }}
               placeholder={
-                settings.direction === 'en-it'
+                settings.direction === 'auto'
+                  ? 'Contoh: Thank you very much atau Il pane è fresco'
+                  : settings.direction === 'en-it'
                   ? 'Contoh: Thank you very much'
                   : 'Contoh: Il pane è fresco'
               }
@@ -495,8 +536,18 @@ export function ExtensionToolbarPopup({
           {activeQuerySuggestion && (
             <div className="p-3 bg-sky-50/70 border border-sky-200 rounded-lg space-y-2.5">
               <div>
-                <p className="text-xs text-slate-500">
+                <p
+                  data-testid="custom-solver-meta"
+                  className="text-xs text-slate-500"
+                >
                   {activeQuerySuggestion.sourceLabel}
+                  {settings.direction === 'auto'
+                    ? ` · Otomatis (${
+                        effectiveQueryDirection === 'en-it'
+                          ? 'EN → IT'
+                          : 'IT → EN'
+                      })`
+                    : ''}
                 </p>
                 <p
                   data-testid="custom-solver-answer"

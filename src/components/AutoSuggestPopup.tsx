@@ -19,6 +19,7 @@ interface AutoSuggestPopupProps {
   challenge: LessonChallenge;
   suggestion: SolverSuggestion;
   direction: CourseDirection;
+  isAutoMode?: boolean;
   showGrammar: boolean;
   compactMode: boolean;
   aiLoading?: boolean;
@@ -59,6 +60,7 @@ export function AutoSuggestPopup({
   challenge,
   suggestion,
   direction,
+  isAutoMode = false,
   showGrammar,
   compactMode,
   aiLoading = false,
@@ -96,8 +98,11 @@ export function AutoSuggestPopup({
     setSavedCustom(true);
   };
 
-  const directionLabel =
+  const baseDirectionLabel =
     direction === 'en-it' ? 'Inggris → Italia' : 'Italia → Inggris';
+  const directionLabel = isAutoMode
+    ? `Otomatis · ${baseDirectionLabel}`
+    : baseDirectionLabel;
 
   const canSaveToCustom =
     Boolean(onSaveToCustom) &&

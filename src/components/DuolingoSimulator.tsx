@@ -9,10 +9,11 @@ import {
   Link2,
 } from 'lucide-react';
 import {
+  getSimulatorLessons,
   LessonChallenge,
   LexiconEntry,
-  SIMULATOR_LESSONS,
 } from '../core/bilingualData';
+import { detectCourseDirection } from '../core/languageDetector';
 import {
   evaluateAnswer,
   fetchAiFallbackSuggestion,
@@ -47,7 +48,10 @@ export function DuolingoSimulator({
   onOpenSettings,
   onCopied,
 }: DuolingoSimulatorProps) {
-  const lessons = SIMULATOR_LESSONS[settings.direction];
+  const lessons = useMemo(
+    () => getSimulatorLessons(settings.direction),
+    [settings.direction]
+  );
   const baseChallenge: LessonChallenge =
     lessons[activeLessonIndex] ?? lessons[0];
 
@@ -60,13 +64,39 @@ export function DuolingoSimulator({
     setCustomScenarioPrompt(baseChallenge.prompt);
   }, [baseChallenge.id, baseChallenge.prompt]);
 
-  const challenge: LessonChallenge = useMemo(
-    () =>
-      baseChallenge.type === 'unknown_or_custom'
-        ? { ...baseChallenge, prompt: customScenarioPrompt.trim() || baseChallenge.prompt }
-        : baseChallenge,
-    [baseChallenge, customScenarioPrompt]
-  );
+  const challenge: LessonChallenge = useMemo(() => {
+    if (baseChallenge.type !== 'unknown_or_custom') {
+      return baseChallenge;
+    }
+    const nextPrompt = customScenarioPrompt.trim() || baseChallenge.prompt;
+    if (settings.direction !== 'auto') {
+      return { ...baseChallenge, prompt: nextPrompt };
+    }
+    const detected = detectCourseDirection({
+      prompt: nextPrompt,
+      customEntries,
+      learnedEntries,
+      fallbackDirection: baseChallenge.direction,
+    });
+    const dir = detected.direction;
+    return {
+      ...baseChallenge,
+      prompt: nextPrompt,
+      direction: dir,
+      promptLang: dir === 'en-it' ? 'en' : 'it',
+      targetLang: dir === 'en-it' ? 'it' : 'en',
+      instruction:
+        dir === 'en-it'
+          ? 'Tulis kalimat ini dalam bahasa Italia'
+          : 'Tulis kalimat ini dalam bahasa Inggris',
+    };
+  }, [
+    baseChallenge,
+    customScenarioPrompt,
+    settings.direction,
+    customEntries,
+    learnedEntries,
+  ]);
 
   const localSuggestion = useMemo(
     () => solveChallenge(challenge, customEntries, learnedEntries),
@@ -93,7 +123,9 @@ export function DuolingoSimulator({
             result.primaryAnswer.trim() &&
             (targetChallenge.type === 'translate_text' ||
               targetChallenge.type === 'unknown_or_custom' ||
-              targetChallenge.type === 'fill_blank')
+              targetChallenge.type === 'fill_blank' ||
+              (targetChallenge.type === 'multiple_choice' &&
+                typeof result.choiceIndex === 'number'))
           ) {
             const en =
               targetChallenge.direction === 'en-it'
@@ -396,7 +428,8 @@ export function DuolingoSimulator({
           <div>
             <p className="text-xs font-medium text-slate-500">
               {challenge.typeLabel} ·{' '}
-              {settings.direction === 'en-it'
+              {settings.direction === 'auto' ? 'Deteksi Otomatis · ' : ''}
+              {challenge.direction === 'en-it'
                 ? 'Belajar Italia dari Inggris'
                 : 'Belajar Inggris dari Italia'}
             </p>
@@ -412,7 +445,7 @@ export function DuolingoSimulator({
                 htmlFor="unknown-scenario-prompt"
                 className="block text-xs font-medium text-slate-600"
               >
-                Kalimat soal baru dari Duolingo (Anda bisa ubah kalimatnya untuk menguji Fallback AI & Kamus Kustom)
+                Kalimat soal baru dari Duolingo (ketik kalimat Inggris atau Italia untuk menguji deteksi otomatis, Fallback AI, & Kamus Kustom)
               </label>
               <input
                 id="unknown-scenario-prompt"
@@ -722,7 +755,8 @@ export function DuolingoSimulator({
             <AutoSuggestPopup
               challenge={challenge}
               suggestion={activeSuggestion}
-              direction={settings.direction}
+              direction={challenge.direction}
+              isAutoMode={settings.direction === 'auto'}
               showGrammar={settings.showGrammar}
               compactMode={settings.compactMode}
               aiLoading={aiLoading}

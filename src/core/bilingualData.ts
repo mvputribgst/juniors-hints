@@ -1,4 +1,5 @@
 export type CourseDirection = 'en-it' | 'it-en';
+export type DirectionMode = 'auto' | CourseDirection;
 
 export type LessonType =
   | 'translate_text'
@@ -823,3 +824,20 @@ export const SIMULATOR_LESSONS: Record<CourseDirection, LessonChallenge[]> = {
     },
   ],
 };
+
+export function getSimulatorLessons(mode: DirectionMode): LessonChallenge[] {
+  if (mode === 'en-it' || mode === 'it-en') {
+    return SIMULATOR_LESSONS[mode];
+  }
+  // Mode Otomatis: mensimulasikan pelajaran Duolingo asli yang bergantian EN -> IT dan IT -> EN
+  return [
+    SIMULATOR_LESSONS['en-it'][0], // 1. Isian Teks (EN -> IT)
+    SIMULATOR_LESSONS['it-en'][1], // 2. Susun Kata (IT -> EN)
+    SIMULATOR_LESSONS['en-it'][2], // 3. Pilihan Ganda (EN -> IT)
+    SIMULATOR_LESSONS['it-en'][3], // 4. Pasangkan Kata (IT -> EN)
+    SIMULATOR_LESSONS['en-it'][4], // 5. Lengkapi Kalimat (EN -> IT)
+    SIMULATOR_LESSONS['it-en'][5], // 6. Latihan Mendengar (IT -> EN)
+    SIMULATOR_LESSONS['en-it'][6], // 7. Soal Baru / AI (auto-detects EN or IT live!)
+  ];
+}
+

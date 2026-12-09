@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { LexiconEntry, SIMULATOR_LESSONS } from './core/bilingualData';
+import { getSimulatorLessons, LexiconEntry } from './core/bilingualData';
 import {
   buildBackupPayload,
   createCustomLexiconEntry,
@@ -37,7 +37,7 @@ export default function App() {
     compactMode: false,
     aiFallback: true,
     autoLearn: true,
-    direction: 'en-it',
+    direction: 'auto',
   });
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -198,9 +198,9 @@ export default function App() {
     showToast('Paket juniors-hints-extension-mv3.zip berhasil diunduh.');
   }, [showToast]);
 
+  const activeLessons = getSimulatorLessons(settings.direction);
   const activeChallenge =
-    SIMULATOR_LESSONS[settings.direction][activeLessonIndex] ??
-    SIMULATOR_LESSONS[settings.direction][0];
+    activeLessons[activeLessonIndex] ?? activeLessons[0];
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
@@ -221,11 +221,11 @@ export default function App() {
                 </h1>
                 <p className="text-sm text-slate-600 mt-1 max-w-3xl">
                   <span className="font-semibold text-orange-600">Don't tell Duo.</span>{' '}
-                  Ekstensi Chrome & Brave untuk belajar bahasa Italia dari Inggris dan Inggris dari Italia—dengan usulan jawaban otomatis, Kamus Kustom, Fallback AI, dan tombol salin instan untuk isian teks.
+                  Ekstensi Chrome & Brave untuk Duolingo Inggris ↔ Italia—dengan deteksi bahasa otomatis per soal, Kamus Kustom, Fallback AI + Auto-Learn, dan tombol salin instan.
                 </p>
               </div>
               <p className="text-xs text-slate-500 whitespace-nowrap shrink-0">
-                7 skenario lesson · Inggris ↔ Italia · Manifest V3
+                7 skenario lesson · Deteksi Otomatis EN ↔ IT · Manifest V3
               </p>
             </div>
 

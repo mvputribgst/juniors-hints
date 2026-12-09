@@ -50,38 +50,138 @@ export function isLooseMatch(a: string, b: string): boolean {
   return stripAccents(na) === stripAccents(nb);
 }
 
-function lookupInList(
+export function cleanDuolingoChoiceText(raw: string): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  return trimmed
+    // Leading shortcut digit followed by newline (e.g. "2\ncura")
+    .replace(/^[1-9]\s*\n+\s*/, '')
+    // Leading shortcut digit with punctuation (e.g. "2. cura", "2) cura")
+    .replace(/^[1-9]\s*[.)]\s+/, '')
+    // Leading shortcut digit glued directly onto a letter (e.g. "2cura" from <span>2</span><span>cura</span>)
+    .replace(/^[1-9](?=[A-Za-zÀ-ÿ])/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const MATCH_STOPWORDS = new Set([
+  'the', 'a', 'an', 'to', 'of', 'in', 'on', 'at', 'for', 'is', 'are',
+  'il', 'lo', 'la', 'i', 'gli', 'le', 'un', 'uno', 'una', 'di', 'da', 'in', 'su', 'per',
+]);
+
+function extractContentTokens(text: string): string[] {
+  return stripAccents(normalizeText(text))
+    .split(/\s+/)
+    .filter((t) => t.length > 0 && !MATCH_STOPWORDS.has(t));
+}
+
+export function scoreTranslationMatch(candidate: string, target: string): number {
+  const nc = stripAccents(normalizeText(candidate));
+  const nt = stripAccents(normalizeText(target));
+  if (!nc || !nt) return 0;
+  if (nc === nt) return 100;
+
+  const cTokens = extractContentTokens(candidate);
+  const tTokens = extractContentTokens(target);
+  if (cTokens.length === 0 || tTokens.length === 0) return 0;
+
+  if (cTokens.length === 1 && tTokens.length === 1) {
+    return cTokens[0] === tTokens[0] ? 95 : 0;
+  }
+
+  const tSet = new Set(tTokens);
+  let overlap = 0;
+  for (const tok of cTokens) {
+    if (tSet.has(tok)) overlap += 1;
+  }
+  if (overlap === 0) return 0;
+
+  const precision = overlap / cTokens.length;
+  const recall = overlap / tTokens.length;
+  const f1 = (2 * precision * recall) / (precision + recall);
+  return Math.round(f1 * 80);
+}
+
+export function pickBestChoiceFromCandidates(
+  candidates: string[],
+  choices: string[]
+): { index: number; text: string; score: number } | null {
+  if (!Array.isArray(choices) || choices.length === 0) return null;
+  const cleanCandidates = candidates.map((c) => c.trim()).filter(Boolean);
+  if (cleanCandidates.length === 0) return null;
+
+  let best: { index: number; text: string; score: number } | null = null;
+  for (let i = 0; i < choices.length; i++) {
+    const cleanedChoice = cleanDuolingoChoiceText(choices[i]);
+    if (!cleanedChoice) continue;
+    for (const cand of cleanCandidates) {
+      const score = scoreTranslationMatch(cand, cleanedChoice);
+      if (score >= 60 && (!best || score > best.score)) {
+        best = { index: i, text: cleanedChoice, score };
+      }
+    }
+  }
+  return best;
+}
+
+export function pickBestChoiceByReverseTranslations(
+  prompt: string,
+  choices: string[],
+  reverseCandidatesPerChoice: string[][]
+): { index: number; text: string; score: number } | null {
+  if (!Array.isArray(choices) || choices.length === 0) return null;
+  let best: { index: number; text: string; score: number } | null = null;
+
+  for (let i = 0; i < choices.length; i++) {
+    const cleanedChoice = cleanDuolingoChoiceText(choices[i]);
+    const revList = reverseCandidatesPerChoice[i] ?? [];
+    for (const rev of revList) {
+      const score = scoreTranslationMatch(rev, prompt);
+      if (score >= 55 && (!best || score > best.score)) {
+        best = { index: i, text: cleanedChoice, score };
+      }
+    }
+  }
+  return best;
+}
+
+interface LookupAllResult {
+  answer: string;
+  alternatives: string[];
+  allAnswers: string[];
+  grammarNote: string;
+  tier: 'custom' | 'learned' | 'exact';
+}
+
+function collectMatchesInList(
   prompt: string,
   direction: CourseDirection,
   list: LexiconEntry[]
-) {
+): Array<{ answers: string[]; grammarNote: string }> {
   const norm = normalizeText(prompt);
+  if (!norm) return [];
+  const hits: Array<{ answers: string[]; grammarNote: string }> = [];
 
   for (const entry of list) {
     if (direction === 'en-it') {
       const candidates = [entry.en, ...(entry.alternativesEn ?? [])];
       if (candidates.some((c) => normalizeText(c) === norm)) {
-        return {
-          answer: entry.it,
-          alternatives: entry.alternativesIt ?? [],
+        hits.push({
+          answers: [entry.it, ...(entry.alternativesIt ?? [])].filter(Boolean),
           grammarNote: entry.grammarNote,
-          isCustom: Boolean(entry.isCustom),
-        };
+        });
       }
     } else {
       const candidates = [entry.it, ...(entry.alternativesIt ?? [])];
       if (candidates.some((c) => normalizeText(c) === norm)) {
-        return {
-          answer: entry.en,
-          alternatives: entry.alternativesEn ?? [],
+        hits.push({
+          answers: [entry.en, ...(entry.alternativesEn ?? [])].filter(Boolean),
           grammarNote: entry.grammarNote,
-          isCustom: Boolean(entry.isCustom),
-        };
+        });
       }
     }
   }
-
-  return null;
+  return hits;
 }
 
 function lookupLexicon(
@@ -89,23 +189,46 @@ function lookupLexicon(
   direction: CourseDirection,
   customEntries: LexiconEntry[] = [],
   learnedEntries: LexiconEntry[] = []
-) {
-  // 1. Custom manual user dictionary always has top priority
-  const customHit = lookupInList(prompt, direction, customEntries);
-  if (customHit) {
-    return { ...customHit, tier: 'custom' as const };
+): LookupAllResult | null {
+  const tiers: Array<{
+    tier: 'custom' | 'learned' | 'exact';
+    hits: Array<{ answers: string[]; grammarNote: string }>;
+  }> = [
+    { tier: 'custom', hits: collectMatchesInList(prompt, direction, customEntries) },
+    { tier: 'learned', hits: collectMatchesInList(prompt, direction, learnedEntries) },
+    { tier: 'exact', hits: collectMatchesInList(prompt, direction, BILINGUAL_LEXICON) },
+  ];
+
+  const allAnswers: string[] = [];
+  const seen = new Set<string>();
+  let topTier: 'custom' | 'learned' | 'exact' | null = null;
+  let topNote = '';
+
+  for (const group of tiers) {
+    if (group.hits.length === 0) continue;
+    if (!topTier) {
+      topTier = group.tier;
+      topNote = group.hits[0].grammarNote;
+    }
+    for (const hit of group.hits) {
+      for (const ans of hit.answers) {
+        const key = normalizeText(ans);
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        allAnswers.push(ans);
+      }
+    }
   }
-  // 2. Permanently auto-learned entries from previous Fallback AI / online translations
-  const learnedHit = lookupInList(prompt, direction, learnedEntries);
-  if (learnedHit) {
-    return { ...learnedHit, tier: 'learned' as const };
-  }
-  // 3. Built-in expanded EN <-> IT phrasebook
-  const builtinHit = lookupInList(prompt, direction, BILINGUAL_LEXICON);
-  if (builtinHit) {
-    return { ...builtinHit, tier: 'exact' as const };
-  }
-  return null;
+
+  if (!topTier || allAnswers.length === 0) return null;
+
+  return {
+    answer: allAnswers[0],
+    alternatives: allAnswers.slice(1),
+    allAnswers,
+    grammarNote: topNote,
+    tier: topTier,
+  };
 }
 
 function lookupFillBlank(
@@ -196,23 +319,90 @@ function composeWordByWord(
   return { text: translated.join(' '), unknownWords };
 }
 
-function solveWordBankFromTiles(targetSentence: string, tiles: string[]): string[] {
-  const targetTokens = targetSentence
-    .replace(/[.,!?;:]/g, '')
-    .split(/\s+/)
-    .filter(Boolean);
-  const pool = [...tiles];
-  const ordered: string[] = [];
+function solveWordBankFromTiles(
+  targetSentences: string[],
+  tiles: string[]
+): { wordOrder: string[]; fullyMatched: boolean } {
+  let bestOrder: string[] = [];
+  let bestCoverage = -1;
 
-  for (const token of targetTokens) {
-    const exactIdx = pool.findIndex((t) => normalizeText(t) === normalizeText(token));
-    if (exactIdx !== -1) {
-      ordered.push(pool[exactIdx]);
-      pool.splice(exactIdx, 1);
+  for (const sentence of targetSentences) {
+    const targetTokens = sentence
+      .replace(/[.,!?;:]/g, '')
+      .split(/\s+/)
+      .filter(Boolean);
+    if (targetTokens.length === 0) continue;
+
+    const pool = [...tiles];
+    const ordered: string[] = [];
+    let matchedCount = 0;
+
+    for (const token of targetTokens) {
+      const exactIdx = pool.findIndex((t) => isLooseMatch(t, token));
+      if (exactIdx !== -1) {
+        ordered.push(pool[exactIdx]);
+        pool.splice(exactIdx, 1);
+        matchedCount += 1;
+      }
+    }
+
+    if (matchedCount === targetTokens.length) {
+      return { wordOrder: ordered, fullyMatched: true };
+    }
+    const coverage = matchedCount / targetTokens.length;
+    if (coverage > bestCoverage) {
+      bestCoverage = coverage;
+      bestOrder = ordered.length > 0 ? ordered : targetTokens;
     }
   }
 
-  return ordered.length > 0 ? ordered : targetTokens;
+  return {
+    wordOrder: bestOrder,
+    fullyMatched: false,
+  };
+}
+
+function matchChoiceLocally(
+  prompt: string,
+  direction: CourseDirection,
+  choices: string[],
+  forwardCandidates: string[],
+  customEntries: LexiconEntry[],
+  learnedEntries: LexiconEntry[]
+): { index: number; text: string; viaReverse: boolean } | null {
+  const direct = pickBestChoiceFromCandidates(forwardCandidates, choices);
+  if (direct) {
+    return { index: direct.index, text: direct.text, viaReverse: false };
+  }
+
+  // Reverse lookup: translate each choice back to prompt language using local/custom/learned/glossary
+  const reverseDir: CourseDirection = direction === 'en-it' ? 'it-en' : 'en-it';
+  const reverseGlossary =
+    reverseDir === 'en-it' ? WORD_GLOSSARY_EN_TO_IT : WORD_GLOSSARY_IT_TO_EN;
+
+  const reverseCandidatesPerChoice = choices.map((choice) => {
+    const clean = cleanDuolingoChoiceText(choice);
+    const revHits: string[] = [];
+    const lex = lookupLexicon(clean, reverseDir, customEntries, learnedEntries);
+    if (lex) {
+      revHits.push(...lex.allAnswers);
+    }
+    const gHit = reverseGlossary[normalizeText(clean)];
+    if (gHit) {
+      revHits.push(gHit);
+    }
+    return revHits;
+  });
+
+  const revMatch = pickBestChoiceByReverseTranslations(
+    prompt,
+    choices,
+    reverseCandidatesPerChoice
+  );
+  if (revMatch) {
+    return { index: revMatch.index, text: revMatch.text, viaReverse: true };
+  }
+  return null;
 }
 
 export function solveChallenge(
@@ -287,8 +477,7 @@ export function solveChallenge(
         rights.find(
           (r) =>
             lookup &&
-            (isLooseMatch(r, lookup.answer) ||
-              lookup.alternatives.some((alt) => isLooseMatch(r, alt)))
+            lookup.allAnswers.some((ans) => isLooseMatch(r, ans))
         ) ?? null;
 
       if (matchedRight) {
@@ -329,6 +518,11 @@ export function solveChallenge(
       );
 
   const primaryAnswer = found ? found.answer : composed?.text ?? '';
+  const allCandidates = found
+    ? found.allAnswers
+    : composed?.text
+    ? [composed.text]
+    : [];
   const alternatives = found?.alternatives ?? [];
   const grammarNote = found
     ? found.grammarNote
@@ -341,47 +535,75 @@ export function solveChallenge(
     : 'composed';
 
   if (challenge.type === 'word_bank') {
-    const wordOrder = solveWordBankFromTiles(primaryAnswer, challenge.wordBank ?? []);
+    const tiles = challenge.wordBank ?? [];
+    const { wordOrder, fullyMatched } = solveWordBankFromTiles(
+      allCandidates.length > 0 ? allCandidates : [primaryAnswer],
+      tiles
+    );
     return {
       primaryAnswer: wordOrder.join(' '),
       alternatives,
       showCopyButton: false,
       wordOrder,
-      grammarNote,
-      sourceLabel: found
-        ? found.tier === 'custom'
-          ? 'Kamus Kustom + Urutan Kata'
-          : found.tier === 'learned'
-          ? 'Auto-Learn (Offline) + Urutan Kata'
-          : 'Kamus Frasa + Urutan Kata'
-        : 'Susun Kata Lokal (Disarankan AI)',
-      confidence,
-      needsAiFallback: !found,
+      grammarNote: fullyMatched
+        ? grammarNote
+        : 'Sebagian kata tidak cocok dengan bank kata yang tersedia. Gunakan Fallback AI untuk menyusun ulang dari opsi layar.',
+      sourceLabel:
+        found && fullyMatched
+          ? found.tier === 'custom'
+            ? 'Kamus Kustom + Urutan Kata'
+            : found.tier === 'learned'
+            ? 'Auto-Learn (Offline) + Urutan Kata'
+            : 'Kamus Frasa + Urutan Kata'
+          : 'Susun Kata Lokal (Disarankan AI)',
+      confidence: found && fullyMatched ? confidence : 'composed',
+      needsAiFallback: !found || !fullyMatched,
     };
   }
 
   if (challenge.type === 'multiple_choice') {
     const choices = challenge.choices ?? [];
-    const choiceIndex = choices.findIndex(
-      (c) =>
-        isLooseMatch(c, primaryAnswer) ||
-        alternatives.some((alt) => isLooseMatch(c, alt))
+    const matched = matchChoiceLocally(
+      challenge.prompt,
+      challenge.direction,
+      choices,
+      allCandidates,
+      customEntries,
+      learnedEntries
     );
-    const resolvedIdx = choiceIndex >= 0 ? choiceIndex : 0;
+    if (matched) {
+      return {
+        primaryAnswer: matched.text,
+        alternatives: allCandidates.filter((c) => !isLooseMatch(c, matched.text)).slice(0, 2),
+        showCopyButton: false,
+        choiceIndex: matched.index,
+        grammarNote: matched.viaReverse
+          ? `Cocok dengan Opsi ${matched.index + 1} melalui pencocokan arti balik kamus lokal.`
+          : grammarNote,
+        sourceLabel:
+          found?.tier === 'custom'
+            ? 'Kamus Kustom · Pilihan Ganda'
+            : found?.tier === 'learned'
+            ? 'Auto-Learn (Offline) · Pilihan Ganda'
+            : 'Deteksi Pilihan Ganda',
+        confidence: found ? confidence : 'exact',
+        needsAiFallback: false,
+      };
+    }
+
+    // Strict guardrail: never falsely pick an option when none of the choices matched!
     return {
-      primaryAnswer: choices[resolvedIdx] ?? primaryAnswer,
+      primaryAnswer: primaryAnswer
+        ? `Arti umum: ${primaryAnswer} (tidak ada di opsi)`
+        : '',
       alternatives,
       showCopyButton: false,
-      choiceIndex: resolvedIdx,
-      grammarNote,
-      sourceLabel:
-        choiceIndex >= 0
-          ? found?.tier === 'learned'
-            ? 'Auto-Learn (Offline) · Pilihan Ganda'
-            : 'Deteksi Pilihan Ganda'
-          : 'Perkiraan Lokal (Disarankan AI)',
-      confidence: choiceIndex >= 0 ? confidence : 'composed',
-      needsAiFallback: choiceIndex < 0,
+      choiceIndex: undefined,
+      grammarNote:
+        'Jawaban kamus lokal tidak persis ada di daftar pilihan. Menggunakan Fallback AI / pencocokan arti balik untuk memilih opsi yang tepat.',
+      sourceLabel: 'Belum cocok dengan opsi (Disarankan AI)',
+      confidence: 'composed',
+      needsAiFallback: true,
     };
   }
 
