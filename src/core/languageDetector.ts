@@ -11,6 +11,8 @@ export interface DirectionDetectionInput {
   instruction?: string;
   promptLangAttr?: string;
   inputLangAttr?: string;
+  choicesLangAttr?: string;
+  wordBankLangAttr?: string;
   choices?: string[];
   wordBank?: string[];
   customEntries?: LexiconEntry[];
@@ -187,17 +189,45 @@ function detectFromDictionaries(
   return null;
 }
 
+export function extractQuotedPromptFromInstruction(instruction?: string): string | null {
+  if (!instruction) return null;
+  const raw = String(instruction).trim();
+  if (!raw) return null;
+
+  const patterns = [
+    /[“"]([^”"]{1,140})[”"]/,
+    /«([^»]{1,140})»/,
+    /(?:^|\s)[‘']([^’']{1,140})[’'](?=[?!.,\s]|$)/,
+  ];
+  for (const re of patterns) {
+    const m = raw.match(re);
+    if (m && m[1] && m[1].trim()) {
+      return m[1].trim();
+    }
+  }
+  return null;
+}
+
 export function detectCourseDirection(
   input: DirectionDetectionInput
 ): DirectionDetectionResult {
   const fallback: CourseDirection = input.fallbackDirection ?? 'en-it';
 
-  // 1. Explicit HTML lang attributes on Duolingo DOM input or prompt
+  // 1. Explicit HTML lang attributes on Duolingo DOM input, choices, word bank, or prompt
   const inputLang = normalizeLangTag(input.inputLangAttr);
   if (inputLang === 'it') {
     return { direction: 'en-it', reason: 'lang-attr', confidence: 'high' };
   }
   if (inputLang === 'en') {
+    return { direction: 'it-en', reason: 'lang-attr', confidence: 'high' };
+  }
+
+  const targetLang =
+    normalizeLangTag(input.choicesLangAttr) || normalizeLangTag(input.wordBankLangAttr);
+  if (targetLang === 'it') {
+    return { direction: 'en-it', reason: 'lang-attr', confidence: 'high' };
+  }
+  if (targetLang === 'en') {
     return { direction: 'it-en', reason: 'lang-attr', confidence: 'high' };
   }
 

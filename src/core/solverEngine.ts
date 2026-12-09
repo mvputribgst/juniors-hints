@@ -23,6 +23,10 @@ export interface SolverSuggestion {
   choiceIndex?: number;
   /** Matched left -> right pairs for match_pairs */
   matchedPairs?: SuggestedPair[];
+  /** Individual missing words/phrases when solving fill-in-the-blank templates */
+  blankParts?: string[];
+  /** Full translated sentence shown as context for fill-in-the-blank challenges */
+  fullSentence?: string;
   grammarNote: string;
   sourceLabel: string;
   confidence: 'custom' | 'learned' | 'exact' | 'composed' | 'ai';
@@ -54,12 +58,14 @@ export function cleanDuolingoChoiceText(raw: string): string {
   const trimmed = String(raw || '').trim();
   if (!trimmed) return '';
   return trimmed
-    // Leading shortcut digit followed by newline (e.g. "2\ncura")
-    .replace(/^[1-9]\s*\n+\s*/, '')
+    // Leading shortcut digit 0-9 followed by newline (e.g. "2\ncura", "0\nmemoria")
+    .replace(/^[0-9]\s*\n+\s*/, '')
+    // Trailing shortcut digit 0-9 after newline (e.g. "pera\n1", "termosifone\n3")
+    .replace(/\s*\n+\s*[0-9]$/, '')
     // Leading shortcut digit with punctuation (e.g. "2. cura", "2) cura")
-    .replace(/^[1-9]\s*[.)]\s+/, '')
-    // Leading shortcut digit glued directly onto a letter (e.g. "2cura" from <span>2</span><span>cura</span>)
-    .replace(/^[1-9](?=[A-Za-zÀ-ÿ])/, '')
+    .replace(/^[0-9]\s*[.)]\s+/, '')
+    // Leading shortcut digit glued directly onto a letter (e.g. "2cura", "1expense", "0memoria")
+    .replace(/^[0-9](?=[A-Za-zÀ-ÿ])/, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -143,6 +149,461 @@ export function pickBestChoiceByReverseTranslations(
     }
   }
   return best;
+}
+
+export interface BlankExtractionResult {
+  missingParts: string[];
+  copyText: string;
+  filledSentence: string;
+}
+
+function splitWordTokens(text: string): string[] {
+  return String(text || '')
+    .replace(/[’‘`]/g, "'")
+    // Separate elided Italian articles/particles like "l'acqua" -> "l'" + "acqua", "dov'è" -> "dov'" + "è"
+    .replace(/\b([A-Za-zÀ-ÿ]+')([A-Za-zÀ-ÿ]+)/g, '$1 $2')
+    .replace(/[.,!?;:"()]/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+function normTokenKey(tok: string): string {
+  return stripAccents(tok.toLowerCase().replace(/[’‘`]/g, "'")).trim();
+}
+
+export function fillBlankTemplate(blankTemplate: string, parts: string[]): string {
+  let idx = 0;
+  return blankTemplate
+    .replace(/___+/g, () => {
+      const part = parts[idx] ?? '';
+      idx += 1;
+      return part;
+    })
+    .replace(/\s+([.,!?;:])/g, '$1')
+    .replace(/'\s+/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function extractMissingBlankParts(
+  fullTranslation: string,
+  blankTemplate: string
+): BlankExtractionResult | null {
+  const cleanFull = String(fullTranslation || '').trim();
+  const cleanTemplate = String(blankTemplate || '').trim();
+  if (!cleanFull || !cleanTemplate || !/___+/.test(cleanTemplate)) {
+    return null;
+  }
+
+  const segments = cleanTemplate.split(/___+/);
+  const blankCount = segments.length - 1;
+  if (blankCount <= 0) return null;
+
+  const fullTokens = splitWordTokens(cleanFull);
+  if (fullTokens.length === 0) return null;
+
+  const segmentTokenLists = segments.map(splitWordTokens);
+  const fixedTokens = segmentTokenLists.flat();
+  if (fixedTokens.length === 0) return null;
+
+  // If the candidate already looks like ONLY the missing word(s) (e.g. direct AI output "scorsa")
+  const fixedSet = new Set(fixedTokens.map(normTokenKey));
+  const overlapWithFixed = fullTokens.filter((t) => fixedSet.has(normTokenKey(t))).length;
+  if (
+    blankCount === 1 &&
+    fixedTokens.length >= 2 &&
+    fullTokens.length <= 3 &&
+    overlapWithFixed === 0
+  ) {
+    const cleanWord = cleanFull.replace(/^[.,!?;:"()\s]+|[.,!?;:"()\s]+$/g, '');
+    return {
+      missingParts: [cleanWord],
+      copyText: cleanWord,
+      filledSentence: fillBlankTemplate(cleanTemplate, [cleanWord]),
+    };
+  }
+
+  // Case 1: Single blank
+  if (blankCount === 1) {
+    const prefixTokens = segmentTokenLists[0];
+    const suffixTokens = segmentTokenLists[1];
+
+    // Strategy 1: Direct anchor slice when word order matches template exactly
+    const prefixMatches =
+      prefixTokens.length <= fullTokens.length &&
+      prefixTokens.every(
+        (pt, i) => normTokenKey(pt) === normTokenKey(fullTokens[i])
+      );
+    const suffixMatches =
+      suffixTokens.length <= fullTokens.length &&
+      suffixTokens.every(
+        (st, i) =>
+          normTokenKey(st) ===
+          normTokenKey(fullTokens[fullTokens.length - suffixTokens.length + i])
+      );
+
+    if (
+      prefixMatches &&
+      suffixMatches &&
+      prefixTokens.length + suffixTokens.length < fullTokens.length
+    ) {
+      const slice = fullTokens.slice(
+        prefixTokens.length,
+        fullTokens.length - suffixTokens.length
+      );
+      const missing = slice.join(' ').replace(/'\s+/g, "'").trim();
+      if (missing) {
+        return {
+          missingParts: [missing],
+          copyText: missing,
+          filledSentence: fillBlankTemplate(cleanTemplate, [missing]),
+        };
+      }
+    }
+
+    // Strategy 2: Order-insensitive multiset token diff
+    // Handles Italian/English word-order shifts like "La scorsa settimana..." vs "La settimana ___..."
+    const fixedCounts = new Map<string, number>();
+    for (const ft of fixedTokens) {
+      const k = normTokenKey(ft);
+      fixedCounts.set(k, (fixedCounts.get(k) ?? 0) + 1);
+    }
+
+    const leftover: string[] = [];
+    let matchedFixed = 0;
+    for (const tok of fullTokens) {
+      const k = normTokenKey(tok);
+      const remaining = fixedCounts.get(k) ?? 0;
+      if (remaining > 0) {
+        fixedCounts.set(k, remaining - 1);
+        matchedFixed += 1;
+      } else {
+        leftover.push(tok);
+      }
+    }
+
+    if (
+      leftover.length > 0 &&
+      leftover.length < fullTokens.length &&
+      matchedFixed >= Math.ceil(fixedTokens.length * 0.5)
+    ) {
+      const missing = leftover.join(' ').replace(/'\s+/g, "'").trim();
+      if (missing) {
+        return {
+          missingParts: [missing],
+          copyText: missing,
+          filledSentence: fillBlankTemplate(cleanTemplate, [missing]),
+        };
+      }
+    }
+
+    return null;
+  }
+
+  // Case 2: Multiple blanks (sequential anchor alignment)
+  const anchors: Array<{ start: number; end: number }> = [];
+  let cursor = 0;
+  let allAnchored = true;
+
+  for (let s = 0; s < segmentTokenLists.length; s++) {
+    const seg = segmentTokenLists[s];
+    if (seg.length === 0) {
+      anchors.push(
+        s === 0
+          ? { start: 0, end: 0 }
+          : { start: fullTokens.length, end: fullTokens.length }
+      );
+      continue;
+    }
+
+    let foundAt = -1;
+    for (let i = cursor; i <= fullTokens.length - seg.length; i++) {
+      let ok = true;
+      for (let j = 0; j < seg.length; j++) {
+        if (normTokenKey(fullTokens[i + j]) !== normTokenKey(seg[j])) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) {
+        foundAt = i;
+        break;
+      }
+    }
+
+    if (foundAt === -1) {
+      allAnchored = false;
+      break;
+    }
+    anchors.push({ start: foundAt, end: foundAt + seg.length });
+    cursor = foundAt + seg.length;
+  }
+
+  if (allAnchored && anchors.length === blankCount + 1) {
+    const parts: string[] = [];
+    for (let b = 0; b < blankCount; b++) {
+      const slice = fullTokens.slice(anchors[b].end, anchors[b + 1].start);
+      parts.push(slice.join(' ').replace(/'\s+/g, "'").trim());
+    }
+    if (parts.every((p) => p.length > 0)) {
+      return {
+        missingParts: parts,
+        copyText: parts[0],
+        filledSentence: fillBlankTemplate(cleanTemplate, parts),
+      };
+    }
+  }
+
+  return null;
+}
+
+function cognateSimilarityScore(a: string, b: string): number {
+  const na = stripAccents(normalizeText(a));
+  const nb = stripAccents(normalizeText(b));
+  if (na.length < 4 || nb.length < 4 || na.includes(' ') || nb.includes(' ')) {
+    return 0;
+  }
+  let prefix = 0;
+  const minLen = Math.min(na.length, nb.length);
+  while (prefix < minLen && na[prefix] === nb[prefix]) {
+    prefix += 1;
+  }
+  const maxLen = Math.max(na.length, nb.length);
+  if (prefix >= 4 && prefix / maxLen >= 0.5) {
+    return Math.round(35 + (prefix / maxLen) * 20);
+  }
+  return 0;
+}
+
+export function matchPairsBipartite(
+  leftColumn: string[],
+  rightColumn: string[],
+  forwardCandidatesPerLeft: string[][],
+  reverseCandidatesPerRight: string[][] = []
+): SuggestedPair[] {
+  const cleanLefts = leftColumn.map(cleanDuolingoChoiceText);
+  const cleanRights = rightColumn.map(cleanDuolingoChoiceText);
+
+  interface Edge {
+    li: number;
+    ri: number;
+    score: number;
+  }
+  const edges: Edge[] = [];
+
+  for (let li = 0; li < cleanLefts.length; li++) {
+    const leftWord = cleanLefts[li];
+    if (!leftWord) continue;
+    const fwdList = forwardCandidatesPerLeft[li] ?? [];
+
+    for (let ri = 0; ri < cleanRights.length; ri++) {
+      const rightWord = cleanRights[ri];
+      if (!rightWord) continue;
+      let bestScore = 0;
+
+      for (const cand of fwdList) {
+        bestScore = Math.max(bestScore, scoreTranslationMatch(cand, rightWord));
+      }
+      const revList = reverseCandidatesPerRight[ri] ?? [];
+      for (const rev of revList) {
+        bestScore = Math.max(bestScore, scoreTranslationMatch(rev, leftWord));
+      }
+      if (bestScore === 0) {
+        bestScore = cognateSimilarityScore(leftWord, rightWord);
+      }
+
+      if (bestScore > 0) {
+        edges.push({ li, ri, score: bestScore });
+      }
+    }
+  }
+
+  edges.sort((a, b) => b.score - a.score);
+
+  const assignedRightForLeft = new Map<number, number>();
+  const usedRights = new Set<number>();
+
+  for (const edge of edges) {
+    if (assignedRightForLeft.has(edge.li) || usedRights.has(edge.ri)) continue;
+    assignedRightForLeft.set(edge.li, edge.ri);
+    usedRights.add(edge.ri);
+  }
+
+  // If exactly 1 left and 1 right remain unmatched, pair them by elimination
+  const remainingLefts = cleanLefts
+    .map((_, idx) => idx)
+    .filter((idx) => cleanLefts[idx] && !assignedRightForLeft.has(idx));
+  const remainingRights = cleanRights
+    .map((_, idx) => idx)
+    .filter((idx) => cleanRights[idx] && !usedRights.has(idx));
+  if (remainingLefts.length === 1 && remainingRights.length === 1) {
+    assignedRightForLeft.set(remainingLefts[0], remainingRights[0]);
+    usedRights.add(remainingRights[0]);
+  }
+
+  const pairs: SuggestedPair[] = [];
+  for (let li = 0; li < cleanLefts.length; li++) {
+    const ri = assignedRightForLeft.get(li);
+    if (ri !== undefined) {
+      pairs.push({ left: cleanLefts[li], right: cleanRights[ri] });
+    }
+  }
+  return pairs;
+}
+
+export function alignWordBankToTiles(
+  candidateSentence: string,
+  wordBank: string[],
+  sourcePrompt = '',
+  reverseTranslationsPerTile: string[][] = []
+): { wordOrder: string[]; fullyMatched: boolean } {
+  const cleanTiles = wordBank.map((t) => String(t || '').trim()).filter(Boolean);
+  if (cleanTiles.length === 0) {
+    return { wordOrder: [], fullyMatched: false };
+  }
+
+  const rawTokens = candidateSentence
+    .replace(/[’‘`]/g, "'")
+    .replace(/[.,!?;:"()]/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  if (rawTokens.length === 0) {
+    return { wordOrder: [], fullyMatched: false };
+  }
+
+  const usedIndices = new Set<number>();
+  const slots: Array<{ tileIdx: number | null; origToken: string }> = [];
+
+  for (let t = 0; t < rawTokens.length; t++) {
+    const tok = rawTokens[t];
+    // 1. Direct tile match
+    let matchedIdx = cleanTiles.findIndex(
+      (tile, idx) => !usedIndices.has(idx) && isLooseMatch(tile, tok)
+    );
+
+    // 2. Merged elision tile (e.g. "Una" + "idea" or "Un" + "idea" -> tile "Un'idea")
+    if (matchedIdx === -1 && t + 1 < rawTokens.length) {
+      const merged = `${tok}'${rawTokens[t + 1]}`;
+      matchedIdx = cleanTiles.findIndex(
+        (tile, idx) => !usedIndices.has(idx) && isLooseMatch(tile, merged)
+      );
+      if (matchedIdx !== -1) {
+        usedIndices.add(matchedIdx);
+        slots.push({ tileIdx: matchedIdx, origToken: `${tok} ${rawTokens[t + 1]}` });
+        t += 1;
+        continue;
+      }
+    }
+
+    // 3. Elided tile containing current noun when preceding article was skipped (e.g. "Una" + ... + "idea" -> "Un'idea")
+    if (matchedIdx === -1) {
+      const normTok = normTokenKey(tok);
+      if (normTok.length >= 3) {
+        matchedIdx = cleanTiles.findIndex((tile, idx) => {
+          if (usedIndices.has(idx)) return false;
+          const parts = splitWordTokens(tile).map(normTokenKey);
+          return parts.length === 2 && parts[0].endsWith("'") && parts[1] === normTok;
+        });
+      }
+    }
+
+    if (matchedIdx !== -1) {
+      usedIndices.add(matchedIdx);
+      slots.push({ tileIdx: matchedIdx, origToken: tok });
+    } else {
+      slots.push({ tileIdx: null, origToken: tok });
+    }
+  }
+
+  // If an elided article+noun tile ("Un'idea") matched later after an unmatched standalone article ("Una")
+  // separated by a pre-nominal adjective ("Una vecchia idea"), move "Un'idea" to the article's slot so
+  // the final Italian order becomes "Un'idea passata" instead of "passata Un'idea".
+  const elidedSlotIdx = slots.findIndex(
+    (s) =>
+      s.tileIdx !== null &&
+      /^(un'|l'|dell'|all'|nell'|sull')/i.test(cleanTiles[s.tileIdx])
+  );
+  if (elidedSlotIdx > 0) {
+    const articleSlotIdx = slots.findIndex(
+      (s, idx) =>
+        idx < elidedSlotIdx &&
+        s.tileIdx === null &&
+        ['un', 'una', 'uno', 'il', 'lo', 'la'].includes(normTokenKey(s.origToken))
+    );
+    if (articleSlotIdx !== -1) {
+      const [elidedSlot] = slots.splice(elidedSlotIdx, 1);
+      slots.splice(articleSlotIdx, 1, elidedSlot);
+    }
+  }
+
+  const hasElidedArticleTile = Array.from(usedIndices).some((idx) =>
+    /^(un'|l'|dell'|all'|nell'|sull')/i.test(cleanTiles[idx])
+  );
+  const filteredSlots = slots.filter((slot) => {
+    if (slot.tileIdx !== null) return true;
+    const nt = normTokenKey(slot.origToken);
+    if (hasElidedArticleTile && ['un', 'una', 'uno', 'il', 'lo', 'la'].includes(nt)) {
+      return false;
+    }
+    return true;
+  });
+
+  // Try to fill any remaining unmatched slots using reverse translations of unused tiles against sourcePrompt
+  const promptTokens = extractContentTokens(sourcePrompt);
+  const usedPromptTokens = new Set<string>();
+  for (const idx of usedIndices) {
+    const revList = reverseTranslationsPerTile[idx] ?? [];
+    for (const rev of revList) {
+      for (const pt of extractContentTokens(rev)) {
+        if (promptTokens.includes(pt)) usedPromptTokens.add(pt);
+      }
+    }
+  }
+  const missingPromptWords = promptTokens.filter((pt) => !usedPromptTokens.has(pt));
+
+  for (const slot of filteredSlots) {
+    if (slot.tileIdx !== null) continue;
+    let bestTile = -1;
+    let bestScore = 0;
+
+    for (let idx = 0; idx < cleanTiles.length; idx++) {
+      if (usedIndices.has(idx)) continue;
+      const revList = reverseTranslationsPerTile[idx] ?? [];
+      for (const rev of revList) {
+        for (const mp of missingPromptWords) {
+          const s = scoreTranslationMatch(rev, mp);
+          if (s > bestScore) {
+            bestScore = s;
+            bestTile = idx;
+          }
+        }
+        // Also check direct semantic match against full sourcePrompt tokens
+        for (const pt of promptTokens) {
+          const s = scoreTranslationMatch(rev, pt);
+          if (s >= 70 && s > bestScore) {
+            bestScore = s;
+            bestTile = idx;
+          }
+        }
+      }
+    }
+
+    if (bestTile !== -1 && bestScore >= 60) {
+      usedIndices.add(bestTile);
+      slot.tileIdx = bestTile;
+    }
+  }
+
+  const wordOrder = filteredSlots
+    .filter((s): s is { tileIdx: number; origToken: string } => s.tileIdx !== null)
+    .map((s) => cleanTiles[s.tileIdx]);
+  const fullyMatched =
+    wordOrder.length > 0 && filteredSlots.every((s) => s.tileIdx !== null);
+
+  return { wordOrder, fullyMatched };
 }
 
 interface LookupAllResult {
@@ -656,12 +1117,19 @@ export interface AiSolveResponse {
   grammarNote: string;
   wordOrder?: string[];
   choiceIndex?: number;
+  blankParts?: string[];
+  fullSentence?: string;
 }
 
 export async function fetchAiFallbackSuggestion(
   challenge: LessonChallenge,
   signal?: AbortSignal
 ): Promise<SolverSuggestion> {
+  const blankTemplate =
+    challenge.type === 'fill_blank' && /___+/.test(challenge.prompt)
+      ? challenge.prompt
+      : undefined;
+
   const res = await fetch('/api/solve', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -674,6 +1142,7 @@ export async function fetchAiFallbackSuggestion(
       wordBank: challenge.wordBank,
       leftColumn: challenge.leftColumn,
       rightColumn: challenge.rightColumn,
+      blankTemplate,
     }),
   });
 
@@ -698,6 +1167,11 @@ export async function fetchAiFallbackSuggestion(
     choiceIndex:
       challenge.type === 'multiple_choice' && typeof data.choiceIndex === 'number'
         ? data.choiceIndex
+        : undefined,
+    blankParts: Array.isArray(data.blankParts) ? data.blankParts : undefined,
+    fullSentence:
+      typeof data.fullSentence === 'string' && data.fullSentence.trim()
+        ? data.fullSentence.trim()
         : undefined,
     grammarNote:
       data.grammarNote ||

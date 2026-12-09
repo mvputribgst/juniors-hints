@@ -8,8 +8,10 @@
     "start": "node server.ts",
     "build": "vite build",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "clean": "rm -rf dist server.js release",
+    "lint": "tsc --noEmit",
+    "test": "tsx --test src/core/solverEngine.test.ts",
+    "build:extension": "tsx scripts/build-extension.ts"
   },
   "dependencies": {
     "@google/genai": "^3.7.0",

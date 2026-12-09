@@ -1,0 +1,91 @@
+name: Release Extension ZIP
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-extension-latest
+  cancel-in-progress: true
+
+jobs:
+  build-and-release:
+    name: Build & Publish Extension ZIP
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck & run unit tests
+        run: |
+          npm run lint
+          npm test
+
+      - name: Build Manifest V3 extension ZIP
+        env:
+          # Opsional: set variable EXTENSION_API_ORIGIN di GitHub Repo Settings > Variables > Actions
+          # Contoh: https://juniors-hints.run.app
+          EXTENSION_API_ORIGIN: ${{ vars.EXTENSION_API_ORIGIN }}
+        run: npm run build:extension
+
+      - name: Publish ZIP to GitHub Release (latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          VERSION="$(node -e "const m = require('./release/extension-meta.json'); console.log(m.version);")"
+          LATEST_ZIP="release/juniors-hints-extension-mv3.zip"
+          VERSIONED_ZIP="release/juniors-hints-extension-v${VERSION}.zip"
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          TITLE="Junior's Hints v${VERSION} (Latest)"
+
+          node -e '
+            const fs = require("node:fs");
+            const [version, sha] = process.argv.slice(1);
+            const lines = [
+              "Rilis otomatis ekstensi Chrome & Brave **Junior'\''s Hints — Study Helper for Duolingo** (*Don'\''t tell Duo*).",
+              "",
+              `- **Versi Ekstensi:** \`v${version}\``,
+              `- **Commit:** \`${sha}\``,
+              "",
+              "### Cara Pasang",
+              "1. Unduh `juniors-hints-extension-mv3.zip` di bawah lalu ekstrak ke satu folder.",
+              "2. Buka `chrome://extensions` (Chrome) atau `brave://extensions` (Brave).",
+              "3. Aktifkan **Developer mode** lalu klik **Load unpacked** dan pilih folder hasil ekstrak.",
+            ];
+            fs.writeFileSync("release/RELEASE_NOTES.md", lines.join("\n") + "\n", "utf8");
+          ' "$VERSION" "$SHORT_SHA"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -f latest "$GITHUB_SHA"
+          git push -f origin latest
+
+          if gh release view latest >/dev/null 2>&1; then
+            gh release edit latest \
+              --title "$TITLE" \
+              --notes-file release/RELEASE_NOTES.md \
+              --latest
+            gh release upload latest "$LATEST_ZIP" "$VERSIONED_ZIP" --clobber
+          else
+            gh release create latest "$LATEST_ZIP" "$VERSIONED_ZIP" \
+              --title "$TITLE" \
+              --notes-file release/RELEASE_NOTES.md \
+              --latest
+          fi

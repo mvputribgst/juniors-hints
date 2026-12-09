@@ -13,10 +13,16 @@ import {
   upsertLearnedEntry,
   validateCustomEntry,
 } from './customDictionary';
-import { detectCourseDirection } from './languageDetector';
 import {
+  detectCourseDirection,
+  extractQuotedPromptFromInstruction,
+} from './languageDetector';
+import {
+  alignWordBankToTiles,
   cleanDuolingoChoiceText,
   evaluateAnswer,
+  extractMissingBlankParts,
+  matchPairsBipartite,
   pickBestChoiceByReverseTranslations,
   pickBestChoiceFromCandidates,
   solveChallenge,
@@ -379,7 +385,143 @@ test('strict multiple-choice validation, choice badge cleaning, reverse matching
   assert.equal(matchedOffline.needsAiFallback, false);
 });
 
-test('generates valid v1.5.0 Manifest V3 extension with strict choice matching, reverse lookup, auto language detection, and Auto-Learn', () => {
+test('v1.6.0 real-world Duolingo fixes: fill_blank smart copy, word_bank tile alignment, match_pairs 0-9 & bipartite, and quoted picture choice (radiator)', () => {
+  // 1. Fill-in-the-Blank Smart Copy ("Was last week boring?" -> "La settimana ___ è stata noiosa?" -> ONLY "scorsa")
+  const shiftedBlank = extractMissingBlankParts(
+    'La scorsa settimana è stata noiosa?',
+    'La settimana ___ è stata noiosa?'
+  );
+  assert.deepEqual(shiftedBlank?.missingParts, ['scorsa']);
+  assert.equal(shiftedBlank?.copyText, 'scorsa');
+  assert.equal(shiftedBlank?.filledSentence, 'La settimana scorsa è stata noiosa?');
+
+  // Multi-blank extraction
+  const multiBlank = extractMissingBlankParts(
+    'Io bevo acqua e mangio una mela',
+    'Io ___ acqua e ___ una mela'
+  );
+  assert.deepEqual(multiBlank?.missingParts, ['bevo', 'mangio']);
+  assert.equal(multiBlank?.filledSentence, 'Io bevo acqua e mangio una mela');
+
+  // Elision blank extraction
+  const elisionBlank = extractMissingBlankParts(
+    "Scusi, dov'è la stazione?",
+    'Scusi, ___ la stazione?'
+  );
+  assert.deepEqual(elisionBlank?.missingParts, ["dov'è"]);
+
+  // 2. Word Bank Strict Tile Alignment ("An old idea has changed their economy.")
+  const wordBankTiles = [
+    "Un'idea",
+    'passata',
+    'ha',
+    'cambiato',
+    'la',
+    'loro',
+    'economia',
+    'prosciutto',
+    'in',
+    'mostrare',
+  ];
+  const reversePerTile = [
+    ['an idea'],
+    ['past', 'old', 'former'],
+    ['has'],
+    ['changed'],
+    ['the'],
+    ['their'],
+    ['economy'],
+    ['ham'],
+    ['in'],
+    ['to show'],
+  ];
+  const aligned = alignWordBankToTiles(
+    'Una vecchia idea ha cambiato la loro economia.',
+    wordBankTiles,
+    'An old idea has changed their economy.',
+    reversePerTile
+  );
+  assert.equal(aligned.fullyMatched, true);
+  assert.deepEqual(aligned.wordOrder, [
+    "Un'idea",
+    'passata',
+    'ha',
+    'cambiato',
+    'la',
+    'loro',
+    'economia',
+  ]);
+
+  // 3. Match Pairs 0-9 badge cleaning + 1-to-1 bipartite matching
+  assert.equal(cleanDuolingoChoiceText('1expense'), 'expense');
+  assert.equal(cleanDuolingoChoiceText('0memoria'), 'memoria');
+  assert.equal(cleanDuolingoChoiceText('pera\n1'), 'pera');
+  assert.equal(cleanDuolingoChoiceText('termosifone\n3'), 'termosifone');
+
+  const pairs = matchPairsBipartite(
+    ['1expense', '2memory', '3currency', '4passed', '5style'],
+    ['6spesa', '7valuta', '8passato', '9stile', '0memoria'],
+    [
+      ['spesa', 'costo'],
+      ['ricordo', 'memoria'],
+      ['valuta', 'moneta'],
+      ['passato'],
+      ['stile'],
+    ],
+    [
+      ['expense', 'cost'],
+      ['currency'],
+      ['passed', 'past'],
+      ['style'],
+      ['memory'],
+    ]
+  );
+  assert.deepEqual(pairs, [
+    { left: 'expense', right: 'spesa' },
+    { left: 'memory', right: 'memoria' },
+    { left: 'currency', right: 'valuta' },
+    { left: 'passed', right: 'passato' },
+    { left: 'style', right: 'stile' },
+  ]);
+
+  // 4. Quoted-Header Picture Choice ("Which one of these is “radiator”?" -> prompt "radiator", direction EN->IT, match "termosifone")
+  assert.equal(
+    extractQuotedPromptFromInstruction('Which one of these is “radiator”?'),
+    'radiator'
+  );
+  assert.equal(
+    extractQuotedPromptFromInstruction('How do you say "treatment"?'),
+    'treatment'
+  );
+  assert.equal(
+    extractQuotedPromptFromInstruction('Quale di questi è «mela»?'),
+    'mela'
+  );
+
+  const radiatorDir = detectCourseDirection({
+    prompt: 'radiator',
+    instruction: 'Which one of these is “radiator”?',
+    choices: ['pera', 'mela', 'termosifone'],
+  });
+  assert.equal(radiatorDir.direction, 'en-it');
+
+  const radiatorDirByLangAttr = detectCourseDirection({
+    prompt: 'radiator',
+    instruction: 'Which one of these is “radiator”?',
+    choicesLangAttr: 'it',
+    choices: ['spazzolino', 'cacciavite', 'termosifone'],
+  });
+  assert.equal(radiatorDirByLangAttr.direction, 'en-it');
+  assert.equal(radiatorDirByLangAttr.reason, 'lang-attr');
+
+  const radiatorPick = pickBestChoiceFromCandidates(
+    ['radiatore', 'termosifone', 'calorifero'],
+    ['pera\n1', 'mela\n2', 'termosifone\n3']
+  );
+  assert.deepEqual(radiatorPick, { index: 2, text: 'termosifone', score: 100 });
+});
+
+test('generates valid v1.6.0 Manifest V3 extension with neural fallback, smart blank copy, tile-constrained word bank, clean pairs, and isolated picture choice prompts', () => {
   const testOrigin = 'https://juniors-hints.run.app';
   const files = getExtensionSourceFiles(testOrigin);
   const manifestFile = files.find((f) => f.path === 'manifest.json');
@@ -401,32 +543,52 @@ test('generates valid v1.5.0 Manifest V3 extension with strict choice matching, 
   assert.ok(optionsHtmlFile);
   assert.ok(optionsJsFile);
 
+  // Verify every generated JS file parses with valid syntax
+  for (const jsFile of [dictionaryFile, backgroundFile, contentFile, popupJsFile, optionsJsFile]) {
+    assert.doesNotThrow(() => new Function(jsFile.content), `Syntax error in ${jsFile.path}`);
+  }
+
   const parsed = JSON.parse(manifestFile.content);
   assert.equal(parsed.manifest_version, 3);
-  assert.equal(parsed.version, '1.5.0');
+  assert.equal(parsed.version, '1.6.0');
   assert.equal(parsed.name, "Junior's Hints — Study Helper for Duolingo");
   assert.equal(parsed.background?.service_worker, 'background.js');
   assert.equal(parsed.options_ui?.page, 'options.html');
   assert.equal(parsed.options_ui?.open_in_tab, true);
   assert.deepEqual(parsed.host_permissions, [
     'https://*.duolingo.com/*',
+    'https://translate.googleapis.com/*',
     'https://api.mymemory.translated.net/*',
     'https://juniors-hints.run.app/*',
   ]);
   assert.ok(parsed.description.includes("Don't tell Duo"));
 
   assert.ok(dictionaryFile.content.includes('detectDirection'));
+  assert.ok(dictionaryFile.content.includes('extractQuotedPromptFromInstruction'));
+  assert.ok(dictionaryFile.content.includes('extractMissingBlankParts'));
   assert.ok(dictionaryFile.content.includes('matchChoiceLocally'));
   assert.ok(dictionaryFile.content.includes('matchWordBankLocally'));
+  assert.ok(dictionaryFile.content.includes('matchPairsLocally'));
   assert.ok(dictionaryFile.content.includes('cleanChoiceText'));
   assert.ok(backgroundFile.content.includes('https://juniors-hints.run.app/api/solve'));
+  assert.ok(backgroundFile.content.includes('https://translate.googleapis.com/translate_a/single'));
+  assert.ok(backgroundFile.content.includes('fetchGoogleTranslateCandidates'));
+  assert.ok(backgroundFile.content.includes('fetchFilteredMyMemoryCandidates'));
+  assert.ok(backgroundFile.content.includes('extractMissingBlankParts'));
+  assert.ok(backgroundFile.content.includes('alignWordBankToTiles'));
+  assert.ok(backgroundFile.content.includes('matchPairsBipartite'));
   assert.ok(backgroundFile.content.includes("redirect: 'manual'"));
-  assert.ok(backgroundFile.content.includes('fetchMyMemoryCandidates'));
   assert.ok(backgroundFile.content.includes('Terjemahan Daring (Arti Balik)'));
   assert.ok(backgroundFile.content.includes("message.type === 'OPEN_OPTIONS'"));
   assert.ok(backgroundFile.content.includes("message.type !== 'AI_SOLVE'"));
   assert.ok(contentFile.content.includes('juniors-hints-shadow-host'));
   assert.ok(contentFile.content.includes("direction: 'auto'"));
+  assert.ok(contentFile.content.includes('extractBlankTemplate'));
+  assert.ok(contentFile.content.includes('extractTapTokenText'));
+  assert.ok(contentFile.content.includes('findIsolatedPromptElement'));
+  assert.ok(contentFile.content.includes('choicesLangAttr'));
+  assert.ok(contentFile.content.includes('pd-context'));
+  assert.ok(contentFile.content.includes('answer-pairs'));
   assert.ok(contentFile.content.includes('detectDirection'));
   assert.ok(contentFile.content.includes('extractChoiceText'));
   assert.ok(contentFile.content.includes('matchChoiceLocally'));

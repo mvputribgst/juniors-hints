@@ -3,6 +3,7 @@ import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { extractMissingBlankParts } from './src/core/solverEngine';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -127,6 +128,12 @@ async function startServer() {
 
     const choices = sanitizeStringList(body?.choices, 8);
     const wordBank = sanitizeStringList(body?.wordBank, 24);
+    const leftColumn = sanitizeStringList(body?.leftColumn, 12);
+    const rightColumn = sanitizeStringList(body?.rightColumn, 12);
+    const blankTemplate =
+      typeof body?.blankTemplate === 'string' && /___+/.test(body.blankTemplate)
+        ? body.blankTemplate.trim().slice(0, 400)
+        : undefined;
     const sourceLang = direction === 'en-it' ? 'English' : 'Italian';
     const targetLang = direction === 'en-it' ? 'Italian' : 'English';
 
@@ -144,7 +151,20 @@ async function startServer() {
     if (wordBank?.length) {
       userMessageLines.push(
         `Available word tiles: ${JSON.stringify(wordBank)}`,
-        'MANDATORY: Construct wordOrder and primaryAnswer using ONLY tiles present in Available word tiles.'
+        'MANDATORY: Construct wordOrder and primaryAnswer using ONLY tiles present in Available word tiles (respecting exact tile strings like "Un\'idea" or alternative synonyms present in the bank, e.g. "passata" instead of "vecchia"). Never invent a word not in the tile list.'
+      );
+    }
+    if (leftColumn?.length && rightColumn?.length) {
+      userMessageLines.push(
+        `Match pairs left column: ${JSON.stringify(leftColumn)}`,
+        `Match pairs right column: ${JSON.stringify(rightColumn)}`,
+        'MANDATORY: Match every item in leftColumn to its unique exact translation in rightColumn (1-to-1). Return matchedPairs using exact strings from leftColumn and rightColumn.'
+      );
+    }
+    if (blankTemplate) {
+      userMessageLines.push(
+        `Blank template shown in Duolingo input box: "${blankTemplate}"`,
+        'MANDATORY: This is a fill-in-the-blank exercise. Return ONLY the exact missing word(s) needed to fill the "___" blank in primaryAnswer (DO NOT return the entire sentence in primaryAnswer). Also return blankParts (array with each blank word in order) and fullSentence (the complete sentence with the blank filled).'
       );
     }
 
@@ -155,14 +175,14 @@ async function startServer() {
         config: {
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           systemInstruction:
-            'You are a precise Duolingo EN <-> IT language assistant. Return the single most natural, Duolingo-accepted answer in the target language, up to 2 valid alternatives, and a concise 1-2 sentence grammar explanation written in Indonesian. When Choices are provided, primaryAnswer MUST match one of the provided choices verbatim and choiceIndex MUST be its 0-based index—never propose a synonym outside the provided choices. Keep answers faithful to Duolingo conventions (proper Italian accents and contractions like dov\'è, l\'acqua).',
+            'You are a precise Duolingo EN <-> IT language assistant. Return the single most natural, Duolingo-accepted answer in the target language, up to 2 valid alternatives, and a concise 1-2 sentence grammar explanation written in Indonesian. When Choices are provided, primaryAnswer MUST match one of the provided choices verbatim and choiceIndex MUST be its 0-based index—never propose a synonym outside the provided choices. When a Blank template with "___" is provided, primaryAnswer MUST contain ONLY the missing word(s) for the blank (not the surrounding fixed words), blankParts must list each blank answer in order, and fullSentence must contain the complete filled sentence. Keep answers faithful to Duolingo conventions (proper Italian accents and contractions like dov\'è, l\'acqua).',
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
             properties: {
               primaryAnswer: {
                 type: Type.STRING,
-                description: 'The single best Duolingo-accepted answer. When choices are provided, must match one choice verbatim.',
+                description: 'The single best Duolingo-accepted answer. When choices are provided, must match one choice verbatim. When blankTemplate is provided, must contain ONLY the missing word(s) for the blank.',
               },
               alternatives: {
                 type: Type.ARRAY,
@@ -182,6 +202,27 @@ async function startServer() {
                 items: { type: Type.STRING },
                 description: 'Ordered list of tiles when wordBank is provided.',
               },
+              blankParts: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: 'Ordered list of missing words/phrases when blankTemplate is provided.',
+              },
+              fullSentence: {
+                type: Type.STRING,
+                description: 'Complete translated sentence with blanks filled when blankTemplate is provided.',
+              },
+              matchedPairs: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    left: { type: Type.STRING },
+                    right: { type: Type.STRING },
+                  },
+                  required: ['left', 'right'],
+                },
+                description: 'Exact 1-to-1 pairs from leftColumn and rightColumn when match_pairs is provided.',
+              },
             },
             required: ['primaryAnswer', 'alternatives', 'grammarNote'],
           },
@@ -195,6 +236,9 @@ async function startServer() {
         grammarNote?: string;
         choiceIndex?: number;
         wordOrder?: string[];
+        blankParts?: string[];
+        fullSentence?: string;
+        matchedPairs?: Array<{ left?: string; right?: string }>;
       };
 
       if (!parsed.primaryAnswer || typeof parsed.primaryAnswer !== 'string') {
@@ -207,6 +251,41 @@ async function startServer() {
       let resolvedAnswer = parsed.primaryAnswer.trim();
       let resolvedChoiceIndex =
         typeof parsed.choiceIndex === 'number' ? parsed.choiceIndex : undefined;
+      let resolvedBlankParts = Array.isArray(parsed.blankParts)
+        ? parsed.blankParts
+            .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+            .map((p) => p.trim())
+        : undefined;
+      let resolvedFullSentence =
+        typeof parsed.fullSentence === 'string' && parsed.fullSentence.trim()
+          ? parsed.fullSentence.trim()
+          : undefined;
+      let resolvedMatchedPairs = Array.isArray(parsed.matchedPairs)
+        ? parsed.matchedPairs
+            .filter(
+              (p): p is { left: string; right: string } =>
+                Boolean(p && typeof p.left === 'string' && typeof p.right === 'string')
+            )
+            .map((p) => ({ left: p.left.trim(), right: p.right.trim() }))
+            .filter((p) => p.left && p.right)
+        : undefined;
+      let resolvedWordOrder = Array.isArray(parsed.wordOrder)
+        ? parsed.wordOrder
+            .filter((w): w is string => typeof w === 'string' && w.trim().length > 0)
+            .map((w) => w.trim())
+        : undefined;
+
+      // Server-side guardrail: snap word_bank output to wordOrder when valid tiles are returned
+      if (wordBank?.length && resolvedWordOrder?.length) {
+        resolvedAnswer = resolvedWordOrder.join(' ');
+      }
+
+      // Server-side guardrail: format match_pairs cleanly
+      if (leftColumn?.length && rightColumn?.length && resolvedMatchedPairs?.length) {
+        resolvedAnswer = resolvedMatchedPairs
+          .map((p) => `${p.left} -> ${p.right}`)
+          .join('\n');
+      }
 
       // Server-side guardrail: snap multiple-choice output strictly to the provided choices
       if (choices?.length) {
@@ -233,6 +312,22 @@ async function startServer() {
         }
       }
 
+      // Server-side guardrail: if blankTemplate is provided, ensure primaryAnswer is ONLY the missing word(s)
+      if (blankTemplate) {
+        const extracted = extractMissingBlankParts(resolvedAnswer, blankTemplate);
+        if (extracted) {
+          resolvedAnswer = extracted.copyText;
+          if (!resolvedBlankParts || resolvedBlankParts.length === 0) {
+            resolvedBlankParts = extracted.missingParts;
+          }
+          if (!resolvedFullSentence) {
+            resolvedFullSentence = extracted.filledSentence;
+          }
+        } else if (resolvedBlankParts && resolvedBlankParts.length > 0) {
+          resolvedAnswer = resolvedBlankParts[0];
+        }
+      }
+
       res.json({
         primaryAnswer: resolvedAnswer,
         alternatives: Array.isArray(parsed.alternatives)
@@ -243,9 +338,10 @@ async function startServer() {
             ? parsed.grammarNote.trim()
             : 'Terjemahan disusun otomatis oleh Fallback AI.',
         choiceIndex: resolvedChoiceIndex,
-        wordOrder: Array.isArray(parsed.wordOrder)
-          ? parsed.wordOrder.filter((w) => typeof w === 'string')
-          : undefined,
+        wordOrder: resolvedWordOrder,
+        blankParts: resolvedBlankParts,
+        fullSentence: resolvedFullSentence,
+        matchedPairs: resolvedMatchedPairs,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
