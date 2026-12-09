@@ -1,9 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import { LexiconEntry, SIMULATOR_LESSONS } from './core/bilingualData';
 import {
+  buildBackupPayload,
   createCustomLexiconEntry,
   loadCustomEntries,
+  loadLearnedEntries,
+  mergeLexiconLists,
+  parseAndValidateBackupJson,
   saveCustomEntries,
+  saveLearnedEntries,
+  upsertLearnedEntry,
 } from './core/customDictionary';
 import { createExtensionZipBytes } from './core/extensionGenerator';
 import { AppView, TopBar } from './components/TopBar';
@@ -22,11 +28,15 @@ export default function App() {
   const [customEntries, setCustomEntries] = useState<LexiconEntry[]>(() =>
     loadCustomEntries()
   );
+  const [learnedEntries, setLearnedEntries] = useState<LexiconEntry[]>(() =>
+    loadLearnedEntries()
+  );
   const [settings, setSettings] = useState<ExtensionSettings>({
     autoSuggest: true,
     showGrammar: true,
     compactMode: false,
     aiFallback: true,
+    autoLearn: true,
     direction: 'en-it',
   });
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -35,11 +45,15 @@ export default function App() {
     saveCustomEntries(customEntries);
   }, [customEntries]);
 
+  useEffect(() => {
+    saveLearnedEntries(learnedEntries);
+  }, [learnedEntries]);
+
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
     window.setTimeout(() => {
       setToastMessage((prev) => (prev === msg ? null : prev));
-    }, 2400);
+    }, 2800);
   }, []);
 
   const handleUpdateSettings = useCallback(
@@ -68,6 +82,105 @@ export default function App() {
     },
     [showToast]
   );
+
+  const handleAutoLearnEntry = useCallback(
+    (en: string, it: string, grammarNote?: string) => {
+      setLearnedEntries((prev) =>
+        upsertLearnedEntry(prev, { en, it, grammarNote })
+      );
+    },
+    []
+  );
+
+  const handleRemoveLearnedEntry = useCallback(
+    (id: string) => {
+      setLearnedEntries((prev) => prev.filter((item) => item.id !== id));
+      showToast('Entri dihapus dari Auto-Learn.');
+    },
+    [showToast]
+  );
+
+  const handleClearLearnedEntries = useCallback(() => {
+    setLearnedEntries([]);
+    showToast('Riwayat Auto-Learn telah dibersihkan.');
+  }, [showToast]);
+
+  const handleExportBackup = useCallback(() => {
+    const payload = buildBackupPayload({
+      preferences: settings,
+      customEntries,
+      learnedEntries,
+    });
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'juniors-hints-backup.json';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(
+      `Cadangan diekspor (${customEntries.length} kustom, ${learnedEntries.length} auto-learn).`
+    );
+  }, [settings, customEntries, learnedEntries, showToast]);
+
+  const handleImportBackupFile = useCallback(
+    async (file: File) => {
+      try {
+        if (file.size > 2_000_000) {
+          showToast('Gagal impor: ukuran file melebihi batas 2 MB.');
+          return;
+        }
+        const text = await file.text();
+        const parsed = parseAndValidateBackupJson(text);
+        if (!parsed.valid) {
+          showToast(parsed.error ?? 'Berkas cadangan tidak valid.');
+          return;
+        }
+
+        if (parsed.preferences) {
+          setSettings((prev) => ({
+            ...prev,
+            autoSuggest: parsed.preferences?.autoSuggest ?? prev.autoSuggest,
+            showGrammar: parsed.preferences?.showGrammar ?? prev.showGrammar,
+            compactMode: parsed.preferences?.compactMode ?? prev.compactMode,
+            aiFallback: parsed.preferences?.aiFallback ?? prev.aiFallback,
+            autoLearn: parsed.preferences?.autoLearn ?? prev.autoLearn,
+            direction: parsed.preferences?.direction ?? prev.direction,
+          }));
+          if (parsed.preferences.direction) {
+            setActiveLessonIndex(0);
+          }
+        }
+
+        const importedCustom = parsed.customEntries ?? [];
+        const importedLearned = parsed.learnedEntries ?? [];
+        if (importedCustom.length > 0) {
+          setCustomEntries((prev) => mergeLexiconLists(prev, importedCustom, 2000));
+        }
+        if (importedLearned.length > 0) {
+          setLearnedEntries((prev) => mergeLexiconLists(prev, importedLearned, 5000));
+        }
+
+        showToast(
+          `Cadangan dipulihkan (${importedCustom.length} kustom, ${importedLearned.length} auto-learn).`
+        );
+      } catch {
+        showToast('Gagal membaca berkas JSON cadangan.');
+      }
+    },
+    [showToast]
+  );
+
+  const handleScrollToSettingsPanel = useCallback(() => {
+    const el = document.getElementById('extension-settings-panel');
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, []);
 
   const handleDownloadExtension = useCallback(() => {
     const zipBytes = createExtensionZipBytes(window.location.origin);
@@ -122,9 +235,12 @@ export default function App() {
                 <DuolingoSimulator
                   settings={settings}
                   customEntries={customEntries}
+                  learnedEntries={learnedEntries}
                   activeLessonIndex={activeLessonIndex}
                   onSelectLessonIndex={setActiveLessonIndex}
                   onAddCustomEntry={handleAddCustomEntry}
+                  onAutoLearnEntry={handleAutoLearnEntry}
+                  onOpenSettings={handleScrollToSettingsPanel}
                   onCopied={(text) => showToast(`Tersalin: "${text}"`)}
                 />
               </div>
@@ -134,8 +250,14 @@ export default function App() {
                   settings={settings}
                   activeChallenge={activeChallenge}
                   customEntries={customEntries}
+                  learnedEntries={learnedEntries}
                   onUpdateSettings={handleUpdateSettings}
                   onAddCustomEntry={handleAddCustomEntry}
+                  onAutoLearnEntry={handleAutoLearnEntry}
+                  onClearLearnedEntries={handleClearLearnedEntries}
+                  onExportBackup={handleExportBackup}
+                  onImportBackupFile={handleImportBackupFile}
+                  onOpenSettingsPage={() => setActiveView('dictionary')}
                   onCopied={(text) => showToast(`Tersalin: "${text}"`)}
                 />
               </div>
@@ -146,8 +268,13 @@ export default function App() {
         {activeView === 'dictionary' && (
           <DictionaryView
             customEntries={customEntries}
+            learnedEntries={learnedEntries}
             onAddCustomEntry={handleAddCustomEntry}
             onRemoveCustomEntry={handleRemoveCustomEntry}
+            onRemoveLearnedEntry={handleRemoveLearnedEntry}
+            onClearLearnedEntries={handleClearLearnedEntries}
+            onExportBackup={handleExportBackup}
+            onImportBackupFile={handleImportBackupFile}
             onCopied={(text) => showToast(`Tersalin: "${text}"`)}
           />
         )}

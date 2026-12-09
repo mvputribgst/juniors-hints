@@ -140,7 +140,7 @@ export function InstallGuideView({
             <span className="font-mono text-xs text-slate-800">Server Fallback AI (/api/solve)</span> — aktif otomatis melalui background service worker hanya saat kalimat baru belum tersedia di Kamus Bawaan maupun Kamus Kustom. Kunci API tetap aman di server.
           </li>
           <li>
-            <span className="font-mono text-xs text-slate-800">storage</span> — menyimpan arah bahasa, Kamus Kustom, sakelar Fallback AI, dan URL server di Chrome/Brave Anda.
+            <span className="font-mono text-xs text-slate-800">storage</span> — menyimpan arah bahasa, Kamus Kustom, hasil Auto-Learn permanen (offline), sakelar Fallback AI, dan URL server di Chrome/Brave Anda. Gunakan tombol <strong>Ekspor JSON</strong> di popup atau halaman <strong>Pengaturan</strong> untuk menyimpan salinan cadangan ke folder komputer Anda sebelum uninstall/reinstall.
           </li>
           <li>
             <span className="font-mono text-xs text-slate-800">clipboardWrite</span> — memungkinkan tombol Salin langsung menyalin jawaban isian teks ke papan klip Anda.

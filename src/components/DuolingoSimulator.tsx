@@ -25,9 +25,12 @@ import { ExtensionSettings } from './ExtensionToolbarPopup';
 interface DuolingoSimulatorProps {
   settings: ExtensionSettings;
   customEntries: LexiconEntry[];
+  learnedEntries: LexiconEntry[];
   activeLessonIndex: number;
   onSelectLessonIndex: (idx: number) => void;
   onAddCustomEntry: (en: string, it: string, note?: string) => void;
+  onAutoLearnEntry: (en: string, it: string, note?: string) => void;
+  onOpenSettings: () => void;
   onCopied: (text: string) => void;
 }
 
@@ -36,9 +39,12 @@ const ITALIAN_ACCENTS = ['à', 'è', 'é', 'ì', 'ò', 'ù'];
 export function DuolingoSimulator({
   settings,
   customEntries,
+  learnedEntries,
   activeLessonIndex,
   onSelectLessonIndex,
   onAddCustomEntry,
+  onAutoLearnEntry,
+  onOpenSettings,
   onCopied,
 }: DuolingoSimulatorProps) {
   const lessons = SIMULATOR_LESSONS[settings.direction];
@@ -63,11 +69,11 @@ export function DuolingoSimulator({
   );
 
   const localSuggestion = useMemo(
-    () => solveChallenge(challenge, customEntries),
-    [challenge, customEntries]
+    () => solveChallenge(challenge, customEntries, learnedEntries),
+    [challenge, customEntries, learnedEntries]
   );
 
-  // AI fallback state for prompts not found in local or custom dictionaries
+  // AI fallback state for prompts not found in local, auto-learned, or custom dictionaries
   const [aiSuggestion, setAiSuggestion] = useState<SolverSuggestion | null>(
     null
   );
@@ -82,6 +88,23 @@ export function DuolingoSimulator({
         const result = await fetchAiFallbackSuggestion(targetChallenge, signal);
         if (!signal?.aborted) {
           setAiSuggestion(result);
+          if (
+            settings.autoLearn &&
+            result.primaryAnswer.trim() &&
+            (targetChallenge.type === 'translate_text' ||
+              targetChallenge.type === 'unknown_or_custom' ||
+              targetChallenge.type === 'fill_blank')
+          ) {
+            const en =
+              targetChallenge.direction === 'en-it'
+                ? targetChallenge.prompt
+                : result.primaryAnswer;
+            const it =
+              targetChallenge.direction === 'en-it'
+                ? result.primaryAnswer
+                : targetChallenge.prompt;
+            onAutoLearnEntry(en, it, result.grammarNote);
+          }
         }
       } catch (err) {
         if (signal?.aborted) return;
@@ -96,7 +119,7 @@ export function DuolingoSimulator({
         }
       }
     },
-    []
+    [settings.autoLearn, onAutoLearnEntry]
   );
 
   // Automatically invoke AI fallback when enabled & phrase is missing from local + custom dictionaries
@@ -706,6 +729,7 @@ export function DuolingoSimulator({
               aiError={aiError}
               onTriggerAiFallback={() => runAiFallback(challenge)}
               onSaveToCustom={(en, it, note) => onAddCustomEntry(en, it, note)}
+              onOpenSettings={onOpenSettings}
               onApplyAnswer={handleApplySuggestion}
               onCopied={onCopied}
             />

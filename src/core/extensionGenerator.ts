@@ -41,7 +41,10 @@ export function resolveDefaultAiEndpoint(explicitOrigin?: string): string {
 }
 
 function buildManifestJson(apiOrigin: string): string {
-  const hostPermissions = ['https://*.duolingo.com/*'];
+  const hostPermissions = [
+    'https://*.duolingo.com/*',
+    'https://api.mymemory.translated.net/*',
+  ];
   if (apiOrigin) {
     hostPermissions.push(`${apiOrigin}/*`);
   }
@@ -50,9 +53,9 @@ function buildManifestJson(apiOrigin: string): string {
     {
       manifest_version: 3,
       name: "Junior's Hints — Study Helper for Duolingo",
-      version: '1.2.0',
+      version: '1.3.0',
       description:
-        "Don't tell Duo. Membantu belajar bahasa Italia dari Inggris dan bahasa Inggris dari Italia di Duolingo dengan kamus lokal, kamus kustom, Fallback AI aktif otomatis, dan tombol salin.",
+        "Don't tell Duo. Membantu belajar bahasa Italia dari Inggris dan bahasa Inggris dari Italia di Duolingo dengan kamus lokal, Kamus Kustom, Auto-Learn permanen, Fallback AI, dan cadangan Ekspor/Impor JSON.",
       permissions: ['storage', 'activeTab', 'clipboardWrite'],
       host_permissions: hostPermissions,
       background: {
@@ -66,6 +69,10 @@ function buildManifestJson(apiOrigin: string): string {
           '48': 'icons/icon48.png',
           '128': 'icons/icon128.png',
         },
+      },
+      options_ui: {
+        page: 'options.html',
+        open_in_tab: true,
       },
       icons: {
         '16': 'icons/icon16.png',
@@ -86,8 +93,9 @@ function buildManifestJson(apiOrigin: string): string {
 }
 
 function buildBackgroundJs(defaultApiEndpoint: string): string {
-  return `// Junior's Hints MV3 Background Service Worker (Don't tell Duo)
-// Menangani permintaan Fallback AI dari content script dan popup agar bebas dari batasan CSP halaman Duolingo.
+  return `// Junior's Hints MV3 Background Service Worker v1.3.0 (Don't tell Duo)
+// 1) Mencoba server Gemini Fallback AI (/api/solve) tanpa memicu error redirect CORS.
+// 2) Jika server preview belum dipublikasikan/butuh login, otomatis beralih ke cadangan terjemahan daring EN <-> IT.
 const DEFAULT_API_ENDPOINT = ${JSON.stringify(defaultApiEndpoint)};
 
 function isValidEndpointUrl(url) {
@@ -104,6 +112,29 @@ function isValidEndpointUrl(url) {
   }
 }
 
+function normalizeText(str) {
+  return String(str || '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\\u0300-\\u036f]/g, '')
+    .replace(/[’‘\`]/g, "'")
+    .replace(/[.,!?;:"()]/g, '')
+    .replace(/\\s+/g, ' ');
+}
+
+function pickBestChoice(candidates, choices) {
+  if (!Array.isArray(choices) || choices.length === 0) return null;
+  const normCandidates = candidates.map(normalizeText).filter(Boolean);
+  for (let i = 0; i < choices.length; i++) {
+    const normChoice = normalizeText(choices[i]);
+    if (normCandidates.some((c) => c === normChoice || normChoice.includes(c) || c.includes(normChoice))) {
+      return { index: i, text: choices[i] };
+    }
+  }
+  return null;
+}
+
 async function resolveEndpoint(overrideEndpoint) {
   if (isValidEndpointUrl(overrideEndpoint)) {
     return overrideEndpoint.trim();
@@ -117,22 +148,78 @@ async function resolveEndpoint(overrideEndpoint) {
   return DEFAULT_API_ENDPOINT;
 }
 
-async function handleAiSolve(payload, overrideEndpoint) {
-  const endpoint = await resolveEndpoint(overrideEndpoint);
-  if (!isValidEndpointUrl(endpoint)) {
-    return {
-      ok: false,
-      error: 'URL server Fallback AI belum diatur. Buka popup Junior\\'s Hints untuk mengaturnya.',
-    };
-  }
+async function queryPublicTranslationFallback(payload) {
+  const prompt = String(payload.prompt || '').trim().slice(0, 400);
+  if (!prompt) return null;
+
+  const langpair = payload.direction === 'it-en' ? 'it|en' : 'en|it';
+  const url =
+    'https://api.mymemory.translated.net/get?q=' +
+    encodeURIComponent(prompt) +
+    '&langpair=' +
+    encodeURIComponent(langpair);
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 15000);
+  const timeoutId = setTimeout(() => controller.abort(), 10000);
+
+  try {
+    const resp = await fetch(url, { signal: controller.signal });
+    if (!resp.ok) return null;
+    const json = await resp.json();
+    const mainText =
+      json && json.responseData && typeof json.responseData.translatedText === 'string'
+        ? json.responseData.translatedText.trim()
+        : '';
+    if (!mainText) return null;
+
+    const matchCandidates = [mainText];
+    if (Array.isArray(json.matches)) {
+      for (const m of json.matches.slice(0, 5)) {
+        if (m && typeof m.translation === 'string' && m.translation.trim()) {
+          matchCandidates.push(m.translation.trim());
+        }
+      }
+    }
+
+    const matchedChoice = pickBestChoice(matchCandidates, payload.choices);
+    const primaryAnswer = matchedChoice ? matchedChoice.text : mainText;
+    const alternatives = Array.from(
+      new Set(
+        matchCandidates.filter((c) => normalizeText(c) !== normalizeText(primaryAnswer))
+      )
+    ).slice(0, 2);
+
+    return {
+      ok: true,
+      data: {
+        primaryAnswer,
+        alternatives,
+        grammarNote: matchedChoice
+          ? 'Cocok dengan Opsi ' + (matchedChoice.index + 1) + ' (cadangan terjemahan daring EN <-> IT).'
+          : 'Terjemahan otomatis via cadangan daring EN <-> IT. Untuk catatan tata bahasa AI penuh, deploy aplikasi ke URL publik.',
+        choiceIndex: matchedChoice ? matchedChoice.index : undefined,
+        source: 'Terjemahan Daring',
+      },
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function queryGeminiServer(endpoint, payload) {
+  if (!isValidEndpointUrl(endpoint)) return null;
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 12000);
 
   try {
     const resp = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      redirect: 'manual',
       signal: controller.signal,
       body: JSON.stringify({
         prompt: payload.prompt,
@@ -143,29 +230,19 @@ async function handleAiSolve(payload, overrideEndpoint) {
       }),
     });
 
+    // Hindari error CORS saat URL preview AI Studio mengarahkan ke halaman login (302)
+    if (resp.type === 'opaqueredirect' || (resp.status >= 300 && resp.status < 400)) {
+      return null;
+    }
+
     const contentType = (resp.headers.get('content-type') || '').toLowerCase();
-    if (!contentType.includes('application/json')) {
-      return {
-        ok: false,
-        error: 'Server Fallback AI memerlukan akses publik/login. Pastikan URL server dapat diakses.',
-      };
+    if (!resp.ok || !contentType.includes('application/json')) {
+      return null;
     }
 
     const json = await resp.json();
-    if (!resp.ok) {
-      return {
-        ok: false,
-        error:
-          (json && typeof json.error === 'string' && json.error) ||
-          'Server Fallback AI mengembalikan kesalahan sementara.',
-      };
-    }
-
     if (!json || typeof json.primaryAnswer !== 'string' || !json.primaryAnswer.trim()) {
-      return {
-        ok: false,
-        error: 'Respons Fallback AI tidak berisi jawaban yang valid.',
-      };
+      return null;
     }
 
     return {
@@ -179,24 +256,48 @@ async function handleAiSolve(payload, overrideEndpoint) {
             : 'Diselesaikan otomatis oleh Fallback AI.',
         choiceIndex: typeof json.choiceIndex === 'number' ? json.choiceIndex : undefined,
         wordOrder: Array.isArray(json.wordOrder) ? json.wordOrder : undefined,
+        source: 'Fallback AI',
       },
     };
-  } catch (err) {
-    if (err && err.name === 'AbortError') {
-      return { ok: false, error: 'Permintaan Fallback AI melewati batas waktu.' };
-    }
-    return {
-      ok: false,
-      error: 'Tidak dapat menghubungi server Fallback AI. Kamus lokal & Kamus Kustom tetap aktif.',
-    };
+  } catch {
+    return null;
   } finally {
     clearTimeout(timeoutId);
   }
 }
 
+async function handleAiSolve(payload, overrideEndpoint) {
+  const endpoint = await resolveEndpoint(overrideEndpoint);
+
+  // 1. Prioritas pertama: Server Gemini AI (/api/solve)
+  const geminiResult = await queryGeminiServer(endpoint, payload);
+  if (geminiResult) {
+    return geminiResult;
+  }
+
+  // 2. Cadangan otomatis tanpa login/API key jika server preview butuh auth atau offline
+  const publicResult = await queryPublicTranslationFallback(payload);
+  if (publicResult) {
+    return publicResult;
+  }
+
+  return {
+    ok: false,
+    error: 'Tidak dapat menghubungi layanan Fallback AI maupun cadangan daring. Kamus lokal & Kamus Kustom tetap aktif.',
+  };
+}
+
 if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-    if (!message || message.type !== 'AI_SOLVE' || !message.payload) {
+    if (!message) return false;
+    if (message.type === 'OPEN_OPTIONS') {
+      if (chrome.runtime.openOptionsPage) {
+        chrome.runtime.openOptionsPage();
+      }
+      sendResponse({ ok: true });
+      return false;
+    }
+    if (message.type !== 'AI_SOLVE' || !message.payload) {
       return false;
     }
     handleAiSolve(message.payload, message.apiEndpoint).then(sendResponse);
@@ -231,46 +332,66 @@ window.JuniorsHintsDict = (() => {
       .replace(/\\s+/g, ' ');
   }
 
-  function searchList(norm, direction, list) {
+  function searchList(norm, direction, list, defaultNote) {
     for (const item of list) {
       if (direction === 'en-it') {
         const candidates = [item.en, ...(item.altEn || [])];
         if (candidates.some((x) => normalize(x) === norm)) {
-          return { answer: item.it, note: item.note || 'Entri kamus kustom Anda.' };
+          return { answer: item.it, note: item.note || defaultNote };
         }
       } else {
         const candidates = [item.it, ...(item.altIt || [])];
         if (candidates.some((x) => normalize(x) === norm)) {
-          return { answer: item.en, note: item.note || 'Entri kamus kustom Anda.' };
+          return { answer: item.en, note: item.note || defaultNote };
         }
       }
     }
     return null;
   }
 
-  function lookup(prompt, direction, customEntries) {
+  function lookup(prompt, direction, customEntries, learnedEntries) {
     const norm = normalize(prompt);
     if (!norm) return null;
 
     // 1. Prioritas utama: Kamus Kustom Pengguna
     if (Array.isArray(customEntries) && customEntries.length > 0) {
-      const customHit = searchList(norm, direction, customEntries);
+      const customHit = searchList(norm, direction, customEntries, 'Entri kamus kustom Anda.');
       if (customHit) {
         return { ...customHit, exact: true, source: 'Kamus Kustom' };
       }
     }
 
-    // 2. Kamus Frasa Bawaan yang Diperluas
-    const builtinHit = searchList(norm, direction, LEXICON);
+    // 2. Prioritas kedua: Auto-Learn Permanen (hasil Fallback AI yang sudah dipelajari)
+    if (Array.isArray(learnedEntries) && learnedEntries.length > 0) {
+      const learnedHit = searchList(
+        norm,
+        direction,
+        learnedEntries,
+        'Dipelajari otomatis dari Fallback AI (tersimpan offline).'
+      );
+      if (learnedHit) {
+        return { ...learnedHit, exact: true, source: 'Auto-Learn' };
+      }
+    }
+
+    // 3. Kamus Frasa Bawaan yang Diperluas
+    const builtinHit = searchList(norm, direction, LEXICON, '');
     if (builtinHit) {
       return { ...builtinHit, exact: true, source: 'Kamus Bawaan' };
     }
 
-    // 3. Fallback glosarium kata per kata
+    // 4. Fallback glosarium kata per kata
     const glossary = Object.assign(
       {},
       direction === 'en-it' ? GLOSSARY_EN_IT : GLOSSARY_IT_EN
     );
+    if (Array.isArray(learnedEntries)) {
+      for (const item of learnedEntries) {
+        const k = normalize(direction === 'en-it' ? item.en : item.it);
+        const v = String(direction === 'en-it' ? item.it : item.en || '').trim();
+        if (k && !k.includes(' ') && v) glossary[k] = v;
+      }
+    }
     if (Array.isArray(customEntries)) {
       for (const item of customEntries) {
         const k = normalize(direction === 'en-it' ? item.en : item.it);
@@ -300,28 +421,79 @@ window.JuniorsHintsDict = (() => {
 }
 
 function buildContentJs(defaultApiEndpoint: string): string {
-  return `// Junior's Hints Content Script v1.2 (Don't tell Duo)
+  return `// Junior's Hints Content Script v1.3.0 (Don't tell Duo)
 (() => {
   const HOST_ID = 'juniors-hints-shadow-host';
   const DEFAULT_API_ENDPOINT = ${JSON.stringify(defaultApiEndpoint)};
+  const MAX_LEARNED_ENTRIES = 5000;
   let state = {
     enabled: true,
     direction: 'en-it',
     showGrammar: true,
     aiFallback: true,
+    autoLearn: true,
     apiEndpoint: DEFAULT_API_ENDPOINT,
     customEntries: [],
+    learnedEntries: [],
     lastSignature: '',
   };
 
+  function normalizePairKey(en, it) {
+    return (
+      String(en || '').trim().toLowerCase().replace(/\\s+/g, ' ') +
+      '||' +
+      String(it || '').trim().toLowerCase().replace(/\\s+/g, ' ')
+    );
+  }
+
+  function persistLearnedEntry(promptText, answer, note) {
+    if (!state.autoLearn) return false;
+    const cleanPrompt = String(promptText || '').trim().slice(0, 300);
+    const cleanAnswer = String(answer || '').trim().slice(0, 300);
+    if (!cleanPrompt || !cleanAnswer) return false;
+
+    const en = state.direction === 'en-it' ? cleanPrompt : cleanAnswer;
+    const it = state.direction === 'en-it' ? cleanAnswer : cleanPrompt;
+    const key = normalizePairKey(en, it);
+    const cleanNote =
+      String(note || '').trim().slice(0, 400) ||
+      'Dipelajari otomatis dari Fallback AI (tersimpan offline).';
+
+    const filtered = state.learnedEntries.filter(
+      (item) => normalizePairKey(item.en, item.it) !== key
+    );
+    state.learnedEntries = [{ en, it, note: cleanNote }, ...filtered].slice(
+      0,
+      MAX_LEARNED_ENTRIES
+    );
+
+    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+      chrome.storage.local.set({ learnedEntries: state.learnedEntries });
+    }
+    return true;
+  }
+
   function loadSettings(cb) {
-    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.sync) {
+    const hasSync = typeof chrome !== 'undefined' && chrome.storage && chrome.storage.sync;
+    const hasLocal = typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local;
+    let pending = (hasSync ? 1 : 0) + (hasLocal ? 1 : 0);
+    if (pending === 0) {
+      cb();
+      return;
+    }
+    const done = () => {
+      pending -= 1;
+      if (pending <= 0) cb();
+    };
+
+    if (hasSync) {
       chrome.storage.sync.get(
         {
           enabled: true,
           direction: 'en-it',
           showGrammar: true,
           aiFallback: true,
+          autoLearn: true,
           apiEndpoint: DEFAULT_API_ENDPOINT,
           customEntries: [],
         },
@@ -330,16 +502,22 @@ function buildContentJs(defaultApiEndpoint: string): string {
           state.direction = res.direction === 'it-en' ? 'it-en' : 'en-it';
           state.showGrammar = Boolean(res.showGrammar);
           state.aiFallback = Boolean(res.aiFallback);
+          state.autoLearn = res.autoLearn !== false;
           state.apiEndpoint =
             typeof res.apiEndpoint === 'string' && res.apiEndpoint.trim()
               ? res.apiEndpoint.trim()
               : DEFAULT_API_ENDPOINT;
           state.customEntries = Array.isArray(res.customEntries) ? res.customEntries : [];
-          cb();
+          done();
         }
       );
-    } else {
-      cb();
+    }
+
+    if (hasLocal) {
+      chrome.storage.local.get({ learnedEntries: [] }, (res) => {
+        state.learnedEntries = Array.isArray(res.learnedEntries) ? res.learnedEntries : [];
+        done();
+      });
     }
   }
 
@@ -407,7 +585,12 @@ function buildContentJs(defaultApiEndpoint: string): string {
       const left = tokens.slice(0, half);
       const right = tokens.slice(half);
       const pairs = left.map((w) => {
-        const res = window.JuniorsHintsDict.lookup(w, state.direction, state.customEntries);
+        const res = window.JuniorsHintsDict.lookup(
+          w,
+          state.direction,
+          state.customEntries,
+          state.learnedEntries
+        );
         const match =
           right.find((r) => res && window.JuniorsHintsDict.normalize(r) === window.JuniorsHintsDict.normalize(res.answer)) ||
           (res ? res.answer : '?');
@@ -447,7 +630,12 @@ function buildContentJs(defaultApiEndpoint: string): string {
       .filter(Boolean)
       .slice(0, 24);
 
-    const solved = window.JuniorsHintsDict.lookup(promptText, state.direction, state.customEntries);
+    const solved = window.JuniorsHintsDict.lookup(
+      promptText,
+      state.direction,
+      state.customEntries,
+      state.learnedEntries
+    );
     if (!solved) return null;
 
     return {
@@ -538,9 +726,23 @@ function buildContentJs(defaultApiEndpoint: string): string {
           box-shadow: 0 14px 36px rgba(2, 106, 167, 0.15);
           padding: 16px;
         }
-        .head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 8px; }
+        .head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; gap: 8px; }
         .brand { font-size: 13px; font-weight: 700; color: #0369a1; }
-        .meta { font-size: 11px; color: #64748b; }
+        .head-right { display: flex; align-items: center; gap: 8px; }
+        .btn-settings {
+          flex: 0 0 auto;
+          background: transparent;
+          border: none;
+          padding: 2px 4px;
+          font-size: 11px;
+          font-weight: 600;
+          color: #0369a1;
+          cursor: pointer;
+          text-decoration: underline;
+          text-underline-offset: 2px;
+        }
+        .btn-settings:hover { color: #ea580c; }
+        .meta { font-size: 11px; color: #64748b; margin-bottom: 6px; display: block; }
         .answer {
           font-size: 15px; font-weight: 700; color: #0f172a;
           background: #f0f9ff; border: 1px solid #bae6fd;
@@ -562,13 +764,25 @@ function buildContentJs(defaultApiEndpoint: string): string {
       <div class="card" role="dialog" aria-label="Saran Jawaban Junior's Hints">
         <div class="head">
           <span class="brand">Junior's Hints</span>
-          <span class="meta" id="pd-meta"></span>
+          <div class="head-right">
+            <button type="button" class="btn-settings" id="pd-open-options">Pengaturan</button>
+          </div>
         </div>
+        <span class="meta" id="pd-meta"></span>
         <div class="answer" id="pd-answer"></div>
         <p class="note" id="pd-note"></p>
         <div class="actions" id="pd-actions"></div>
       </div>
     \`;
+
+    const openOptionsBtn = shadow.getElementById('pd-open-options');
+    if (openOptionsBtn) {
+      openOptionsBtn.addEventListener('click', () => {
+        if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+          chrome.runtime.sendMessage({ type: 'OPEN_OPTIONS' });
+        }
+      });
+    }
 
     // Gunakan textContent untuk semua nilai dinamis agar aman dari injeksi HTML
     const sourceSuffix = data.source ? ' · ' + data.source : '';
@@ -604,12 +818,12 @@ function buildContentJs(defaultApiEndpoint: string): string {
       actions.appendChild(copyBtn);
     }
 
-    if (!data.exact && !opts.loadingAi && state.apiEndpoint) {
+    if (!data.exact && !opts.loadingAi) {
       const aiBtn = document.createElement('button');
       aiBtn.type = 'button';
       aiBtn.className = 'btn-ai';
       aiBtn.textContent = 'Tanya AI';
-      aiBtn.addEventListener('click', () => triggerAiSolve(data, state.lastSignature));
+      aiBtn.addEventListener('click', () => triggerAiSolve(data, state.lastSignature, true));
       actions.appendChild(aiBtn);
     }
 
@@ -621,18 +835,57 @@ function buildContentJs(defaultApiEndpoint: string): string {
     actions.appendChild(closeBtn);
   }
 
-  async function triggerAiSolve(detected, sig) {
+  const aiCache = new Map();
+  let scanTimer = null;
+
+  function makeCacheKey(detected) {
+    return (
+      state.direction +
+      '|' +
+      detected.promptText +
+      '|' +
+      (Array.isArray(detected.choices) ? detected.choices.join(';') : '')
+    );
+  }
+
+  async function triggerAiSolve(detected, sig, forceRefresh) {
+    const cacheKey = makeCacheKey(detected);
+    if (!forceRefresh && aiCache.has(cacheKey)) {
+      const cached = aiCache.get(cacheKey);
+      if (state.lastSignature === sig) {
+        renderPopup({ ...detected, ...cached });
+      }
+      return;
+    }
+
     renderPopup(detected, { loadingAi: true });
     const resp = await queryAiFallback(detected);
     if (state.lastSignature !== sig) return;
 
     if (resp && resp.ok && resp.data) {
-      renderPopup({
-        ...detected,
+      let savedAutoLearn = false;
+      if (
+        state.autoLearn &&
+        detected.type !== 'match_pairs' &&
+        detected.type !== 'speaking_hint'
+      ) {
+        savedAutoLearn = persistLearnedEntry(
+          detected.promptText,
+          resp.data.primaryAnswer,
+          resp.data.grammarNote
+        );
+      }
+      const baseSource = resp.data.source || 'Fallback AI';
+      const resolved = {
         answer: resp.data.primaryAnswer,
         note: resp.data.grammarNote,
         exact: true,
-        source: 'Fallback AI',
+        source: savedAutoLearn ? baseSource + ' · Auto-Learn' : baseSource,
+      };
+      aiCache.set(cacheKey, resolved);
+      renderPopup({
+        ...detected,
+        ...resolved,
       });
     } else {
       renderPopup(detected, {
@@ -656,21 +909,35 @@ function buildContentJs(defaultApiEndpoint: string): string {
           state.direction,
           state.showGrammar,
           state.aiFallback,
+          state.autoLearn,
           state.apiEndpoint,
           state.customEntries.length,
+          state.learnedEntries.length,
         ])
       : '';
     if (sig === state.lastSignature) return;
     state.lastSignature = sig;
     renderPopup(detected);
 
-    if (detected && !detected.exact && state.aiFallback && state.apiEndpoint) {
-      await triggerAiSolve(detected, sig);
+    if (detected && !detected.exact && state.aiFallback) {
+      await triggerAiSolve(detected, sig, false);
     }
   }
 
-  const observer = new MutationObserver(() => {
-    scanAndRender();
+  function scheduleScan() {
+    if (scanTimer) clearTimeout(scanTimer);
+    scanTimer = setTimeout(() => {
+      scanTimer = null;
+      scanAndRender();
+    }, 260);
+  }
+
+  const observer = new MutationObserver((mutations) => {
+    const isOwnOverlayOnly = mutations.every(
+      (m) => m.target && m.target.id === HOST_ID
+    );
+    if (isOwnOverlayOnly) return;
+    scheduleScan();
   });
 
   loadSettings(() => {
@@ -681,7 +948,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
   if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
     chrome.storage.onChanged.addListener(() => {
       state.lastSignature = '';
-      loadSettings(scanAndRender);
+      loadSettings(scheduleScan);
     });
   }
 })();
@@ -700,7 +967,10 @@ function buildPopupHtml(): string {
   <body>
     <main class="shell">
       <header class="header">
-        <h1>Junior's Hints</h1>
+        <div class="header-top">
+          <h1>Junior's Hints</h1>
+          <a href="options.html" id="open-options" class="settings-link" target="_blank" rel="noopener">Pengaturan ↗</a>
+        </div>
         <p class="subtitle">Don't tell Duo · EN ↔ IT</p>
       </header>
 
@@ -716,6 +986,10 @@ function buildPopupHtml(): string {
         <label class="row">
           <span>Mode Fallback AI (soal baru)</span>
           <input type="checkbox" id="toggle-ai" checked />
+        </label>
+        <label class="row">
+          <span>Auto-Learn Permanen (simpan hasil AI)</span>
+          <input type="checkbox" id="toggle-autolearn" checked />
         </label>
       </section>
 
@@ -733,6 +1007,20 @@ function buildPopupHtml(): string {
         <input id="custom-it" type="text" placeholder="Bahasa Italia (mis. Buonanotte)" />
         <button type="button" id="custom-save" class="btn-primary">Simpan ke Kamus</button>
         <p id="custom-count" class="hint"></p>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <span class="label">Cadangan Data (Ekspor / Impor)</span>
+          <button type="button" id="learned-clear" class="link-btn hidden">Bersihkan Auto-Learn</button>
+        </div>
+        <p id="learned-count" class="hint"></p>
+        <div class="btn-row">
+          <button type="button" id="backup-export" class="btn-primary">Ekspor JSON</button>
+          <button type="button" id="backup-import-btn" class="btn-secondary">Impor JSON</button>
+        </div>
+        <input id="backup-import-file" type="file" accept=".json,application/json" class="hidden" />
+        <p id="backup-msg" class="hint"></p>
       </section>
 
       <section class="panel">
@@ -784,7 +1072,19 @@ body {
   color: #0f172a;
 }
 .shell { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.header-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .header h1 { margin: 0; font-size: 17px; font-weight: 700; color: #0369a1; }
+.settings-link {
+  font-size: 12px;
+  font-weight: 600;
+  color: #0369a1;
+  text-decoration: none;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: #e0f2fe;
+  white-space: nowrap;
+}
+.settings-link:hover { background: #bae6fd; color: #075985; }
 .subtitle { margin: 2px 0 0; font-size: 12px; font-weight: 600; color: #ea580c; }
 .panel {
   background: #ffffff;
@@ -867,11 +1167,26 @@ input[type="text"], input[type="url"] {
   cursor: pointer;
 }
 .btn-secondary:hover { background: #ffedd5; }
+.panel-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.link-btn {
+  background: transparent;
+  border: none;
+  padding: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: #c2410c;
+  cursor: pointer;
+}
+.link-btn:hover { text-decoration: underline; }
+.hidden { display: none; }
 `;
 }
 
 function buildPopupJs(defaultApiEndpoint: string): string {
   return `const DEFAULT_API_ENDPOINT = ${JSON.stringify(defaultApiEndpoint)};
+const MAX_BACKUP_BYTES = 2000000;
+const MAX_CUSTOM_ENTRIES = 2000;
+const MAX_LEARNED_ENTRIES = 5000;
 
 function isValidEndpointUrl(url) {
   if (typeof url !== 'string' || !url.trim()) return false;
@@ -887,16 +1202,79 @@ function isValidEndpointUrl(url) {
   }
 }
 
+function normalizePairKey(en, it) {
+  return (
+    String(en || '').trim().toLowerCase().replace(/\\s+/g, ' ') +
+    '||' +
+    String(it || '').trim().toLowerCase().replace(/\\s+/g, ' ')
+  );
+}
+
+function sanitizeImportedList(rawList, defaultNote, limit) {
+  if (!Array.isArray(rawList)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const en = typeof item.en === 'string' ? item.en.trim().slice(0, 300) : '';
+    const it = typeof item.it === 'string' ? item.it.trim().slice(0, 300) : '';
+    if (!en || !it) continue;
+    const key = normalizePairKey(en, it);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const note =
+      typeof item.note === 'string' && item.note.trim()
+        ? item.note.trim().slice(0, 400)
+        : typeof item.grammarNote === 'string' && item.grammarNote.trim()
+        ? item.grammarNote.trim().slice(0, 400)
+        : defaultNote;
+    out.push({ en, it, note });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+function mergePairLists(existing, incoming, limit) {
+  const seen = new Set();
+  const out = [];
+  for (const item of [...incoming, ...existing]) {
+    if (!item || typeof item.en !== 'string' || typeof item.it !== 'string') continue;
+    const key = normalizePairKey(item.en, item.it);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
 document.addEventListener('DOMContentLoaded', () => {
+  const openOptionsLink = document.getElementById('open-options');
   const toggleEnabled = document.getElementById('toggle-enabled');
   const toggleGrammar = document.getElementById('toggle-grammar');
   const toggleAi = document.getElementById('toggle-ai');
+  const toggleAutoLearn = document.getElementById('toggle-autolearn');
+
+  if (openOptionsLink) {
+    openOptionsLink.addEventListener('click', (e) => {
+      if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.openOptionsPage) {
+        e.preventDefault();
+        chrome.runtime.openOptionsPage();
+      }
+    });
+  }
   const dirEnIt = document.getElementById('dir-en-it');
   const dirItEn = document.getElementById('dir-it-en');
   const customEn = document.getElementById('custom-en');
   const customIt = document.getElementById('custom-it');
   const customSave = document.getElementById('custom-save');
   const customCount = document.getElementById('custom-count');
+  const learnedCount = document.getElementById('learned-count');
+  const learnedClear = document.getElementById('learned-clear');
+  const backupExport = document.getElementById('backup-export');
+  const backupImportBtn = document.getElementById('backup-import-btn');
+  const backupImportFile = document.getElementById('backup-import-file');
+  const backupMsg = document.getElementById('backup-msg');
   const quickInput = document.getElementById('quick-input');
   const quickResult = document.getElementById('quick-result');
   const quickAnswer = document.getElementById('quick-answer');
@@ -910,10 +1288,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
   let currentDirection = 'en-it';
   let customEntries = [];
+  let learnedEntries = [];
   let currentEndpoint = DEFAULT_API_ENDPOINT;
 
-  function renderCustomCount() {
+  function renderCounts() {
     customCount.textContent = customEntries.length + ' entri tersimpan di kamus kustom.';
+    learnedCount.textContent =
+      learnedEntries.length + ' frasa tersimpan otomatis (Auto-Learn offline).';
+    learnedClear.classList.toggle('hidden', learnedEntries.length === 0);
   }
 
   function updateDirectionUI(dir) {
@@ -923,9 +1305,15 @@ document.addEventListener('DOMContentLoaded', () => {
     runQuickLookup();
   }
 
-  function save(patch) {
+  function saveSync(patch) {
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.sync) {
       chrome.storage.sync.set(patch);
+    }
+  }
+
+  function saveLocal(patch) {
+    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+      chrome.storage.local.set(patch);
     }
   }
 
@@ -935,10 +1323,15 @@ document.addEventListener('DOMContentLoaded', () => {
       quickResult.classList.add('hidden');
       return;
     }
-    const res = window.JuniorsHintsDict.lookup(val, currentDirection, customEntries);
+    const res = window.JuniorsHintsDict.lookup(
+      val,
+      currentDirection,
+      customEntries,
+      learnedEntries
+    );
     if (res) {
       quickAnswer.textContent = res.answer;
-      quickNote.textContent = res.note || '';
+      quickNote.textContent = (res.source ? '[' + res.source + '] ' : '') + (res.note || '');
       quickResult.classList.remove('hidden');
     }
   }
@@ -950,6 +1343,7 @@ document.addEventListener('DOMContentLoaded', () => {
         direction: 'en-it',
         showGrammar: true,
         aiFallback: true,
+        autoLearn: true,
         apiEndpoint: DEFAULT_API_ENDPOINT,
         customEntries: [],
       },
@@ -957,43 +1351,191 @@ document.addEventListener('DOMContentLoaded', () => {
         toggleEnabled.checked = Boolean(res.enabled);
         toggleGrammar.checked = Boolean(res.showGrammar);
         toggleAi.checked = Boolean(res.aiFallback);
+        toggleAutoLearn.checked = res.autoLearn !== false;
         currentEndpoint =
           typeof res.apiEndpoint === 'string' && res.apiEndpoint.trim()
             ? res.apiEndpoint.trim()
             : DEFAULT_API_ENDPOINT;
         aiEndpointInput.value = currentEndpoint;
         customEntries = Array.isArray(res.customEntries) ? res.customEntries : [];
-        renderCustomCount();
+        renderCounts();
         updateDirectionUI(res.direction === 'it-en' ? 'it-en' : 'en-it');
       }
     );
   } else {
     aiEndpointInput.value = DEFAULT_API_ENDPOINT;
-    renderCustomCount();
+    renderCounts();
   }
 
-  toggleEnabled.addEventListener('change', () => save({ enabled: toggleEnabled.checked }));
-  toggleGrammar.addEventListener('change', () => save({ showGrammar: toggleGrammar.checked }));
-  toggleAi.addEventListener('change', () => save({ aiFallback: toggleAi.checked }));
+  if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+    chrome.storage.local.get({ learnedEntries: [] }, (res) => {
+      learnedEntries = Array.isArray(res.learnedEntries) ? res.learnedEntries : [];
+      renderCounts();
+      runQuickLookup();
+    });
+  }
+
+  toggleEnabled.addEventListener('change', () => saveSync({ enabled: toggleEnabled.checked }));
+  toggleGrammar.addEventListener('change', () => saveSync({ showGrammar: toggleGrammar.checked }));
+  toggleAi.addEventListener('change', () => saveSync({ aiFallback: toggleAi.checked }));
+  toggleAutoLearn.addEventListener('change', () => saveSync({ autoLearn: toggleAutoLearn.checked }));
   dirEnIt.addEventListener('click', () => {
     updateDirectionUI('en-it');
-    save({ direction: 'en-it' });
+    saveSync({ direction: 'en-it' });
   });
   dirItEn.addEventListener('click', () => {
     updateDirectionUI('it-en');
-    save({ direction: 'it-en' });
+    saveSync({ direction: 'it-en' });
   });
 
   customSave.addEventListener('click', () => {
-    const en = customEn.value.trim();
-    const it = customIt.value.trim();
+    const en = customEn.value.trim().slice(0, 300);
+    const it = customIt.value.trim().slice(0, 300);
     if (!en || !it) return;
-    customEntries = [{ en, it, note: 'Entri kamus kustom Anda.' }, ...customEntries];
-    save({ customEntries });
+    customEntries = mergePairLists(
+      customEntries,
+      [{ en, it, note: 'Entri kamus kustom Anda.' }],
+      MAX_CUSTOM_ENTRIES
+    );
+    saveSync({ customEntries });
     customEn.value = '';
     customIt.value = '';
-    renderCustomCount();
+    renderCounts();
     runQuickLookup();
+  });
+
+  learnedClear.addEventListener('click', () => {
+    learnedEntries = [];
+    saveLocal({ learnedEntries: [] });
+    renderCounts();
+    backupMsg.textContent = 'Riwayat Auto-Learn telah dibersihkan.';
+  });
+
+  backupExport.addEventListener('click', () => {
+    const payload = {
+      app: "Junior's Hints",
+      version: '1.3.0',
+      exportedAt: new Date().toISOString(),
+      preferences: {
+        autoSuggest: toggleEnabled.checked,
+        showGrammar: toggleGrammar.checked,
+        compactMode: false,
+        aiFallback: toggleAi.checked,
+        autoLearn: toggleAutoLearn.checked,
+        direction: currentDirection,
+        ...(isValidEndpointUrl(currentEndpoint) ? { apiEndpoint: currentEndpoint } : {}),
+      },
+      customEntries: customEntries.slice(0, MAX_CUSTOM_ENTRIES),
+      learnedEntries: learnedEntries.slice(0, MAX_LEARNED_ENTRIES),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'juniors-hints-backup.json';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    backupMsg.textContent =
+      'Cadangan juniors-hints-backup.json diekspor (' +
+      customEntries.length +
+      ' kustom, ' +
+      learnedEntries.length +
+      ' auto-learn).';
+  });
+
+  backupImportBtn.addEventListener('click', () => {
+    backupImportFile.value = '';
+    backupImportFile.click();
+  });
+
+  backupImportFile.addEventListener('change', async () => {
+    const file = backupImportFile.files && backupImportFile.files[0];
+    if (!file) return;
+    if (file.size > MAX_BACKUP_BYTES) {
+      backupMsg.textContent = 'Ukuran file melebihi batas 2 MB.';
+      return;
+    }
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        backupMsg.textContent = 'Format file cadangan tidak valid.';
+        return;
+      }
+      const hasSection =
+        'preferences' in parsed ||
+        'customEntries' in parsed ||
+        'learnedEntries' in parsed;
+      if (!hasSection) {
+        backupMsg.textContent = 'File JSON bukan cadangan Junior\\'s Hints.';
+        return;
+      }
+
+      const syncPatch = {};
+      if (parsed.preferences && typeof parsed.preferences === 'object') {
+        const p = parsed.preferences;
+        if (typeof p.autoSuggest === 'boolean') {
+          toggleEnabled.checked = p.autoSuggest;
+          syncPatch.enabled = p.autoSuggest;
+        } else if (typeof p.enabled === 'boolean') {
+          toggleEnabled.checked = p.enabled;
+          syncPatch.enabled = p.enabled;
+        }
+        if (typeof p.showGrammar === 'boolean') {
+          toggleGrammar.checked = p.showGrammar;
+          syncPatch.showGrammar = p.showGrammar;
+        }
+        if (typeof p.aiFallback === 'boolean') {
+          toggleAi.checked = p.aiFallback;
+          syncPatch.aiFallback = p.aiFallback;
+        }
+        if (typeof p.autoLearn === 'boolean') {
+          toggleAutoLearn.checked = p.autoLearn;
+          syncPatch.autoLearn = p.autoLearn;
+        }
+        if (p.direction === 'en-it' || p.direction === 'it-en') {
+          updateDirectionUI(p.direction);
+          syncPatch.direction = p.direction;
+        }
+        if (isValidEndpointUrl(p.apiEndpoint)) {
+          currentEndpoint = p.apiEndpoint.trim();
+          aiEndpointInput.value = currentEndpoint;
+          syncPatch.apiEndpoint = currentEndpoint;
+        }
+      }
+
+      const importedCustom = sanitizeImportedList(
+        parsed.customEntries,
+        'Entri kamus kustom Anda.',
+        MAX_CUSTOM_ENTRIES
+      );
+      const importedLearned = sanitizeImportedList(
+        parsed.learnedEntries,
+        'Dipelajari otomatis dari Fallback AI (tersimpan offline).',
+        MAX_LEARNED_ENTRIES
+      );
+
+      customEntries = mergePairLists(customEntries, importedCustom, MAX_CUSTOM_ENTRIES);
+      learnedEntries = mergePairLists(learnedEntries, importedLearned, MAX_LEARNED_ENTRIES);
+      syncPatch.customEntries = customEntries;
+
+      saveSync(syncPatch);
+      saveLocal({ learnedEntries });
+      renderCounts();
+      runQuickLookup();
+      backupMsg.textContent =
+        'Berhasil memulihkan ' +
+        importedCustom.length +
+        ' kustom & ' +
+        importedLearned.length +
+        ' auto-learn.';
+    } catch {
+      backupMsg.textContent = 'Gagal membaca file JSON cadangan.';
+    }
   });
 
   quickInput.addEventListener('input', runQuickLookup);
@@ -1027,6 +1569,25 @@ document.addEventListener('DOMContentLoaded', () => {
           quickAnswer.textContent = resp.data.primaryAnswer;
           quickNote.textContent = resp.data.grammarNote || 'Diselesaikan oleh Fallback AI.';
           quickResult.classList.remove('hidden');
+          if (toggleAutoLearn.checked) {
+            const en = currentDirection === 'en-it' ? val : resp.data.primaryAnswer;
+            const it = currentDirection === 'en-it' ? resp.data.primaryAnswer : val;
+            learnedEntries = mergePairLists(
+              learnedEntries,
+              [
+                {
+                  en: String(en).trim().slice(0, 300),
+                  it: String(it).trim().slice(0, 300),
+                  note:
+                    String(resp.data.grammarNote || '').trim().slice(0, 400) ||
+                    'Dipelajari otomatis dari Fallback AI.',
+                },
+              ],
+              MAX_LEARNED_ENTRIES
+            );
+            saveLocal({ learnedEntries });
+            renderCounts();
+          }
         } else {
           quickNote.textContent =
             (resp && resp.error) || 'Gagal menghubungi Fallback AI.';
@@ -1042,31 +1603,694 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
     currentEndpoint = candidate;
-    save({ apiEndpoint: candidate });
+    saveSync({ apiEndpoint: candidate });
     aiEndpointMsg.textContent = 'URL server Fallback AI tersimpan.';
   });
 
   aiEndpointReset.addEventListener('click', () => {
     currentEndpoint = DEFAULT_API_ENDPOINT;
     aiEndpointInput.value = DEFAULT_API_ENDPOINT;
-    save({ apiEndpoint: DEFAULT_API_ENDPOINT });
+    saveSync({ apiEndpoint: DEFAULT_API_ENDPOINT });
     aiEndpointMsg.textContent = 'Dikembalikan ke URL server bawaan.';
   });
 });
 `;
 }
 
+function buildOptionsHtml(): string {
+  return `<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Pengaturan — Junior's Hints</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="hero">
+        <div>
+          <h1>Pengaturan Junior's Hints</h1>
+          <p class="tagline">Don't tell Duo · Study Helper for Duolingo (EN ↔ IT)</p>
+        </div>
+        <div class="hero-actions">
+          <button type="button" id="opt-export" class="btn-primary">Ekspor JSON</button>
+          <button type="button" id="opt-import-btn" class="btn-secondary">Impor JSON</button>
+          <input id="opt-import-file" type="file" accept=".json,application/json" class="hidden" />
+        </div>
+      </header>
+      <p id="opt-status" class="status" role="status" aria-live="polite"></p>
+
+      <div class="grid">
+        <section class="card">
+          <h2>Preferensi Ekstensi</h2>
+          <label class="row">
+            <span>Saran Otomatis di Lesson Duolingo</span>
+            <input type="checkbox" id="opt-enabled" checked />
+          </label>
+          <label class="row">
+            <span>Tampilkan Catatan Tata Bahasa</span>
+            <input type="checkbox" id="opt-grammar" checked />
+          </label>
+          <label class="row">
+            <span>Mode Fallback AI (saat kalimat belum ada di kamus)</span>
+            <input type="checkbox" id="opt-ai" checked />
+          </label>
+          <label class="row">
+            <span>Auto-Learn Permanen (simpan hasil AI ke penyimpanan offline)</span>
+            <input type="checkbox" id="opt-autolearn" checked />
+          </label>
+
+          <div class="field">
+            <span class="label">Arah Kursus</span>
+            <div class="segmented" role="group" aria-label="Arah kursus bahasa">
+              <button type="button" id="opt-dir-en-it" class="seg-btn active">Inggris → Italia</button>
+              <button type="button" id="opt-dir-it-en" class="seg-btn">Italia → Inggris</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label class="label" for="opt-endpoint">URL Server Fallback AI (/api/solve)</label>
+            <input id="opt-endpoint" type="url" placeholder="https://.../api/solve" />
+            <div class="btn-row">
+              <button type="button" id="opt-endpoint-save" class="btn-primary">Simpan URL</button>
+              <button type="button" id="opt-endpoint-reset" class="btn-secondary">Reset Bawaan</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="card">
+          <h2>Tambah ke Kamus Kustom</h2>
+          <div class="field">
+            <label class="label" for="opt-custom-en">Bahasa Inggris</label>
+            <input id="opt-custom-en" type="text" placeholder="Contoh: Good night, sleep well" />
+          </div>
+          <div class="field">
+            <label class="label" for="opt-custom-it">Bahasa Italia</label>
+            <input id="opt-custom-it" type="text" placeholder="Contoh: Buonanotte, dormi bene" />
+          </div>
+          <div class="field">
+            <label class="label" for="opt-custom-note">Catatan Tata Bahasa (opsional)</label>
+            <input id="opt-custom-note" type="text" placeholder="Catatan singkat…" />
+          </div>
+          <button type="button" id="opt-custom-add" class="btn-primary">Simpan ke Kamus Kustom</button>
+          <p class="hint">
+            Tip cadangan: Chrome menghapus data ekstensi jika diuninstall. Simpan file
+            <strong>juniors-hints-backup.json</strong> di folder pilihan Anda agar preferensi,
+            Kamus Kustom, dan hasil Auto-Learn mudah dipulihkan kapan saja.
+          </p>
+        </section>
+      </div>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Kamus Kustom (<span id="opt-custom-total">0</span>)</h2>
+        </div>
+        <ul id="opt-custom-list" class="entry-list"></ul>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Kamus Auto-Learn Offline (<span id="opt-learned-total">0</span>)</h2>
+          <button type="button" id="opt-learned-clear" class="link-btn hidden">Bersihkan Semua</button>
+        </div>
+        <ul id="opt-learned-list" class="entry-list"></ul>
+      </section>
+    </main>
+    <script src="options.js"></script>
+  </body>
+</html>
+`;
+}
+
+function buildOptionsCss(): string {
+  return `* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  background: #f8fafc;
+  color: #0f172a;
+}
+.page { max-width: 920px; margin: 0 auto; padding: 28px 20px 48px; display: flex; flex-direction: column; gap: 18px; }
+.hero {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid #e2e8f0;
+}
+.hero h1 { margin: 0; font-size: 22px; color: #0369a1; }
+.tagline { margin: 4px 0 0; font-size: 13px; font-weight: 600; color: #ea580c; }
+.hero-actions { display: flex; gap: 8px; }
+.status { margin: 0; font-size: 13px; font-weight: 600; color: #0369a1; min-height: 18px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+.card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.card h2 { margin: 0; font-size: 15px; color: #0f172a; }
+.card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.row { display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 13px; cursor: pointer; }
+.row input[type="checkbox"] { accent-color: #0369a1; width: 16px; height: 16px; }
+.field { display: flex; flex-direction: column; gap: 6px; }
+.label { font-size: 12px; font-weight: 600; color: #475569; }
+.hint { margin: 0; font-size: 12px; color: #64748b; line-height: 1.5; }
+input[type="text"], input[type="url"] {
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  font-size: 13px;
+}
+.segmented {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  background: #f0f9ff;
+  border: 1px solid #e0f2fe;
+  padding: 4px;
+  border-radius: 8px;
+}
+.seg-btn {
+  border: none;
+  background: transparent;
+  padding: 8px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 6px;
+  color: #475569;
+  cursor: pointer;
+}
+.seg-btn.active { background: #ffffff; color: #0369a1; box-shadow: 0 1px 2px rgba(2, 106, 167, 0.12); }
+.btn-row { display: flex; gap: 8px; }
+.btn-primary {
+  background: #0369a1;
+  color: #ffffff;
+  border: none;
+  border-radius: 8px;
+  padding: 9px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn-primary:hover { background: #075985; }
+.btn-secondary {
+  background: #fff7ed;
+  color: #c2410c;
+  border: 1px solid #fed7aa;
+  border-radius: 8px;
+  padding: 9px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn-secondary:hover { background: #ffedd5; }
+.link-btn {
+  background: transparent;
+  border: none;
+  color: #c2410c;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.link-btn:hover { text-decoration: underline; }
+.entry-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.entry-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+.entry-main { font-size: 13px; font-weight: 600; color: #0f172a; }
+.entry-it { color: #0369a1; }
+.entry-note { font-size: 12px; color: #64748b; margin-top: 3px; }
+.entry-del {
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #475569;
+  border-radius: 6px;
+  padding: 5px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.entry-del:hover { color: #dc2626; border-color: #fecaca; background: #fef2f2; }
+.empty { font-size: 12px; color: #64748b; padding: 6px 0; }
+.hidden { display: none; }
+`;
+}
+
+function buildOptionsJs(defaultApiEndpoint: string): string {
+  return `const DEFAULT_API_ENDPOINT = ${JSON.stringify(defaultApiEndpoint)};
+const MAX_BACKUP_BYTES = 2000000;
+const MAX_CUSTOM_ENTRIES = 2000;
+const MAX_LEARNED_ENTRIES = 5000;
+
+function isValidEndpointUrl(url) {
+  if (typeof url !== 'string' || !url.trim()) return false;
+  try {
+    const parsed = new URL(url.trim());
+    const isHttps = parsed.protocol === 'https:';
+    const isLocalHttp =
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+    return isHttps || isLocalHttp;
+  } catch {
+    return false;
+  }
+}
+
+function normalizePairKey(en, it) {
+  return (
+    String(en || '').trim().toLowerCase().replace(/\\s+/g, ' ') +
+    '||' +
+    String(it || '').trim().toLowerCase().replace(/\\s+/g, ' ')
+  );
+}
+
+function sanitizeImportedList(rawList, defaultNote, limit) {
+  if (!Array.isArray(rawList)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const en = typeof item.en === 'string' ? item.en.trim().slice(0, 300) : '';
+    const it = typeof item.it === 'string' ? item.it.trim().slice(0, 300) : '';
+    if (!en || !it) continue;
+    const key = normalizePairKey(en, it);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const note =
+      typeof item.note === 'string' && item.note.trim()
+        ? item.note.trim().slice(0, 400)
+        : typeof item.grammarNote === 'string' && item.grammarNote.trim()
+        ? item.grammarNote.trim().slice(0, 400)
+        : defaultNote;
+    out.push({ en, it, note });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+function mergePairLists(existing, incoming, limit) {
+  const seen = new Set();
+  const out = [];
+  for (const item of [...incoming, ...existing]) {
+    if (!item || typeof item.en !== 'string' || typeof item.it !== 'string') continue;
+    const key = normalizePairKey(item.en, item.it);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  const optEnabled = document.getElementById('opt-enabled');
+  const optGrammar = document.getElementById('opt-grammar');
+  const optAi = document.getElementById('opt-ai');
+  const optAutoLearn = document.getElementById('opt-autolearn');
+  const optDirEnIt = document.getElementById('opt-dir-en-it');
+  const optDirItEn = document.getElementById('opt-dir-it-en');
+  const optEndpoint = document.getElementById('opt-endpoint');
+  const optEndpointSave = document.getElementById('opt-endpoint-save');
+  const optEndpointReset = document.getElementById('opt-endpoint-reset');
+  const optCustomEn = document.getElementById('opt-custom-en');
+  const optCustomIt = document.getElementById('opt-custom-it');
+  const optCustomNote = document.getElementById('opt-custom-note');
+  const optCustomAdd = document.getElementById('opt-custom-add');
+  const optCustomTotal = document.getElementById('opt-custom-total');
+  const optCustomList = document.getElementById('opt-custom-list');
+  const optLearnedTotal = document.getElementById('opt-learned-total');
+  const optLearnedList = document.getElementById('opt-learned-list');
+  const optLearnedClear = document.getElementById('opt-learned-clear');
+  const optExport = document.getElementById('opt-export');
+  const optImportBtn = document.getElementById('opt-import-btn');
+  const optImportFile = document.getElementById('opt-import-file');
+  const optStatus = document.getElementById('opt-status');
+
+  let direction = 'en-it';
+  let currentEndpoint = DEFAULT_API_ENDPOINT;
+  let customEntries = [];
+  let learnedEntries = [];
+
+  function setStatus(msg) {
+    optStatus.textContent = msg;
+  }
+
+  function saveSync(patch) {
+    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.sync) {
+      chrome.storage.sync.set(patch);
+    }
+  }
+
+  function saveLocal(patch) {
+    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+      chrome.storage.local.set(patch);
+    }
+  }
+
+  function renderDirection(dir) {
+    direction = dir;
+    optDirEnIt.classList.toggle('active', dir === 'en-it');
+    optDirItEn.classList.toggle('active', dir === 'it-en');
+  }
+
+  function renderEntryList(container, entries, emptyText, onRemove) {
+    container.textContent = '';
+    if (!entries.length) {
+      const li = document.createElement('li');
+      li.className = 'empty';
+      li.textContent = emptyText;
+      container.appendChild(li);
+      return;
+    }
+
+    entries.forEach((item, index) => {
+      const li = document.createElement('li');
+      li.className = 'entry-item';
+
+      const body = document.createElement('div');
+      const main = document.createElement('div');
+      main.className = 'entry-main';
+      const enSpan = document.createElement('span');
+      enSpan.textContent = item.en;
+      const sep = document.createElement('span');
+      sep.textContent = '  ↔  ';
+      const itSpan = document.createElement('span');
+      itSpan.className = 'entry-it';
+      itSpan.textContent = item.it;
+      main.appendChild(enSpan);
+      main.appendChild(sep);
+      main.appendChild(itSpan);
+      body.appendChild(main);
+
+      if (item.note) {
+        const noteEl = document.createElement('div');
+        noteEl.className = 'entry-note';
+        noteEl.textContent = item.note;
+        body.appendChild(noteEl);
+      }
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'entry-del';
+      delBtn.textContent = 'Hapus';
+      delBtn.addEventListener('click', () => onRemove(index));
+
+      li.appendChild(body);
+      li.appendChild(delBtn);
+      container.appendChild(li);
+    });
+  }
+
+  function renderAllLists() {
+    optCustomTotal.textContent = String(customEntries.length);
+    optLearnedTotal.textContent = String(learnedEntries.length);
+    optLearnedClear.classList.toggle('hidden', learnedEntries.length === 0);
+
+    renderEntryList(
+      optCustomList,
+      customEntries,
+      'Belum ada entri Kamus Kustom. Tambahkan lewat formulir di atas.',
+      (idx) => {
+        customEntries = customEntries.filter((_, i) => i !== idx);
+        saveSync({ customEntries });
+        renderAllLists();
+        setStatus('Entri dihapus dari Kamus Kustom.');
+      }
+    );
+
+    renderEntryList(
+      optLearnedList,
+      learnedEntries,
+      'Belum ada frasa Auto-Learn. Hasil Fallback AI di Duolingo akan tersimpan otomatis di sini.',
+      (idx) => {
+        learnedEntries = learnedEntries.filter((_, i) => i !== idx);
+        saveLocal({ learnedEntries });
+        renderAllLists();
+        setStatus('Entri dihapus dari Kamus Auto-Learn.');
+      }
+    );
+  }
+
+  function loadAll() {
+    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.sync) {
+      chrome.storage.sync.get(
+        {
+          enabled: true,
+          direction: 'en-it',
+          showGrammar: true,
+          aiFallback: true,
+          autoLearn: true,
+          apiEndpoint: DEFAULT_API_ENDPOINT,
+          customEntries: [],
+        },
+        (res) => {
+          optEnabled.checked = Boolean(res.enabled);
+          optGrammar.checked = Boolean(res.showGrammar);
+          optAi.checked = Boolean(res.aiFallback);
+          optAutoLearn.checked = res.autoLearn !== false;
+          currentEndpoint =
+            typeof res.apiEndpoint === 'string' && res.apiEndpoint.trim()
+              ? res.apiEndpoint.trim()
+              : DEFAULT_API_ENDPOINT;
+          optEndpoint.value = currentEndpoint;
+          customEntries = Array.isArray(res.customEntries) ? res.customEntries : [];
+          renderDirection(res.direction === 'it-en' ? 'it-en' : 'en-it');
+          renderAllLists();
+        }
+      );
+    } else {
+      optEndpoint.value = DEFAULT_API_ENDPOINT;
+      renderAllLists();
+    }
+
+    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+      chrome.storage.local.get({ learnedEntries: [] }, (res) => {
+        learnedEntries = Array.isArray(res.learnedEntries) ? res.learnedEntries : [];
+        renderAllLists();
+      });
+    }
+  }
+
+  optEnabled.addEventListener('change', () => {
+    saveSync({ enabled: optEnabled.checked });
+    setStatus('Preferensi disimpan.');
+  });
+  optGrammar.addEventListener('change', () => {
+    saveSync({ showGrammar: optGrammar.checked });
+    setStatus('Preferensi disimpan.');
+  });
+  optAi.addEventListener('change', () => {
+    saveSync({ aiFallback: optAi.checked });
+    setStatus('Preferensi disimpan.');
+  });
+  optAutoLearn.addEventListener('change', () => {
+    saveSync({ autoLearn: optAutoLearn.checked });
+    setStatus('Preferensi Auto-Learn disimpan.');
+  });
+
+  optDirEnIt.addEventListener('click', () => {
+    renderDirection('en-it');
+    saveSync({ direction: 'en-it' });
+    setStatus('Arah kursus diubah ke Inggris → Italia.');
+  });
+  optDirItEn.addEventListener('click', () => {
+    renderDirection('it-en');
+    saveSync({ direction: 'it-en' });
+    setStatus('Arah kursus diubah ke Italia → Inggris.');
+  });
+
+  optEndpointSave.addEventListener('click', () => {
+    const candidate = optEndpoint.value.trim();
+    if (!isValidEndpointUrl(candidate)) {
+      setStatus('URL harus diawali https:// (atau http://localhost).');
+      return;
+    }
+    currentEndpoint = candidate;
+    saveSync({ apiEndpoint: candidate });
+    setStatus('URL server Fallback AI tersimpan.');
+  });
+
+  optEndpointReset.addEventListener('click', () => {
+    currentEndpoint = DEFAULT_API_ENDPOINT;
+    optEndpoint.value = DEFAULT_API_ENDPOINT;
+    saveSync({ apiEndpoint: DEFAULT_API_ENDPOINT });
+    setStatus('URL server dikembalikan ke bawaan.');
+  });
+
+  optCustomAdd.addEventListener('click', () => {
+    const en = optCustomEn.value.trim().slice(0, 300);
+    const it = optCustomIt.value.trim().slice(0, 300);
+    const note = optCustomNote.value.trim().slice(0, 400) || 'Entri kamus kustom Anda.';
+    if (!en || !it) {
+      setStatus('Isi teks bahasa Inggris dan bahasa Italia terlebih dahulu.');
+      return;
+    }
+    customEntries = mergePairLists(customEntries, [{ en, it, note }], MAX_CUSTOM_ENTRIES);
+    saveSync({ customEntries });
+    optCustomEn.value = '';
+    optCustomIt.value = '';
+    optCustomNote.value = '';
+    renderAllLists();
+    setStatus('Tersimpan ke Kamus Kustom.');
+  });
+
+  optLearnedClear.addEventListener('click', () => {
+    learnedEntries = [];
+    saveLocal({ learnedEntries: [] });
+    renderAllLists();
+    setStatus('Semua entri Auto-Learn dibersihkan.');
+  });
+
+  optExport.addEventListener('click', () => {
+    const payload = {
+      app: "Junior's Hints",
+      version: '1.3.0',
+      exportedAt: new Date().toISOString(),
+      preferences: {
+        autoSuggest: optEnabled.checked,
+        showGrammar: optGrammar.checked,
+        compactMode: false,
+        aiFallback: optAi.checked,
+        autoLearn: optAutoLearn.checked,
+        direction,
+        ...(isValidEndpointUrl(currentEndpoint) ? { apiEndpoint: currentEndpoint } : {}),
+      },
+      customEntries: customEntries.slice(0, MAX_CUSTOM_ENTRIES),
+      learnedEntries: learnedEntries.slice(0, MAX_LEARNED_ENTRIES),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'juniors-hints-backup.json';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setStatus('Cadangan juniors-hints-backup.json berhasil diekspor.');
+  });
+
+  optImportBtn.addEventListener('click', () => {
+    optImportFile.value = '';
+    optImportFile.click();
+  });
+
+  optImportFile.addEventListener('change', async () => {
+    const file = optImportFile.files && optImportFile.files[0];
+    if (!file) return;
+    if (file.size > MAX_BACKUP_BYTES) {
+      setStatus('Ukuran file melebihi batas 2 MB.');
+      return;
+    }
+    try {
+      const parsed = JSON.parse(await file.text());
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        setStatus('Format file cadangan tidak valid.');
+        return;
+      }
+      const hasSection =
+        'preferences' in parsed || 'customEntries' in parsed || 'learnedEntries' in parsed;
+      if (!hasSection) {
+        setStatus('File JSON bukan cadangan Junior\\'s Hints.');
+        return;
+      }
+      const syncPatch = {};
+      if (parsed.preferences && typeof parsed.preferences === 'object') {
+        const p = parsed.preferences;
+        if (typeof p.autoSuggest === 'boolean') {
+          optEnabled.checked = p.autoSuggest;
+          syncPatch.enabled = p.autoSuggest;
+        } else if (typeof p.enabled === 'boolean') {
+          optEnabled.checked = p.enabled;
+          syncPatch.enabled = p.enabled;
+        }
+        if (typeof p.showGrammar === 'boolean') {
+          optGrammar.checked = p.showGrammar;
+          syncPatch.showGrammar = p.showGrammar;
+        }
+        if (typeof p.aiFallback === 'boolean') {
+          optAi.checked = p.aiFallback;
+          syncPatch.aiFallback = p.aiFallback;
+        }
+        if (typeof p.autoLearn === 'boolean') {
+          optAutoLearn.checked = p.autoLearn;
+          syncPatch.autoLearn = p.autoLearn;
+        }
+        if (p.direction === 'en-it' || p.direction === 'it-en') {
+          renderDirection(p.direction);
+          syncPatch.direction = p.direction;
+        }
+        if (isValidEndpointUrl(p.apiEndpoint)) {
+          currentEndpoint = p.apiEndpoint.trim();
+          optEndpoint.value = currentEndpoint;
+          syncPatch.apiEndpoint = currentEndpoint;
+        }
+      }
+      const importedCustom = sanitizeImportedList(
+        parsed.customEntries,
+        'Entri kamus kustom Anda.',
+        MAX_CUSTOM_ENTRIES
+      );
+      const importedLearned = sanitizeImportedList(
+        parsed.learnedEntries,
+        'Dipelajari otomatis dari Fallback AI (tersimpan offline).',
+        MAX_LEARNED_ENTRIES
+      );
+      customEntries = mergePairLists(customEntries, importedCustom, MAX_CUSTOM_ENTRIES);
+      learnedEntries = mergePairLists(learnedEntries, importedLearned, MAX_LEARNED_ENTRIES);
+      syncPatch.customEntries = customEntries;
+      saveSync(syncPatch);
+      saveLocal({ learnedEntries });
+      renderAllLists();
+      setStatus(
+        'Pulih: ' +
+          importedCustom.length +
+          ' kustom & ' +
+          importedLearned.length +
+          ' auto-learn.'
+      );
+    } catch {
+      setStatus('Gagal membaca file JSON cadangan.');
+    }
+  });
+
+  loadAll();
+});
+`;
+}
+
 function buildReadmeTxt(defaultApiEndpoint: string): string {
-  return `Junior's Hints — Study Helper for Duolingo (v1.2)
+  return `Junior's Hints — Study Helper for Duolingo (v1.3.0)
 Tagline: Don't tell Duo
 ==================================================================
 
 Fitur Utama:
 - Kamus frasa & glosarium EN <-> IT yang diperluas (berjalan 100% lokal).
-- Kamus Kustom pengguna langsung di popup toolbar (tersimpan di chrome.storage.sync).
+- Kamus Kustom pengguna langsung di popup toolbar maupun halaman Pengaturan (chrome.storage.sync).
+- Auto-Learn Permanen: setiap hasil Fallback AI / Terjemahan Daring otomatis disimpan ke chrome.storage.local sehingga pemakaian berikutnya langsung instan tanpa koneksi ulang.
+- Cadangan Ekspor & Impor JSON (juniors-hints-backup.json): simpan preferensi, Kamus Kustom, dan hasil Auto-Learn ke folder pilihan Anda agar tetap aman saat ekstensi diuninstall/diinstall ulang.
+- Halaman Pengaturan Ekstensi penuh (options.html) yang dapat dibuka langsung dari link "Pengaturan" di popup toolbar maupun popup halaman Duolingo.
 - Deteksi jenis lesson luas (isian teks, susun kata, pilihan ganda, pasangkan kata, lengkapi kalimat, mendengar, bicara, dialog).
 - Tombol Salin Jawaban otomatis untuk setiap soal isian teks.
-- Mode Fallback AI aktif secara default melalui background service worker (${defaultApiEndpoint || 'dapat diatur di popup'}).
+- Mode Fallback AI aktif secara default melalui background service worker (${defaultApiEndpoint || 'dapat diatur di popup/pengaturan'}).
 
 Cara Memasang di Google Chrome atau Brave Browser:
 1. Ekstrak file ZIP ini ke sebuah folder di komputer Anda.
@@ -1085,49 +2309,67 @@ export function getExtensionSourceFiles(explicitApiOrigin?: string): ExtensionSo
     {
       path: 'manifest.json',
       language: 'json',
-      summary: 'Konfigurasi Manifest V3 v1.2 dengan service worker & izin server Fallback AI',
+      summary: 'Konfigurasi Manifest V3 v1.3.0 dengan service worker, halaman Pengaturan (options_ui), & Auto-Learn',
       content: buildManifestJson(apiOrigin),
     },
     {
       path: 'background.js',
       language: 'javascript',
-      summary: 'Service worker MV3 yang meneruskan permintaan Fallback AI ke /api/solve secara aman',
+      summary: 'Service worker MV3 untuk Fallback AI (/api/solve), cadangan daring EN ↔ IT, & buka halaman Pengaturan',
       content: buildBackgroundJs(defaultApiEndpoint),
     },
     {
       path: 'content.js',
       language: 'javascript',
-      summary: 'Detektor DOM Duolingo diperluas, prioritas Kamus Kustom, Fallback AI otomatis, & popup Shadow DOM dengan tombol Salin',
+      summary: 'Detektor DOM Duolingo, prioritas Kustom -> Auto-Learn -> Bawaan, simpan otomatis hasil AI, & link Pengaturan',
       content: buildContentJs(defaultApiEndpoint),
     },
     {
       path: 'dictionary.js',
       language: 'javascript',
-      summary: 'Kamus frasa & glosarium EN ↔ IT diperluas + pencocokan Kamus Kustom',
+      summary: 'Kamus frasa & glosarium EN ↔ IT + pencocokan Kamus Kustom & Auto-Learn offline',
       content: buildDictionaryJs(),
     },
     {
       path: 'popup.html',
       language: 'html',
-      summary: 'Antarmuka popup toolbar dengan Kamus Kustom, Fallback AI aktif, & pengaturan URL server',
+      summary: 'Antarmuka popup toolbar dengan link Pengaturan, Auto-Learn, Kamus Kustom, & Ekspor/Impor JSON',
       content: buildPopupHtml(),
     },
     {
       path: 'popup.js',
       language: 'javascript',
-      summary: 'Logika sinkronisasi chrome.storage.sync, tombol Tanya AI, & validasi URL server',
+      summary: 'Sinkronisasi chrome.storage.sync/local, Auto-Learn, link Pengaturan, & Ekspor/Impor JSON',
       content: buildPopupJs(defaultApiEndpoint),
     },
     {
       path: 'popup.css',
       language: 'css',
-      summary: 'Gaya visual antarmuka popup toolbar',
+      summary: 'Gaya visual antarmuka popup toolbar bertema Junior (biru & aksen oranye)',
       content: buildPopupCss(),
+    },
+    {
+      path: 'options.html',
+      language: 'html',
+      summary: 'Halaman Pengaturan Ekstensi lengkap untuk preferensi, Kamus Kustom, Auto-Learn, & Ekspor/Impor JSON',
+      content: buildOptionsHtml(),
+    },
+    {
+      path: 'options.js',
+      language: 'javascript',
+      summary: 'Logika pengelolaan preferensi, daftar Kamus Kustom & Auto-Learn, serta cadangan JSON di tab Pengaturan',
+      content: buildOptionsJs(defaultApiEndpoint),
+    },
+    {
+      path: 'options.css',
+      language: 'css',
+      summary: 'Gaya visual halaman Pengaturan Ekstensi bertema Junior',
+      content: buildOptionsCss(),
     },
     {
       path: 'README.txt',
       language: 'text',
-      summary: 'Panduan singkat pemasangan Load Unpacked di Chrome & Brave',
+      summary: 'Panduan pemasangan Load Unpacked & fitur cadangan JSON v1.3.0 di Chrome & Brave',
       content: buildReadmeTxt(defaultApiEndpoint),
     },
   ];

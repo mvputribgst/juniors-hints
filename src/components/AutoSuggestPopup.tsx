@@ -10,6 +10,7 @@ import {
   CornerDownLeft,
   Loader2,
   RefreshCw,
+  Settings,
 } from 'lucide-react';
 import { CourseDirection, LessonChallenge } from '../core/bilingualData';
 import { SolverSuggestion } from '../core/solverEngine';
@@ -24,6 +25,7 @@ interface AutoSuggestPopupProps {
   aiError?: string | null;
   onTriggerAiFallback?: () => void;
   onSaveToCustom?: (en: string, it: string, note: string) => void;
+  onOpenSettings?: () => void;
   onApplyAnswer: () => void;
   onCopied: (text: string) => void;
 }
@@ -63,6 +65,7 @@ export function AutoSuggestPopup({
   aiError = null,
   onTriggerAiFallback,
   onSaveToCustom,
+  onOpenSettings,
   onApplyAnswer,
   onCopied,
 }: AutoSuggestPopupProps) {
@@ -121,19 +124,31 @@ export function AutoSuggestPopup({
           </span>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setCollapsed((prev) => !prev)}
-          aria-expanded={!collapsed}
-          aria-label={collapsed ? 'Buka detail saran jawaban' : 'Lipat saran jawaban'}
-          className="p-1 text-slate-500 hover:text-sky-900 hover:bg-sky-200/50 rounded-md transition-colors cursor-pointer shrink-0"
-        >
-          {collapsed ? (
-            <ChevronDown className="w-4 h-4" aria-hidden="true" />
-          ) : (
-            <ChevronUp className="w-4 h-4" aria-hidden="true" />
+        <div className="flex items-center gap-1.5 shrink-0">
+          {onOpenSettings && (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-sky-800 hover:text-orange-700 hover:bg-sky-200/60 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Settings className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Pengaturan</span>
+            </button>
           )}
-        </button>
+          <button
+            type="button"
+            onClick={() => setCollapsed((prev) => !prev)}
+            aria-expanded={!collapsed}
+            aria-label={collapsed ? 'Buka detail saran jawaban' : 'Lipat saran jawaban'}
+            className="p-1 text-slate-500 hover:text-sky-900 hover:bg-sky-200/50 rounded-md transition-colors cursor-pointer shrink-0"
+          >
+            {collapsed ? (
+              <ChevronDown className="w-4 h-4" aria-hidden="true" />
+            ) : (
+              <ChevronUp className="w-4 h-4" aria-hidden="true" />
+            )}
+          </button>
+        </div>
       </div>
 
       {!collapsed && (

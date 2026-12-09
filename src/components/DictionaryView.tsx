@@ -1,5 +1,14 @@
-import { FormEvent, useMemo, useState } from 'react';
-import { Check, Copy, Plus, Search, Trash2, Volume2 } from 'lucide-react';
+import { ChangeEvent, FormEvent, useMemo, useRef, useState } from 'react';
+import {
+  Check,
+  Copy,
+  Download,
+  Plus,
+  Search,
+  Trash2,
+  Upload,
+  Volume2,
+} from 'lucide-react';
 import {
   BILINGUAL_LEXICON,
   LexiconCategory,
@@ -10,14 +19,20 @@ import { copyTextToClipboard } from './AutoSuggestPopup';
 
 interface DictionaryViewProps {
   customEntries: LexiconEntry[];
+  learnedEntries: LexiconEntry[];
   onAddCustomEntry: (en: string, it: string, note?: string) => void;
   onRemoveCustomEntry: (id: string) => void;
+  onRemoveLearnedEntry: (id: string) => void;
+  onClearLearnedEntries: () => void;
+  onExportBackup: () => void;
+  onImportBackupFile: (file: File) => void;
   onCopied: (text: string) => void;
 }
 
 const CATEGORIES: Array<'Semua' | LexiconCategory> = [
   'Semua',
   'Kustom',
+  'Auto-Learn',
   'Salam',
   'Makanan',
   'Sehari-hari',
@@ -30,13 +45,19 @@ const CATEGORIES: Array<'Semua' | LexiconCategory> = [
 
 export function DictionaryView({
   customEntries,
+  learnedEntries,
   onAddCustomEntry,
   onRemoveCustomEntry,
+  onRemoveLearnedEntry,
+  onClearLearnedEntries,
+  onExportBackup,
+  onImportBackupFile,
   onCopied,
 }: DictionaryViewProps) {
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<'Semua' | LexiconCategory>('Semua');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const importRef = useRef<HTMLInputElement | null>(null);
 
   // Add Custom Entry form state
   const [enInput, setEnInput] = useState('');
@@ -45,8 +66,8 @@ export function DictionaryView({
   const [formError, setFormError] = useState<string | null>(null);
 
   const allEntries = useMemo(
-    () => [...customEntries, ...BILINGUAL_LEXICON],
-    [customEntries]
+    () => [...customEntries, ...learnedEntries, ...BILINGUAL_LEXICON],
+    [customEntries, learnedEntries]
   );
 
   const filtered = useMemo(() => {
@@ -100,20 +121,55 @@ export function DictionaryView({
     setFormError(null);
   };
 
+  const handleImportChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      onImportBackupFile(file);
+    }
+    e.target.value = '';
+  };
+
   return (
     <section aria-label="Kamus dan Frasa EN-IT" className="space-y-6">
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
-            Kamus Frasa & Kamus Kustom EN ↔ IT
+            Kamus Frasa, Kustom & Auto-Learn EN ↔ IT
           </h1>
           <p className="text-sm text-slate-600 mt-1.5 max-w-2xl">
-            Entri yang Anda tambahkan di Kamus Kustom diprioritaskan paling pertama saat ekstensi mencocokkan soal Duolingo.
+            Urutan pencocokan: Kamus Kustom → Auto-Learn (hasil Fallback AI tersimpan offline) → Kamus Bawaan. Ekspor data Anda ke JSON agar tetap aman saat ekstensi dipasang ulang.
           </p>
         </div>
-        <p className="text-xs font-mono text-slate-500 tabular-nums shrink-0">
-          {filtered.length} dari {allEntries.length} entri · {customEntries.length} kustom
-        </p>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onExportBackup}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-sky-700 hover:bg-sky-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Ekspor JSON</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => importRef.current?.click()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-orange-700 bg-orange-50 hover:bg-orange-100 border border-orange-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <Upload className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Impor JSON</span>
+          </button>
+          <input
+            ref={importRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={handleImportChange}
+            className="sr-only"
+            aria-label="Impor berkas cadangan JSON"
+          />
+          <p className="text-xs font-mono text-slate-500 tabular-nums whitespace-nowrap ml-1">
+            {filtered.length} dari {allEntries.length} · {customEntries.length} kustom · {learnedEntries.length} auto-learn
+          </p>
+        </div>
       </div>
 
       {/* Add Custom Entry Panel */}
@@ -235,11 +291,30 @@ export function DictionaryView({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {cat === 'Kustom' ? `Kustom (${customEntries.length})` : cat}
+                {cat === 'Kustom'
+                  ? `Kustom (${customEntries.length})`
+                  : cat === 'Auto-Learn'
+                  ? `Auto-Learn (${learnedEntries.length})`
+                  : cat}
               </button>
             ))}
           </div>
         </div>
+
+        {category === 'Auto-Learn' && learnedEntries.length > 0 && (
+          <div className="flex items-center justify-between gap-3 px-3.5 py-2 bg-sky-50 border border-sky-200/80 rounded-lg text-xs">
+            <span className="text-sky-900">
+              {learnedEntries.length} frasa dipelajari otomatis dari Fallback AI untuk jawaban instan offline berikutnya.
+            </span>
+            <button
+              type="button"
+              onClick={onClearLearnedEntries}
+              className="font-semibold text-orange-700 hover:underline whitespace-nowrap cursor-pointer"
+            >
+              Bersihkan Auto-Learn
+            </button>
+          </div>
+        )}
 
         {/* Entries Table */}
         {filtered.length === 0 ? (
@@ -247,11 +322,15 @@ export function DictionaryView({
             <p className="text-sm font-semibold text-slate-800">
               {category === 'Kustom' && !query
                 ? 'Belum ada entri di Kamus Kustom Anda'
+                : category === 'Auto-Learn' && !query
+                ? 'Belum ada frasa Auto-Learn tersimpan'
                 : `Tidak ada entri yang cocok dengan “${query}”`}
             </p>
             <p className="text-xs text-slate-500 mt-1">
               {category === 'Kustom' && !query
                 ? 'Tambahkan pasangan frasa Inggris dan Italia lewat formulir di atas.'
+                : category === 'Auto-Learn' && !query
+                ? 'Aktifkan Auto-Learn Permanen lalu uji kalimat baru lewat Fallback AI agar tersimpan otomatis di sini.'
                 : 'Coba kata kunci lain atau ubah kategori ke Semua.'}
             </p>
             {(query || category !== 'Semua') && (
@@ -287,10 +366,18 @@ export function DictionaryView({
                         <p className="font-medium text-slate-900">{item.en}</p>
                         <p
                           className={`text-xs mt-0.5 ${
-                            item.isCustom ? 'font-semibold text-orange-600' : 'text-slate-500'
+                            item.isCustom
+                              ? 'font-semibold text-orange-600'
+                              : item.isAutoLearned
+                              ? 'font-semibold text-sky-700'
+                              : 'text-slate-500'
                           }`}
                         >
-                          {item.isCustom ? 'Kamus Kustom' : item.category}
+                          {item.isCustom
+                            ? 'Kamus Kustom'
+                            : item.isAutoLearned
+                            ? 'Auto-Learn'
+                            : item.category}
                         </p>
                       </td>
                       <td className="py-3 px-4 align-top">
@@ -332,11 +419,15 @@ export function DictionaryView({
                               </>
                             )}
                           </button>
-                          {item.isCustom && (
+                          {(item.isCustom || item.isAutoLearned) && (
                             <button
                               type="button"
-                              onClick={() => onRemoveCustomEntry(item.id)}
-                              aria-label={`Hapus entri kustom ${item.en}`}
+                              onClick={() =>
+                                item.isCustom
+                                  ? onRemoveCustomEntry(item.id)
+                                  : onRemoveLearnedEntry(item.id)
+                              }
+                              aria-label={`Hapus entri ${item.en}`}
                               className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
                             >
                               <Trash2 className="w-4 h-4" aria-hidden="true" />

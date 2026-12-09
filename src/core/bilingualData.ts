@@ -11,6 +11,7 @@ export type LessonType =
 
 export type LexiconCategory =
   | 'Kustom'
+  | 'Auto-Learn'
   | 'Salam'
   | 'Makanan'
   | 'Sehari-hari'
@@ -29,6 +30,7 @@ export interface LexiconEntry {
   alternativesEn?: string[];
   alternativesIt?: string[];
   isCustom?: boolean;
+  isAutoLearned?: boolean;
 }
 
 export interface LessonChallenge {

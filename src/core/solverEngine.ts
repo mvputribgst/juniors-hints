@@ -25,8 +25,8 @@ export interface SolverSuggestion {
   matchedPairs?: SuggestedPair[];
   grammarNote: string;
   sourceLabel: string;
-  confidence: 'custom' | 'exact' | 'composed' | 'ai';
-  /** True when local & custom dictionaries had no exact phrase match and AI fallback is recommended */
+  confidence: 'custom' | 'learned' | 'exact' | 'composed' | 'ai';
+  /** True when local, custom, & auto-learn dictionaries had no exact phrase match and AI fallback is recommended */
   needsAiFallback: boolean;
 }
 
@@ -87,22 +87,32 @@ function lookupInList(
 function lookupLexicon(
   prompt: string,
   direction: CourseDirection,
-  customEntries: LexiconEntry[] = []
+  customEntries: LexiconEntry[] = [],
+  learnedEntries: LexiconEntry[] = []
 ) {
-  // 1. Custom user dictionary always has top priority
+  // 1. Custom manual user dictionary always has top priority
   const customHit = lookupInList(prompt, direction, customEntries);
   if (customHit) {
-    return { ...customHit, isCustom: true };
+    return { ...customHit, tier: 'custom' as const };
   }
-  // 2. Built-in expanded EN <-> IT phrasebook
+  // 2. Permanently auto-learned entries from previous Fallback AI / online translations
+  const learnedHit = lookupInList(prompt, direction, learnedEntries);
+  if (learnedHit) {
+    return { ...learnedHit, tier: 'learned' as const };
+  }
+  // 3. Built-in expanded EN <-> IT phrasebook
   const builtinHit = lookupInList(prompt, direction, BILINGUAL_LEXICON);
   if (builtinHit) {
-    return { ...builtinHit, isCustom: false };
+    return { ...builtinHit, tier: 'exact' as const };
   }
   return null;
 }
 
-function lookupFillBlank(prompt: string, customEntries: LexiconEntry[] = []) {
+function lookupFillBlank(
+  prompt: string,
+  customEntries: LexiconEntry[] = [],
+  learnedEntries: LexiconEntry[] = []
+) {
   const norm = normalizeText(prompt);
   const customMatch = customEntries.find(
     (entry) => normalizeText(entry.en) === norm || normalizeText(entry.it) === norm
@@ -111,7 +121,18 @@ function lookupFillBlank(prompt: string, customEntries: LexiconEntry[] = []) {
     return {
       answer: normalizeText(customMatch.en) === norm ? customMatch.it : customMatch.en,
       grammarNote: customMatch.grammarNote,
-      isCustom: true,
+      tier: 'custom' as const,
+    };
+  }
+
+  const learnedMatch = learnedEntries.find(
+    (entry) => normalizeText(entry.en) === norm || normalizeText(entry.it) === norm
+  );
+  if (learnedMatch) {
+    return {
+      answer: normalizeText(learnedMatch.en) === norm ? learnedMatch.it : learnedMatch.en,
+      grammarNote: learnedMatch.grammarNote,
+      tier: 'learned' as const,
     };
   }
 
@@ -124,7 +145,7 @@ function lookupFillBlank(prompt: string, customEntries: LexiconEntry[] = []) {
     return {
       answer: match.it,
       grammarNote: match.grammarNote,
-      isCustom: false,
+      tier: 'exact' as const,
     };
   }
   return null;
@@ -133,14 +154,15 @@ function lookupFillBlank(prompt: string, customEntries: LexiconEntry[] = []) {
 function composeWordByWord(
   prompt: string,
   direction: CourseDirection,
-  customEntries: LexiconEntry[] = []
+  customEntries: LexiconEntry[] = [],
+  learnedEntries: LexiconEntry[] = []
 ): { text: string; unknownWords: string[] } {
   const glossary: Record<string, string> = {
     ...(direction === 'en-it' ? WORD_GLOSSARY_EN_TO_IT : WORD_GLOSSARY_IT_TO_EN),
   };
 
-  // Merge single-word custom entries into glossary
-  for (const entry of customEntries) {
+  // Merge single-word learned then custom entries into glossary (custom overrides learned)
+  for (const entry of [...learnedEntries, ...customEntries]) {
     const src = normalizeText(direction === 'en-it' ? entry.en : entry.it);
     const dst = (direction === 'en-it' ? entry.it : entry.en).trim();
     if (src && !src.includes(' ') && dst) {
@@ -195,13 +217,14 @@ function solveWordBankFromTiles(targetSentence: string, tiles: string[]): string
 
 export function solveChallenge(
   challenge: LessonChallenge,
-  customEntries: LexiconEntry[] = []
+  customEntries: LexiconEntry[] = [],
+  learnedEntries: LexiconEntry[] = []
 ): SolverSuggestion {
   // 1. Listening challenge
   if (challenge.type === 'listening_text') {
     const answer = challenge.audioText ?? challenge.prompt;
     const lex =
-      [...customEntries, ...BILINGUAL_LEXICON].find(
+      [...customEntries, ...learnedEntries, ...BILINGUAL_LEXICON].find(
         (e) =>
           normalizeText(e.it) === normalizeText(answer) ||
           normalizeText(e.en) === normalizeText(answer)
@@ -222,17 +245,20 @@ export function solveChallenge(
 
   // 2. Fill in the blank challenge
   if (challenge.type === 'fill_blank') {
-    const blankMatch = lookupFillBlank(challenge.prompt, customEntries);
+    const blankMatch = lookupFillBlank(challenge.prompt, customEntries, learnedEntries);
     if (blankMatch) {
       return {
         primaryAnswer: blankMatch.answer,
         alternatives: [],
         showCopyButton: challenge.isTextInput,
         grammarNote: blankMatch.grammarNote,
-        sourceLabel: blankMatch.isCustom
-          ? 'Kamus Kustom Anda'
-          : 'Aturan Tata Bahasa & Konjugasi',
-        confidence: blankMatch.isCustom ? 'custom' : 'exact',
+        sourceLabel:
+          blankMatch.tier === 'custom'
+            ? 'Kamus Kustom Anda'
+            : blankMatch.tier === 'learned'
+            ? 'Auto-Learn (Offline)'
+            : 'Aturan Tata Bahasa & Konjugasi',
+        confidence: blankMatch.tier,
         needsAiFallback: false,
       };
     }
@@ -256,7 +282,7 @@ export function solveChallenge(
     let unresolved = false;
 
     for (const leftWord of lefts) {
-      const lookup = lookupLexicon(leftWord, challenge.direction, customEntries);
+      const lookup = lookupLexicon(leftWord, challenge.direction, customEntries, learnedEntries);
       const matchedRight =
         rights.find(
           (r) =>
@@ -287,10 +313,20 @@ export function solveChallenge(
   }
 
   // 4. Lookup phrase / sentence for translate_text, word_bank, multiple_choice, unknown_or_custom
-  const found = lookupLexicon(challenge.prompt, challenge.direction, customEntries);
+  const found = lookupLexicon(
+    challenge.prompt,
+    challenge.direction,
+    customEntries,
+    learnedEntries
+  );
   const composed = found
     ? null
-    : composeWordByWord(challenge.prompt, challenge.direction, customEntries);
+    : composeWordByWord(
+        challenge.prompt,
+        challenge.direction,
+        customEntries,
+        learnedEntries
+      );
 
   const primaryAnswer = found ? found.answer : composed?.text ?? '';
   const alternatives = found?.alternatives ?? [];
@@ -301,9 +337,7 @@ export function solveChallenge(
     : 'Disusun kata per kata dari glosarium lokal. Aktifkan Fallback AI untuk tata bahasa kalimat lengkap.';
 
   const confidence: SolverSuggestion['confidence'] = found
-    ? found.isCustom
-      ? 'custom'
-      : 'exact'
+    ? found.tier
     : 'composed';
 
   if (challenge.type === 'word_bank') {
@@ -315,8 +349,10 @@ export function solveChallenge(
       wordOrder,
       grammarNote,
       sourceLabel: found
-        ? found.isCustom
+        ? found.tier === 'custom'
           ? 'Kamus Kustom + Urutan Kata'
+          : found.tier === 'learned'
+          ? 'Auto-Learn (Offline) + Urutan Kata'
           : 'Kamus Frasa + Urutan Kata'
         : 'Susun Kata Lokal (Disarankan AI)',
       confidence,
@@ -339,7 +375,11 @@ export function solveChallenge(
       choiceIndex: resolvedIdx,
       grammarNote,
       sourceLabel:
-        choiceIndex >= 0 ? 'Deteksi Pilihan Ganda' : 'Perkiraan Lokal (Disarankan AI)',
+        choiceIndex >= 0
+          ? found?.tier === 'learned'
+            ? 'Auto-Learn (Offline) · Pilihan Ganda'
+            : 'Deteksi Pilihan Ganda'
+          : 'Perkiraan Lokal (Disarankan AI)',
       confidence: choiceIndex >= 0 ? confidence : 'composed',
       needsAiFallback: choiceIndex < 0,
     };
@@ -352,8 +392,10 @@ export function solveChallenge(
     showCopyButton: true,
     grammarNote,
     sourceLabel: found
-      ? found.isCustom
+      ? found.tier === 'custom'
         ? 'Kamus Kustom Anda'
+        : found.tier === 'learned'
+        ? 'Auto-Learn (Offline)'
         : 'Kamus Frasa Terverifikasi'
       : 'Perkiraan Glosarium Lokal',
     confidence,
@@ -364,7 +406,8 @@ export function solveChallenge(
 export function solveCustomPrompt(
   prompt: string,
   direction: CourseDirection,
-  customEntries: LexiconEntry[] = []
+  customEntries: LexiconEntry[] = [],
+  learnedEntries: LexiconEntry[] = []
 ): SolverSuggestion | null {
   const trimmed = prompt.trim();
   if (!trimmed) return null;
@@ -382,7 +425,7 @@ export function solveCustomPrompt(
     unitLabel: 'Uji Cepat',
   };
 
-  return solveChallenge(syntheticChallenge, customEntries);
+  return solveChallenge(syntheticChallenge, customEntries, learnedEntries);
 }
 
 export interface AiSolveResponse {

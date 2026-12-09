@@ -1,12 +1,15 @@
-import { FormEvent, useState } from 'react';
+import { ChangeEvent, FormEvent, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
   Copy,
+  Download,
   Loader2,
   Plus,
   RefreshCw,
   Search,
+  Settings,
+  Upload,
 } from 'lucide-react';
 import {
   CourseDirection,
@@ -26,6 +29,7 @@ export interface ExtensionSettings {
   showGrammar: boolean;
   compactMode: boolean;
   aiFallback: boolean;
+  autoLearn: boolean;
   direction: CourseDirection;
 }
 
@@ -33,8 +37,14 @@ interface ExtensionToolbarPopupProps {
   settings: ExtensionSettings;
   activeChallenge: LessonChallenge;
   customEntries: LexiconEntry[];
+  learnedEntries: LexiconEntry[];
   onUpdateSettings: (patch: Partial<ExtensionSettings>) => void;
   onAddCustomEntry: (en: string, it: string, note?: string) => void;
+  onAutoLearnEntry: (en: string, it: string, note?: string) => void;
+  onClearLearnedEntries: () => void;
+  onExportBackup: () => void;
+  onImportBackupFile: (file: File) => void;
+  onOpenSettingsPage: () => void;
   onCopied: (text: string) => void;
 }
 
@@ -42,8 +52,14 @@ export function ExtensionToolbarPopup({
   settings,
   activeChallenge,
   customEntries,
+  learnedEntries,
   onUpdateSettings,
   onAddCustomEntry,
+  onAutoLearnEntry,
+  onClearLearnedEntries,
+  onExportBackup,
+  onImportBackupFile,
+  onOpenSettingsPage,
   onCopied,
 }: ExtensionToolbarPopupProps) {
   const [customQuery, setCustomQuery] = useState('');
@@ -53,6 +69,7 @@ export function ExtensionToolbarPopup({
   );
   const [aiQueryLoading, setAiQueryLoading] = useState(false);
   const [aiQueryError, setAiQueryError] = useState<string | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
 
   // Quick Add Custom Dictionary form state
   const [showAddForm, setShowAddForm] = useState(false);
@@ -63,7 +80,8 @@ export function ExtensionToolbarPopup({
   const localQuerySuggestion = solveCustomPrompt(
     customQuery,
     settings.direction,
-    customEntries
+    customEntries,
+    learnedEntries
   );
   const activeQuerySuggestion = aiQueryResult ?? localQuerySuggestion;
 
@@ -94,6 +112,11 @@ export function ExtensionToolbarPopup({
         unitLabel: 'Uji Cepat',
       });
       setAiQueryResult(result);
+      if (settings.autoLearn && result.primaryAnswer.trim()) {
+        const en = settings.direction === 'en-it' ? trimmed : result.primaryAnswer;
+        const it = settings.direction === 'en-it' ? result.primaryAnswer : trimmed;
+        onAutoLearnEntry(en, it, result.grammarNote);
+      }
     } catch (err) {
       setAiQueryError(
         err instanceof Error ? err.message : 'Gagal menghubungi Fallback AI.'
@@ -101,6 +124,14 @@ export function ExtensionToolbarPopup({
     } finally {
       setAiQueryLoading(false);
     }
+  };
+
+  const handleImportChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      onImportBackupFile(file);
+    }
+    e.target.value = '';
   };
 
   const handleQuickAddSubmit = (e: FormEvent) => {
@@ -119,8 +150,9 @@ export function ExtensionToolbarPopup({
 
   return (
     <section
+      id="extension-settings-panel"
       aria-label="Popup Toolbar Ekstensi Chrome dan Brave"
-      className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+      className="bg-white border border-slate-200 rounded-xl overflow-hidden scroll-mt-24"
     >
       {/* Simulated Chrome/Brave Extension Popup Titlebar */}
       <div className="px-5 py-3.5 border-b border-sky-200/70 bg-sky-50/75">
@@ -128,12 +160,17 @@ export function ExtensionToolbarPopup({
           <h2 className="text-base font-bold text-sky-800">
             Junior<span className="text-orange-500">'</span>s Hints
           </h2>
-          <span className="text-xs font-medium text-slate-500 whitespace-nowrap">
-            Chrome · Brave
-          </span>
+          <button
+            type="button"
+            onClick={onOpenSettingsPage}
+            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-sky-800 bg-sky-100/80 hover:bg-sky-200/80 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <Settings className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Pengaturan</span>
+          </button>
         </div>
         <p className="text-xs text-slate-600 mt-0.5">
-          <span className="font-semibold text-orange-600">Don't tell Duo</span> · Pengaturan sinkron dengan popup di halaman lesson.
+          <span className="font-semibold text-orange-600">Don't tell Duo</span> · Chrome & Brave · Sinkron dengan popup lesson.
         </p>
       </div>
 
@@ -218,6 +255,25 @@ export function ExtensionToolbarPopup({
               checked={settings.aiFallback}
               onChange={(e) =>
                 onUpdateSettings({ aiFallback: e.target.checked })
+              }
+              className="w-5 h-5 accent-sky-700 rounded cursor-pointer shrink-0"
+            />
+          </label>
+
+          <label className="flex items-center justify-between gap-3 cursor-pointer py-0.5">
+            <div>
+              <span className="block text-sm font-medium text-slate-900">
+                Auto-Learn Permanen
+              </span>
+              <span className="block text-xs text-slate-500">
+                Simpan hasil Fallback AI ke kamus offline agar tidak perlu panggil ulang
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              checked={settings.autoLearn}
+              onChange={(e) =>
+                onUpdateSettings({ autoLearn: e.target.checked })
               }
               className="w-5 h-5 accent-sky-700 rounded cursor-pointer shrink-0"
             />
@@ -334,6 +390,59 @@ export function ExtensionToolbarPopup({
               </button>
             </form>
           )}
+        </div>
+
+        {/* Backup & Restore (Preferences + Custom + Auto-Learn) */}
+        <div className="pt-3 border-t border-slate-100 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-semibold text-slate-700">
+                Cadangan Data & Auto-Learn
+              </p>
+              <p className="text-xs text-slate-500 font-mono tabular-nums">
+                {learnedEntries.length} frasa Auto-Learn tersimpan
+              </p>
+            </div>
+            {learnedEntries.length > 0 && (
+              <button
+                type="button"
+                onClick={onClearLearnedEntries}
+                className="text-xs font-semibold text-orange-700 hover:underline whitespace-nowrap cursor-pointer"
+              >
+                Bersihkan
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={onExportBackup}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-sky-700 hover:bg-sky-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Ekspor JSON</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => importInputRef.current?.click()}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-orange-700 bg-orange-50 hover:bg-orange-100 border border-orange-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Impor JSON</span>
+            </button>
+            <input
+              ref={importInputRef}
+              type="file"
+              accept=".json,application/json"
+              onChange={handleImportChange}
+              className="sr-only"
+              aria-label="Pilih berkas cadangan JSON Junior's Hints"
+            />
+          </div>
+          <p className="text-[11px] text-slate-500 leading-relaxed">
+            Simpan file <span className="font-mono text-slate-700">juniors-hints-backup.json</span> ke folder pilihan Anda agar data aman saat uninstall/reinstall.
+          </p>
         </div>
 
         {/* Current Detected Context */}

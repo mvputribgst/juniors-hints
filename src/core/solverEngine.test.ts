@@ -1,7 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BILINGUAL_LEXICON, SIMULATOR_LESSONS, WORD_GLOSSARY_EN_TO_IT } from './bilingualData';
-import { createCustomLexiconEntry, validateCustomEntry } from './customDictionary';
+import {
+  buildBackupPayload,
+  createCustomLexiconEntry,
+  parseAndValidateBackupJson,
+  upsertLearnedEntry,
+  validateCustomEntry,
+} from './customDictionary';
 import { evaluateAnswer, solveChallenge, solveCustomPrompt } from './solverEngine';
 import {
   createExtensionZipBytes,
@@ -117,34 +123,136 @@ test('sanitizes extension Fallback AI server origins strictly', () => {
   );
 });
 
-test('generates valid v1.2 Manifest V3 extension with background worker, active Fallback AI, Junior blue/orange theme, and ZIP', () => {
+test('Auto-Learn stores AI translations offline with deduplication and respects custom > learned priority', () => {
+  const unknownLesson = SIMULATOR_LESSONS['en-it'][6];
+  let learned = upsertLearnedEntry([], {
+    en: unknownLesson.prompt,
+    it: 'Ieri abbiamo visitato un museo tranquillo vicino al fiume prima di cena',
+    grammarNote: 'Dipelajari otomatis dari Fallback AI.',
+  });
+  // Upserting the same pair again should deduplicate
+  learned = upsertLearnedEntry(learned, {
+    en: unknownLesson.prompt.toUpperCase(),
+    it: 'Ieri abbiamo visitato un museo tranquillo vicino al fiume prima di cena',
+  });
+  assert.equal(learned.length, 1);
+
+  const solvedFromLearned = solveChallenge(unknownLesson, [], learned);
+  assert.equal(solvedFromLearned.confidence, 'learned');
+  assert.equal(solvedFromLearned.needsAiFallback, false);
+  assert.equal(
+    solvedFromLearned.primaryAnswer,
+    'Ieri abbiamo visitato un museo tranquillo vicino al fiume prima di cena'
+  );
+
+  // Custom entry still wins over Auto-Learn
+  const customOverride = createCustomLexiconEntry({
+    en: unknownLesson.prompt,
+    it: 'Versi kustom saya',
+  });
+  const solvedWithBoth = solveChallenge(unknownLesson, [customOverride], learned);
+  assert.equal(solvedWithBoth.confidence, 'custom');
+  assert.equal(solvedWithBoth.primaryAnswer, 'Versi kustom saya');
+});
+
+test('backup payload exports and validates JSON safely while rejecting unsafe URLs and malformed input', () => {
+  const custom = [createCustomLexiconEntry({ en: 'Good night', it: 'Buonanotte' })];
+  const learned = upsertLearnedEntry([], { en: 'Treatment', it: 'Trattamento' });
+
+  const payload = buildBackupPayload({
+    preferences: {
+      autoSuggest: true,
+      showGrammar: false,
+      compactMode: true,
+      aiFallback: true,
+      autoLearn: true,
+      direction: 'it-en',
+      apiEndpoint: 'https://juniors-hints.run.app/api/solve',
+    },
+    customEntries: custom,
+    learnedEntries: learned,
+  });
+
+  const roundtrip = parseAndValidateBackupJson(JSON.stringify(payload));
+  assert.equal(roundtrip.valid, true);
+  assert.equal(roundtrip.preferences?.direction, 'it-en');
+  assert.equal(roundtrip.preferences?.autoLearn, true);
+  assert.equal(
+    roundtrip.preferences?.apiEndpoint,
+    'https://juniors-hints.run.app/api/solve'
+  );
+  assert.equal(roundtrip.customEntries?.length, 1);
+  assert.equal(roundtrip.learnedEntries?.length, 1);
+  assert.equal(roundtrip.learnedEntries?.[0].it, 'Trattamento');
+
+  // Unsafe endpoint should be silently stripped, not accepted
+  const withUnsafeUrl = parseAndValidateBackupJson(
+    JSON.stringify({
+      preferences: { apiEndpoint: 'javascript:alert(1)', autoLearn: false },
+      customEntries: [{ en: 'Hello', it: 'Ciao', grammarNote: 'Catatan' }],
+    })
+  );
+  assert.equal(withUnsafeUrl.valid, true);
+  assert.equal(withUnsafeUrl.preferences?.apiEndpoint, undefined);
+  assert.equal(withUnsafeUrl.preferences?.autoLearn, false);
+  assert.equal(withUnsafeUrl.customEntries?.[0].grammarNote, 'Catatan');
+
+  assert.equal(parseAndValidateBackupJson('not json').valid, false);
+  assert.equal(parseAndValidateBackupJson('{}').valid, false);
+});
+
+test('generates valid v1.3.0 Manifest V3 extension with Auto-Learn, JSON backup, options page, and Pengaturan links', () => {
   const testOrigin = 'https://juniors-hints.run.app';
   const files = getExtensionSourceFiles(testOrigin);
   const manifestFile = files.find((f) => f.path === 'manifest.json');
   const backgroundFile = files.find((f) => f.path === 'background.js');
   const contentFile = files.find((f) => f.path === 'content.js');
+  const popupHtmlFile = files.find((f) => f.path === 'popup.html');
+  const popupJsFile = files.find((f) => f.path === 'popup.js');
   const popupCssFile = files.find((f) => f.path === 'popup.css');
+  const optionsHtmlFile = files.find((f) => f.path === 'options.html');
+  const optionsJsFile = files.find((f) => f.path === 'options.js');
   assert.ok(manifestFile);
   assert.ok(backgroundFile);
   assert.ok(contentFile);
+  assert.ok(popupHtmlFile);
+  assert.ok(popupJsFile);
   assert.ok(popupCssFile);
+  assert.ok(optionsHtmlFile);
+  assert.ok(optionsJsFile);
 
   const parsed = JSON.parse(manifestFile.content);
   assert.equal(parsed.manifest_version, 3);
-  assert.equal(parsed.version, '1.2.0');
+  assert.equal(parsed.version, '1.3.0');
   assert.equal(parsed.name, "Junior's Hints — Study Helper for Duolingo");
   assert.equal(parsed.background?.service_worker, 'background.js');
+  assert.equal(parsed.options_ui?.page, 'options.html');
+  assert.equal(parsed.options_ui?.open_in_tab, true);
   assert.deepEqual(parsed.host_permissions, [
     'https://*.duolingo.com/*',
+    'https://api.mymemory.translated.net/*',
     'https://juniors-hints.run.app/*',
   ]);
   assert.ok(parsed.description.includes("Don't tell Duo"));
 
   assert.ok(backgroundFile.content.includes('https://juniors-hints.run.app/api/solve'));
+  assert.ok(backgroundFile.content.includes("redirect: 'manual'"));
+  assert.ok(backgroundFile.content.includes('queryPublicTranslationFallback'));
+  assert.ok(backgroundFile.content.includes("message.type === 'OPEN_OPTIONS'"));
   assert.ok(backgroundFile.content.includes("message.type !== 'AI_SOLVE'"));
   assert.ok(contentFile.content.includes('juniors-hints-shadow-host'));
   assert.ok(contentFile.content.includes('aiFallback: true'));
+  assert.ok(contentFile.content.includes('autoLearn: true'));
+  assert.ok(contentFile.content.includes('chrome.storage.local'));
+  assert.ok(contentFile.content.includes('pd-open-options'));
+  assert.ok(contentFile.content.includes('aiCache'));
   assert.ok(contentFile.content.includes('#0369a1'));
+  assert.ok(popupHtmlFile.content.includes('id="open-options"'));
+  assert.ok(popupHtmlFile.content.includes('id="toggle-autolearn"'));
+  assert.ok(popupJsFile.content.includes('juniors-hints-backup.json'));
+  assert.ok(popupJsFile.content.includes('openOptionsPage'));
+  assert.ok(optionsHtmlFile.content.includes('Pengaturan Junior'));
+  assert.ok(optionsJsFile.content.includes('juniors-hints-backup.json'));
   assert.ok(popupCssFile.content.includes('#ea580c'));
 
   const png = generateExtensionIconPng(16);
