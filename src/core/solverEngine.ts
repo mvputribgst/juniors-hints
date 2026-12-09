@@ -158,78 +158,222 @@ const STORY_NOISE_WORDS = new Set([
   'did', 'not', 'yes', 'no', 'why', 'what', 'where', 'when', 'who', 'how',
   'il', 'lo', 'la', 'i', 'gli', 'le', 'un', 'uno', 'una', 'di', 'da', 'su', 'per',
   'con', 'che', 'non', 'del', 'della', 'al', 'alla', 'nel', 'nella', 'e', 'o', 'ma',
-  'sua', 'suo', 'mio', 'mia', 'loro', 'sono', 'sei', 'ha', 'hai', 'ho',
+  'sua', 'suo', 'mio', 'mia', 'loro', 'sono', 'sei', 'ha', 'hai', 'ho', 'puo', 'piu',
+  'questa', 'questo', 'quella', 'quello', 'quindi', 'allora', 'esatto', 'chiede', 'asks',
 ]);
 
-function extractStoryKeywords(text: string): string[] {
-  return stripAccents(normalizeText(text))
+const STORY_NEGATION_WORDS = new Set([
+  'non', 'not', 'no', 'never', 'cannot', 'cant', "can't", 'dont', "don't",
+  'doesnt', "doesn't", 'didnt', "didn't", 'wont', "won't", 'isnt', "isn't",
+  'arent', "aren't", 'mai', 'senza', 'without', 'nessun', 'nessuno', 'nessuna', 'niente', 'nothing',
+]);
+
+const STORY_SYNONYM_GROUPS: Record<string, string[]> = {
+  __father: ['papa', 'padre', 'babbo', 'dad', 'daddy', 'father'],
+  __mother: ['mamma', 'madre', 'mom', 'mum', 'mother'],
+  __grandma: ['nonna', 'grandma', 'grandmother'],
+  __grandpa: ['nonno', 'grandpa', 'grandfather'],
+  __talk: ['parlare', 'parla', 'parli', 'dire', 'dici', 'dice', 'detto', 'talk', 'speak', 'speaks', 'tell', 'tells', 'say', 'says', 'explain', 'spiegare', 'raccontare'],
+  __repair: ['riparare', 'ripara', 'aggiustare', 'aggiusta', 'sistemare', 'repair', 'repaired', 'fix', 'fixed', 'mend'],
+  __buy: ['comprare', 'comprargli', 'comprarle', 'compra', 'compro', 'acquistare', 'buy', 'bought', 'purchase'],
+  __bike: ['bici', 'bicicletta', 'triciclo', 'bike', 'bicycle', 'tricycle'],
+  __money: ['soldi', 'denaro', 'portafoglio', 'conto', 'pagare', 'paga', 'money', 'wallet', 'cash', 'bill', 'pay'],
+  __forgot: ['dimenticato', 'dimenticare', 'lasciato', 'forgot', 'forgotten', 'forget', 'left'],
+  __train: ['treno', 'stazione', 'biglietto', 'train', 'station', 'ticket'],
+  __food: ['cena', 'pranzo', 'colazione', 'ristorante', 'mangiare', 'pizza', 'pasta', 'dinner', 'lunch', 'breakfast', 'restaurant', 'eat'],
+  __drink: ['bere', 'vino', 'caffe', 'acqua', 'birra', 'drink', 'wine', 'coffee', 'water', 'beer'],
+  __home: ['casa', 'appartamento', 'home', 'house', 'apartment'],
+  __work: ['lavoro', 'lavorare', 'ufficio', 'capo', 'work', 'job', 'office', 'boss'],
+  __late: ['tardi', 'ritardo', 'fretta', 'sbrigati', 'late', 'hurry', 'rush'],
+  __help: ['aiuto', 'aiutare', 'aiuta', 'help', 'assist'],
+  __new: ['nuovo', 'nuova', 'nuovi', 'nuove', 'new'],
+  __old: ['vecchio', 'vecchia', 'vecchi', 'old', 'broken', 'rotto', 'rotta'],
+  __closed: ['chiuso', 'chiusa', 'closed', 'close'],
+};
+
+const STORY_WORD_TO_CONCEPTS = new Map<string, string[]>();
+for (const [concept, words] of Object.entries(STORY_SYNONYM_GROUPS)) {
+  for (const w of words) {
+    const existing = STORY_WORD_TO_CONCEPTS.get(w) ?? [];
+    existing.push(concept);
+    STORY_WORD_TO_CONCEPTS.set(w, existing);
+  }
+}
+
+function expandStoryWord(w: string): string[] {
+  const out = [w];
+  const direct = STORY_WORD_TO_CONCEPTS.get(w);
+  if (direct) {
+    out.push(...direct);
+    return out;
+  }
+  // Handle Italian enclitic infinitives like "comprargli" -> "comprare", "parlargli" -> "parlare"
+  if (/(?:gli|le|lo|la|li|ci|mi|ti|si|ne)$/.test(w) && w.length >= 6) {
+    const stripped = w.replace(/(?:gli|le|lo|la|li|ci|mi|ti|si|ne)$/, '');
+    const withE = stripped.endsWith('r') ? `${stripped}e` : stripped;
+    const hit = STORY_WORD_TO_CONCEPTS.get(withE) ?? STORY_WORD_TO_CONCEPTS.get(stripped);
+    if (hit) out.push(...hit);
+  }
+  return out;
+}
+
+function extractStoryFeaturesWithNegation(text: string): {
+  positive: string[];
+  negated: string[];
+} {
+  const rawTokens = stripAccents(normalizeText(text))
     .split(/\s+/)
-    .filter((w) => w.length >= 3 && !STORY_NOISE_WORDS.has(w));
+    .filter(Boolean);
+
+  const positive: string[] = [];
+  const negated: string[] = [];
+  let negWindow = 0;
+
+  for (const tok of rawTokens) {
+    if (STORY_NEGATION_WORDS.has(tok)) {
+      negWindow = 4;
+      continue;
+    }
+    const isNegated = negWindow > 0;
+    if (negWindow > 0) negWindow -= 1;
+
+    if (tok.length < 3 || STORY_NOISE_WORDS.has(tok)) continue;
+    const expanded = expandStoryWord(tok);
+    if (isNegated) {
+      negated.push(...expanded);
+    } else {
+      positive.push(...expanded);
+    }
+  }
+  return { positive, negated };
+}
+
+function extractStoryKeywords(text: string): string[] {
+  const { positive, negated } = extractStoryFeaturesWithNegation(text);
+  return [...positive, ...negated];
 }
 
 /**
- * Scores Duolingo Story comprehension choices against the translated dialogue context.
- * Prioritizes the most recent dialogue lines (where the answer usually lives) while
- * avoiding false matches on generic Yes/No choices unless explicitly clear.
+ * Scores Duolingo Story comprehension choices against the dialogue context (and optional translations).
+ * Uses recency weighting, choice-IDF (discounts words repeated across choices like "bici"),
+ * bilingual semantic synonym concepts (e.g. "dici a papà" <-> "parlare con suo padre"),
+ * and negation awareness (e.g. "non si può più riparare" penalizes "aggiustare la sua bici").
  */
 export function scoreStoryChoiceAgainstContext(
   question: string,
   choices: string[],
-  contextLines: string[]
+  contextLines: string[],
+  extraChoiceTexts?: string[][]
 ): { index: number; text: string; score: number } | null {
   if (!Array.isArray(choices) || choices.length === 0) return null;
   const cleanChoices = choices.map(cleanDuolingoChoiceText).filter(Boolean);
   if (cleanChoices.length === 0) return null;
 
-  // Skip lexical overlap heuristic on pure Yes/No true-false prompts (let AI handle reasoning)
+  // Skip lexical/semantic overlap heuristic on pure Yes/No true-false prompts (let AI handle reasoning)
   const isYesNoOnly = cleanChoices.every((c) =>
-    /^(yes|no|sì|si)\b/i.test(c.trim())
+    /^(yes|no|sì|si|true|false|vero|falso)\b/i.test(c.trim())
   );
   if (isYesNoOnly) return null;
 
   const cleanContext = (contextLines || []).map((l) => String(l || '').trim()).filter(Boolean);
   if (cleanContext.length === 0) return null;
 
-  // Weight recent story lines higher than earlier narration
-  const weightedContextKeywords = new Map<string, number>();
+  // Build weighted positive and negated concept maps from dialogue lines (recent lines weighted 2x)
+  const posContextWeights = new Map<string, number>();
+  const negContextWeights = new Map<string, number>();
   cleanContext.forEach((line, idx) => {
     const recencyWeight = idx >= cleanContext.length - 2 ? 2 : 1;
-    const words = extractStoryKeywords(line);
-    for (const w of words) {
-      weightedContextKeywords.set(w, Math.max(weightedContextKeywords.get(w) ?? 0, recencyWeight));
+    const { positive, negated } = extractStoryFeaturesWithNegation(line);
+    for (const feat of positive) {
+      posContextWeights.set(feat, Math.max(posContextWeights.get(feat) ?? 0, recencyWeight));
+    }
+    for (const feat of negated) {
+      negContextWeights.set(feat, Math.max(negContextWeights.get(feat) ?? 0, recencyWeight));
     }
   });
 
-  const questionKeywords = new Set(extractStoryKeywords(question));
+  const questionFeatures = new Set(extractStoryKeywords(question));
+
+  // Extract features per choice (including any translated variants) & compute choice document frequency (IDF)
+  const choiceFeatureLists = cleanChoices.map((choiceText, idx) => {
+    const texts = [choiceText, ...(extraChoiceTexts?.[idx] ?? [])].filter(Boolean);
+    const posSet = new Set<string>();
+    const negSet = new Set<string>();
+    for (const t of texts) {
+      const { positive, negated } = extractStoryFeaturesWithNegation(t);
+      positive.forEach((f) => posSet.add(f));
+      negated.forEach((f) => negSet.add(f));
+    }
+    return { pos: Array.from(posSet), neg: Array.from(negSet) };
+  });
+
+  const featureDf = new Map<string, number>();
+  for (const cf of choiceFeatureLists) {
+    const allInChoice = new Set([...cf.pos, ...cf.neg]);
+    for (const f of allInChoice) {
+      featureDf.set(f, (featureDf.get(f) ?? 0) + 1);
+    }
+  }
+
+  const lookupFeatureWeight = (feat: string, map: Map<string, number>): number => {
+    const exact = map.get(feat) ?? 0;
+    if (exact > 0) return exact;
+    if (!feat.startsWith('__') && feat.length >= 5) {
+      const stem = feat.slice(0, 5);
+      let best = 0;
+      for (const [kw, wVal] of map.entries()) {
+        if (!kw.startsWith('__') && (kw.startsWith(stem) || feat.startsWith(kw.slice(0, 5)))) {
+          best = Math.max(best, wVal * 0.8);
+        }
+      }
+      return best;
+    }
+    return 0;
+  };
+
   const scored: Array<{ index: number; text: string; score: number }> = [];
 
   for (let i = 0; i < cleanChoices.length; i++) {
-    const choiceWords = Array.from(new Set(extractStoryKeywords(cleanChoices[i])));
-    if (choiceWords.length === 0) {
+    const { pos, neg } = choiceFeatureLists[i];
+    if (pos.length === 0 && neg.length === 0) {
       scored.push({ index: i, text: cleanChoices[i], score: 0 });
       continue;
     }
 
     let score = 0;
-    for (const cw of choiceWords) {
-      // Exact keyword hit in story dialogue
-      let weight = weightedContextKeywords.get(cw) ?? 0;
-      // Prefix stem match (e.g. "forgot"/"forgotten", "wallet"/"wallets", "stazione")
-      if (weight === 0 && cw.length >= 5) {
-        const stem = cw.slice(0, 5);
-        for (const [kw, wVal] of weightedContextKeywords.entries()) {
-          if (kw.startsWith(stem) || cw.startsWith(kw.slice(0, 5))) {
-            weight = Math.max(weight, wVal * 0.8);
-          }
-        }
-      }
-      if (weight > 0) {
-        // Slightly down-weight words that only repeat the question itself
-        score += questionKeywords.has(cw) ? weight * 0.4 : weight * 1.5;
+    for (const feat of pos) {
+      const df = featureDf.get(feat) ?? 1;
+      const idfFactor = df >= 2 ? 0.35 : 1;
+      const qFactor = questionFeatures.has(feat) ? 0.35 : 1;
+      const conceptBoost = feat.startsWith('__') ? 1.25 : 1;
+
+      const posW = lookupFeatureWeight(feat, posContextWeights);
+      const negW = lookupFeatureWeight(feat, negContextWeights);
+
+      if (negW > 0 && posW === 0) {
+        // Dialogue explicitly negated this concept ("non si può più riparare") while choice asserts it!
+        score -= negW * 1.4 * idfFactor * conceptBoost;
+      } else if (posW > 0) {
+        score += posW * 1.5 * idfFactor * qFactor * conceptBoost;
       }
     }
 
-    // Penalize negation mismatch lightly if choice says "does not" / "closed" when not in context
+    for (const feat of neg) {
+      const df = featureDf.get(feat) ?? 1;
+      const idfFactor = df >= 2 ? 0.35 : 1;
+      const conceptBoost = feat.startsWith('__') ? 1.25 : 1;
+      const negW = lookupFeatureWeight(feat, negContextWeights);
+      const posW = lookupFeatureWeight(feat, posContextWeights);
+
+      if (negW > 0) {
+        // Both dialogue and choice negate this concept -> genuine match!
+        score += negW * 1.6 * idfFactor * conceptBoost;
+      } else if (posW > 0) {
+        // Dialogue asserts it affirmatively, choice negates it -> contradiction!
+        score -= posW * 1.2 * idfFactor * conceptBoost;
+      }
+    }
+
     scored.push({ index: i, text: cleanChoices[i], score: Math.round(score * 10) });
   }
 

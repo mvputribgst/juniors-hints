@@ -530,7 +530,7 @@ test('v1.6.0 real-world Duolingo fixes: fill_blank smart copy, word_bank tile al
   assert.deepEqual(radiatorPick, { index: 2, text: 'termosifone', score: 100 });
 });
 
-test('v1.7.0 Story Mode solver scores contextual comprehension, skips pure Yes/No for AI, and evaluates answers', () => {
+test('v1.7.1 Story Mode solver handles IDF, bilingual synonyms, and negation (Junior chiede a Lin di screenshot case)', () => {
   const storyEnIt = SIMULATOR_LESSONS['en-it'][7];
   const suggestion = solveChallenge(storyEnIt);
   assert.equal(suggestion.choiceIndex, 1);
@@ -558,9 +558,29 @@ test('v1.7.0 Story Mode solver scores contextual comprehension, skips pure Yes/N
     ['Nonna: Dove sono i soldi?', 'Lin: I left my wallet at home!']
   );
   assert.equal(contextual?.index, 1);
+
+  // Exact real-world Duolingo Italian Story Mode screenshot case:
+  // "dici a papà che questa bici non si può più riparare" -> "parlare con suo padre" (NOT "aggiustare la sua bici"!)
+  const screenshotCase = scoreStoryChoiceAgainstContext(
+    'Junior chiede a Lin di',
+    [
+      'comprargli una bici nuova',
+      'parlare con suo padre',
+      'aggiustare la sua bici',
+    ],
+    [
+      'Lin, ho un lavoro per te. Sono cresciuto. Guarda, le ginocchia toccano il manubrio.',
+      'Wow. Sembri un ragno su un triciclo.',
+      'Esatto. Quindi tu, da esperta, dici a papà che questa bici non si può più riparare.',
+    ]
+  );
+  assert.ok(screenshotCase);
+  assert.equal(screenshotCase.index, 1);
+  assert.equal(screenshotCase.text, 'parlare con suo padre');
+  assert.ok(screenshotCase.score >= 35);
 });
 
-test('generates valid v1.7.0 Manifest V3 extension with Story Mode, neural fallback, smart blank copy, tile-constrained word bank, clean pairs, and isolated picture choice prompts', () => {
+test('generates valid v1.7.1 Manifest V3 extension with resilient Story Mode DOM detection, IDF/negation scoring, neural fallback, and translated Story hint summary', () => {
   const testOrigin = 'https://juniors-hints.run.app';
   const files = getExtensionSourceFiles(testOrigin);
   const manifestFile = files.find((f) => f.path === 'manifest.json');
@@ -587,9 +607,27 @@ test('generates valid v1.7.0 Manifest V3 extension with Story Mode, neural fallb
     assert.doesNotThrow(() => new Function(jsFile.content), `Syntax error in ${jsFile.path}`);
   }
 
+  // Execute generated dictionary.js in a sandboxed window object and verify screenshot case offline!
+  const fakeWindow: { JuniorsHintsDict?: { scoreStoryChoiceAgainstContext: (...args: unknown[]) => { index: number; text: string; score: number } | null } } = {};
+  new Function('window', dictionaryFile.content)(fakeWindow);
+  assert.ok(fakeWindow.JuniorsHintsDict);
+  const extDictScore = fakeWindow.JuniorsHintsDict.scoreStoryChoiceAgainstContext(
+    'Junior chiede a Lin di',
+    ['comprargli una bici nuova', 'parlare con suo padre', 'aggiustare la sua bici'],
+    [
+      'Lin, ho un lavoro per te. Sono cresciuto. Guarda, le ginocchia toccano il manubrio.',
+      'Wow. Sembri un ragno su un triciclo.',
+      'Esatto. Quindi tu, da esperta, dici a papà che questa bici non si può più riparare.',
+    ]
+  );
+  assert.ok(extDictScore);
+  assert.equal(extDictScore.index, 1);
+  assert.equal(extDictScore.text, 'parlare con suo padre');
+  assert.ok(extDictScore.score >= 35);
+
   const parsed = JSON.parse(manifestFile.content);
   assert.equal(parsed.manifest_version, 3);
-  assert.equal(parsed.version, '1.7.0');
+  assert.equal(parsed.version, '1.7.1');
   assert.equal(parsed.name, "Junior's Hints — Study Helper for Duolingo");
   assert.equal(parsed.background?.service_worker, 'background.js');
   assert.equal(parsed.options_ui?.page, 'options.html');
@@ -610,6 +648,8 @@ test('generates valid v1.7.0 Manifest V3 extension with Story Mode, neural fallb
   assert.ok(dictionaryFile.content.includes('matchWordBankLocally'));
   assert.ok(dictionaryFile.content.includes('matchPairsLocally'));
   assert.ok(dictionaryFile.content.includes('scoreStoryChoiceAgainstContext'));
+  assert.ok(dictionaryFile.content.includes('STORY_SYNONYM_GROUPS'));
+  assert.ok(dictionaryFile.content.includes('STORY_NEGATION_WORDS'));
   assert.ok(dictionaryFile.content.includes('cleanChoiceText'));
   assert.ok(backgroundFile.content.includes('https://juniors-hints.run.app/api/solve'));
   assert.ok(backgroundFile.content.includes('https://translate.googleapis.com/translate_a/single'));
@@ -619,6 +659,8 @@ test('generates valid v1.7.0 Manifest V3 extension with Story Mode, neural fallb
   assert.ok(backgroundFile.content.includes('alignWordBankToTiles'));
   assert.ok(backgroundFile.content.includes('matchPairsBipartite'));
   assert.ok(backgroundFile.content.includes('scoreStoryChoiceAgainstContext'));
+  assert.ok(backgroundFile.content.includes('storyHintSummary'));
+  assert.ok(backgroundFile.content.includes('storyContextHint'));
   assert.ok(backgroundFile.content.includes('storyContext'));
   assert.ok(backgroundFile.content.includes("challengeType === 'story_line'"));
   assert.ok(backgroundFile.content.includes("redirect: 'manual'"));
@@ -628,6 +670,11 @@ test('generates valid v1.7.0 Manifest V3 extension with Story Mode, neural fallb
   assert.ok(contentFile.content.includes('juniors-hints-shadow-host'));
   assert.ok(contentFile.content.includes("direction: 'auto'"));
   assert.ok(contentFile.content.includes('detectStoryMode'));
+  assert.ok(contentFile.content.includes('findActiveStoryChoiceGroup'));
+  assert.ok(contentFile.content.includes('extractStoryOptionText'));
+  assert.ok(contentFile.content.includes('stripNonTextUiControls'));
+  assert.ok(contentFile.content.includes('extractReadableText'));
+  assert.ok(contentFile.content.includes('storyHintSummary'));
   assert.ok(contentFile.content.includes('extractStoryContextLines'));
   assert.ok(contentFile.content.includes('Mode Story · Dialog'));
   assert.ok(contentFile.content.includes('Mode Story · Pilihan'));

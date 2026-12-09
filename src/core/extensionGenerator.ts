@@ -54,7 +54,7 @@ function buildManifestJson(apiOrigin: string): string {
     {
       manifest_version: 3,
       name: "Junior's Hints — Study Helper for Duolingo",
-      version: '1.7.0',
+      version: '1.7.1',
       description:
         "Don't tell Duo. Membantu belajar bahasa Italia ↔ Inggris di Duolingo (termasuk Mode Story) dengan deteksi bahasa otomatis, salin cerdas Lengkapi Kalimat, Susun Kata terkunci kepingan layar, Pasangkan Kata 1-ke-1, Pilihan Ganda dua arah, Auto-Learn, & Fallback AI.",
       permissions: ['storage', 'activeTab', 'clipboardWrite'],
@@ -94,12 +94,13 @@ function buildManifestJson(apiOrigin: string): string {
 }
 
 function buildBackgroundJs(defaultApiEndpoint: string): string {
-  return `// Junior's Hints MV3 Background Service Worker v1.7.0 (Don't tell Duo)
+  return `// Junior's Hints MV3 Background Service Worker v1.7.1 (Don't tell Duo)
 // 1) Mencoba server Gemini Fallback AI (/api/solve) dengan konteks Mode Story tanpa memicu error redirect CORS.
 // 2) Jika server preview belum dipublikasikan/butuh login, otomatis beralih ke cadangan terjemahan neural
 //    (Google Translate + sinonim bilingual, lalu MyMemory tersaring sebagai cadangan kedua) untuk
-//    Mode Story (terjemahan dialog, pilih kata, & pemahaman), Isian Teks, Lengkapi Kalimat (hanya kata hilang),
-//    Susun Kata (terkunci kepingan layar), Pasangkan Kata 1-ke-1, dan Pilihan Ganda dua arah.
+//    Mode Story (terjemahan dialog, pilih kata, pemahaman ber-IDF/sinonim/negasi, & ringkasan opsi),
+//    Isian Teks, Lengkapi Kalimat (hanya kata hilang), Susun Kata (terkunci kepingan layar),
+//    Pasangkan Kata 1-ke-1, dan Pilihan Ganda dua arah.
 const DEFAULT_API_ENDPOINT = ${JSON.stringify(defaultApiEndpoint)};
 
 function isValidEndpointUrl(url) {
@@ -240,30 +241,104 @@ function extractQuotedPromptFromInstruction(instruction) {
   return null;
 }
 
-const STORY_STOPWORDS = new Set([
+const STORY_NOISE_WORDS = new Set([
   'the', 'a', 'an', 'to', 'of', 'in', 'on', 'at', 'for', 'is', 'are', 'was', 'were',
-  'be', 'been', 'being', 'have', 'has', 'had', 'do', 'does', 'did', 'and', 'or', 'but',
-  'he', 'she', 'it', 'they', 'we', 'you', 'i', 'her', 'his', 'their', 'our', 'my', 'your',
-  'him', 'them', 'this', 'that', 'these', 'those', 'with', 'from', 'about', 'because',
-  'what', 'why', 'where', 'when', 'who', 'which', 'how', 'does', 'want', 'wants', 'says',
-  'il', 'lo', 'la', 'i', 'gli', 'le', 'un', 'uno', 'una', 'di', 'da', 'su', 'per', 'che',
-  'non', 'si', 'no', 'ma', 'con', 'del', 'della', 'nel', 'nella', 'al', 'alla', 'e', 'è',
+  'be', 'been', 'and', 'or', 'but', 'with', 'that', 'this', 'from', 'her', 'his',
+  'she', 'he', 'they', 'their', 'you', 'your', 'its', 'has', 'have', 'had', 'does',
+  'did', 'not', 'yes', 'no', 'why', 'what', 'where', 'when', 'who', 'how',
+  'il', 'lo', 'la', 'i', 'gli', 'le', 'un', 'uno', 'una', 'di', 'da', 'su', 'per',
+  'con', 'che', 'non', 'del', 'della', 'al', 'alla', 'nel', 'nella', 'e', 'o', 'ma',
+  'sua', 'suo', 'mio', 'mia', 'loro', 'sono', 'sei', 'ha', 'hai', 'ho', 'puo', 'piu',
+  'questa', 'questo', 'quella', 'quello', 'quindi', 'allora', 'esatto', 'chiede', 'asks',
 ]);
 
-function storyContentTokens(str) {
-  return normalizeText(str)
-    .split(/\\s+/)
-    .filter((t) => t.length >= 3 && !STORY_STOPWORDS.has(t));
+const STORY_NEGATION_WORDS = new Set([
+  'non', 'not', 'no', 'never', 'cannot', 'cant', "can't", 'dont', "don't",
+  'doesnt', "doesn't", 'didnt', "didn't", 'wont', "won't", 'isnt', "isn't",
+  'arent', "aren't", 'mai', 'senza', 'without', 'nessun', 'nessuno', 'nessuna', 'niente', 'nothing',
+]);
+
+const STORY_SYNONYM_GROUPS = {
+  __father: ['papa', 'padre', 'babbo', 'dad', 'daddy', 'father'],
+  __mother: ['mamma', 'madre', 'mom', 'mum', 'mother'],
+  __grandma: ['nonna', 'grandma', 'grandmother'],
+  __grandpa: ['nonno', 'grandpa', 'grandfather'],
+  __talk: ['parlare', 'parla', 'parli', 'dire', 'dici', 'dice', 'detto', 'talk', 'speak', 'speaks', 'tell', 'tells', 'say', 'says', 'explain', 'spiegare', 'raccontare'],
+  __repair: ['riparare', 'ripara', 'aggiustare', 'aggiusta', 'sistemare', 'repair', 'repaired', 'fix', 'fixed', 'mend'],
+  __buy: ['comprare', 'comprargli', 'comprarle', 'compra', 'compro', 'acquistare', 'buy', 'bought', 'purchase'],
+  __bike: ['bici', 'bicicletta', 'triciclo', 'bike', 'bicycle', 'tricycle'],
+  __money: ['soldi', 'denaro', 'portafoglio', 'conto', 'pagare', 'paga', 'money', 'wallet', 'cash', 'bill', 'pay'],
+  __forgot: ['dimenticato', 'dimenticare', 'lasciato', 'forgot', 'forgotten', 'forget', 'left'],
+  __train: ['treno', 'stazione', 'biglietto', 'train', 'station', 'ticket'],
+  __food: ['cena', 'pranzo', 'colazione', 'ristorante', 'mangiare', 'pizza', 'pasta', 'dinner', 'lunch', 'breakfast', 'restaurant', 'eat'],
+  __drink: ['bere', 'vino', 'caffe', 'acqua', 'birra', 'drink', 'wine', 'coffee', 'water', 'beer'],
+  __home: ['casa', 'appartamento', 'home', 'house', 'apartment'],
+  __work: ['lavoro', 'lavorare', 'ufficio', 'capo', 'work', 'job', 'office', 'boss'],
+  __late: ['tardi', 'ritardo', 'fretta', 'sbrigati', 'late', 'hurry', 'rush'],
+  __help: ['aiuto', 'aiutare', 'aiuta', 'help', 'assist'],
+  __new: ['nuovo', 'nuova', 'nuovi', 'nuove', 'new'],
+  __old: ['vecchio', 'vecchia', 'vecchi', 'old', 'broken', 'rotto', 'rotta'],
+  __closed: ['chiuso', 'chiusa', 'closed', 'close'],
+};
+
+const STORY_WORD_TO_CONCEPTS = new Map();
+for (const [concept, words] of Object.entries(STORY_SYNONYM_GROUPS)) {
+  for (const w of words) {
+    const existing = STORY_WORD_TO_CONCEPTS.get(w) || [];
+    existing.push(concept);
+    STORY_WORD_TO_CONCEPTS.set(w, existing);
+  }
 }
 
-function scoreStoryChoiceAgainstContext(question, choices, contextLines) {
+function expandStoryWord(w) {
+  const out = [w];
+  const direct = STORY_WORD_TO_CONCEPTS.get(w);
+  if (direct) {
+    out.push(...direct);
+    return out;
+  }
+  if (/(?:gli|le|lo|la|li|ci|mi|ti|si|ne)$/.test(w) && w.length >= 6) {
+    const stripped = w.replace(/(?:gli|le|lo|la|li|ci|mi|ti|si|ne)$/, '');
+    const withE = stripped.endsWith('r') ? stripped + 'e' : stripped;
+    const hit = STORY_WORD_TO_CONCEPTS.get(withE) || STORY_WORD_TO_CONCEPTS.get(stripped);
+    if (hit) out.push(...hit);
+  }
+  return out;
+}
+
+function extractStoryFeaturesWithNegation(text) {
+  const rawTokens = normalizeText(text).split(/\\s+/).filter(Boolean);
+  const positive = [];
+  const negated = [];
+  let negWindow = 0;
+
+  for (const tok of rawTokens) {
+    if (STORY_NEGATION_WORDS.has(tok)) {
+      negWindow = 4;
+      continue;
+    }
+    const isNegated = negWindow > 0;
+    if (negWindow > 0) negWindow -= 1;
+
+    if (tok.length < 3 || STORY_NOISE_WORDS.has(tok)) continue;
+    const expanded = expandStoryWord(tok);
+    if (isNegated) {
+      negated.push(...expanded);
+    } else {
+      positive.push(...expanded);
+    }
+  }
+  return { positive, negated };
+}
+
+function scoreStoryChoiceAgainstContext(question, choices, contextLines, extraChoiceTexts) {
   if (!Array.isArray(choices) || choices.length === 0) return null;
-  const cleanChoices = choices.map(cleanChoiceText);
+  const cleanChoices = choices.map(cleanChoiceText).filter(Boolean);
+  if (cleanChoices.length === 0) return null;
+
   if (
     cleanChoices.every((c) =>
-      /^(yes|no|si|sì|true|false|yes that'?s right|no that'?s not right|vero|falso)/i.test(
-        normalizeText(c)
-      )
+      /^(yes|no|si|true|false|vero|falso)\\b/i.test(normalizeText(c))
     )
   ) {
     return null;
@@ -274,48 +349,105 @@ function scoreStoryChoiceAgainstContext(question, choices, contextLines) {
     .filter(Boolean);
   if (lines.length === 0) return null;
 
-  const recentStart = Math.max(0, lines.length - 3);
-  const tokenWeights = new Map();
+  const posContextWeights = new Map();
+  const negContextWeights = new Map();
   lines.forEach((line, idx) => {
-    const weight = idx >= recentStart ? 2 : 1;
-    for (const tok of storyContentTokens(line)) {
-      tokenWeights.set(tok, Math.max(tokenWeights.get(tok) || 0, weight));
+    const recencyWeight = idx >= lines.length - 2 ? 2 : 1;
+    const feats = extractStoryFeaturesWithNegation(line);
+    for (const feat of feats.positive) {
+      posContextWeights.set(feat, Math.max(posContextWeights.get(feat) || 0, recencyWeight));
+    }
+    for (const feat of feats.negated) {
+      negContextWeights.set(feat, Math.max(negContextWeights.get(feat) || 0, recencyWeight));
     }
   });
-  if (tokenWeights.size === 0) return null;
 
-  const qTokens = new Set(storyContentTokens(question));
-  const scored = cleanChoices.map((text, index) => {
-    const tokens = storyContentTokens(text);
-    if (tokens.length === 0) return { index, text, score: 0 };
-    let weightedHits = 0;
-    let uniqueNonQuestionHits = 0;
-    for (const tok of tokens) {
-      let w = tokenWeights.get(tok) || 0;
-      if (!w && tok.length >= 4) {
-        const stem = tok.slice(0, 4);
-        for (const [ctxTok, ctxW] of tokenWeights.entries()) {
-          if (ctxTok.startsWith(stem) || tok.startsWith(ctxTok.slice(0, 4))) {
-            w = Math.max(w, ctxW * 0.7);
-          }
+  const qFeats = extractStoryFeaturesWithNegation(question);
+  const questionFeatures = new Set([...qFeats.positive, ...qFeats.negated]);
+
+  const choiceFeatureLists = cleanChoices.map((choiceText, idx) => {
+    const extra = Array.isArray(extraChoiceTexts) && Array.isArray(extraChoiceTexts[idx]) ? extraChoiceTexts[idx] : [];
+    const texts = [choiceText, ...extra].filter(Boolean);
+    const posSet = new Set();
+    const negSet = new Set();
+    for (const t of texts) {
+      const feats = extractStoryFeaturesWithNegation(t);
+      feats.positive.forEach((f) => posSet.add(f));
+      feats.negated.forEach((f) => negSet.add(f));
+    }
+    return { pos: Array.from(posSet), neg: Array.from(negSet) };
+  });
+
+  const featureDf = new Map();
+  for (const cf of choiceFeatureLists) {
+    const allInChoice = new Set([...cf.pos, ...cf.neg]);
+    for (const f of allInChoice) {
+      featureDf.set(f, (featureDf.get(f) || 0) + 1);
+    }
+  }
+
+  function lookupFeatureWeight(feat, map) {
+    const exact = map.get(feat) || 0;
+    if (exact > 0) return exact;
+    if (!feat.startsWith('__') && feat.length >= 5) {
+      const stem = feat.slice(0, 5);
+      let best = 0;
+      for (const [kw, wVal] of map.entries()) {
+        if (!kw.startsWith('__') && (kw.startsWith(stem) || feat.startsWith(kw.slice(0, 5)))) {
+          best = Math.max(best, wVal * 0.8);
         }
       }
-      if (w > 0) {
-        const factor = qTokens.has(tok) ? 0.35 : 1;
-        weightedHits += w * factor;
-        if (!qTokens.has(tok)) uniqueNonQuestionHits += 1;
+      return best;
+    }
+    return 0;
+  }
+
+  const scored = [];
+  for (let i = 0; i < cleanChoices.length; i++) {
+    const { pos, neg } = choiceFeatureLists[i];
+    if (pos.length === 0 && neg.length === 0) {
+      scored.push({ index: i, text: cleanChoices[i], score: 0 });
+      continue;
+    }
+
+    let score = 0;
+    for (const feat of pos) {
+      const df = featureDf.get(feat) || 1;
+      const idfFactor = df >= 2 ? 0.35 : 1;
+      const qFactor = questionFeatures.has(feat) ? 0.35 : 1;
+      const conceptBoost = feat.startsWith('__') ? 1.25 : 1;
+      const posW = lookupFeatureWeight(feat, posContextWeights);
+      const negW = lookupFeatureWeight(feat, negContextWeights);
+
+      if (negW > 0 && posW === 0) {
+        score -= negW * 1.4 * idfFactor * conceptBoost;
+      } else if (posW > 0) {
+        score += posW * 1.5 * idfFactor * qFactor * conceptBoost;
       }
     }
-    const coverage = weightedHits / Math.max(1, tokens.length);
-    const score = Math.round(coverage * 40 + uniqueNonQuestionHits * 15);
-    return { index, text, score };
-  });
+
+    for (const feat of neg) {
+      const df = featureDf.get(feat) || 1;
+      const idfFactor = df >= 2 ? 0.35 : 1;
+      const conceptBoost = feat.startsWith('__') ? 1.25 : 1;
+      const negW = lookupFeatureWeight(feat, negContextWeights);
+      const posW = lookupFeatureWeight(feat, posContextWeights);
+
+      if (negW > 0) {
+        score += negW * 1.6 * idfFactor * conceptBoost;
+      } else if (posW > 0) {
+        score -= posW * 1.2 * idfFactor * conceptBoost;
+      }
+    }
+
+    scored.push({ index: i, text: cleanChoices[i], score: Math.round(score * 10) });
+  }
 
   scored.sort((a, b) => b.score - a.score);
   const top = scored[0];
   const second = scored[1];
-  if (!top || top.score < 30) return null;
-  if (second && top.score - second.score < 10) return null;
+  if (!top || top.score < 20) return null;
+  if (second && top.score - second.score < 8) return null;
   return top;
 }
 
@@ -932,18 +1064,44 @@ async function queryPublicTranslationFallback(payload) {
         }
       }
 
-      if (cleanStoryContext.length > 0) {
-        const recentLines = cleanStoryContext.slice(-6);
-        const translatedContext = await Promise.all(
+      const recentLines = cleanStoryContext.slice(-6);
+      const [promptCands, translatedContext, translatedChoiceLists] = await Promise.all([
+        fetchOnlineCandidates(prompt, direction, controller.signal),
+        Promise.all(
           recentLines.map(async (line) => {
             const stripped = line.replace(/^[^:]{1,24}:\\s*/, '').trim() || line;
             const cands = await fetchOnlineCandidates(stripped, direction, controller.signal);
             return cands[0] || '';
           })
+        ),
+        Promise.all(
+          cleanChoices.slice(0, 6).map((ch) =>
+            fetchOnlineCandidates(ch, direction, controller.signal)
+          )
+        ),
+      ]);
+
+      const translatedPrompt = promptCands[0] || '';
+      const translatedChoices = translatedChoiceLists.map((list) => (list && list[0]) || '');
+      const combinedContext = [...recentLines, ...translatedContext.filter(Boolean)];
+
+      if (combinedContext.length > 0) {
+        const scored = scoreStoryChoiceAgainstContext(
+          prompt,
+          cleanChoices,
+          combinedContext,
+          translatedChoiceLists
         );
-        const combinedContext = [...recentLines, ...translatedContext.filter(Boolean)];
-        const scored = scoreStoryChoiceAgainstContext(prompt, cleanChoices, combinedContext);
         if (scored) {
+          const matchedTrans = translatedChoices[scored.index] || '';
+          const meaningPart =
+            matchedTrans && !looseEqual(matchedTrans, scored.text)
+              ? ' ("' + matchedTrans + '")'
+              : '';
+          const contextHint =
+            translatedPrompt && !looseEqual(translatedPrompt, prompt)
+              ? 'Pertanyaan: ' + translatedPrompt
+              : undefined;
           return {
             ok: true,
             data: {
@@ -951,17 +1109,50 @@ async function queryPublicTranslationFallback(payload) {
               alternatives: [],
               choiceIndex: scored.index,
               choiceMatched: true,
+              storyContextHint: contextHint,
               grammarNote:
                 'Cocok dengan Opsi ' +
                 (scored.index + 1) +
-                ' berdasarkan terjemahan konteks dialog Mode Story.',
+                meaningPart +
+                ' berdasarkan konteks dialog Mode Story.',
               source: 'Terjemahan Daring · Story',
             },
           };
         }
       }
 
-      return null;
+      // Safety net: jika soal Story berupa Benar/Salah atau logika rumit tanpa server Gemini,
+      // tetap tampilkan terjemahan pertanyaan + seluruh opsi + dialog terakhir agar user selalu dapat petunjuk!
+      const summaryLines = [];
+      if (translatedPrompt && !looseEqual(translatedPrompt, prompt)) {
+        summaryLines.push('Soal: ' + translatedPrompt);
+      } else if (prompt) {
+        summaryLines.push('Soal: ' + prompt);
+      }
+      cleanChoices.slice(0, 6).forEach((ch, idx) => {
+        const tr = translatedChoices[idx] || '';
+        const suffix = tr && !looseEqual(tr, ch) ? ' (' + tr + ')' : '';
+        summaryLines.push((idx + 1) + '. ' + ch + suffix);
+      });
+      const lastTranslatedLine =
+        translatedContext.filter(Boolean).slice(-1)[0] || recentLines.slice(-1)[0] || '';
+
+      return {
+        ok: true,
+        data: {
+          primaryAnswer: '',
+          alternatives: [],
+          choiceIndex: undefined,
+          choiceMatched: false,
+          storyHintSummary: summaryLines.join('\\n'),
+          storyContextHint: lastTranslatedLine
+            ? 'Dialog terakhir: ' + lastTranslatedLine
+            : undefined,
+          grammarNote:
+            'Terjemahan pertanyaan & opsi Mode Story ditampilkan di atas. Untuk pemilihan otomatis penuh pada soal logika/Benar-Salah, aktifkan server Fallback AI.',
+          source: 'Terjemahan Daring · Story',
+        },
+      };
     }
 
     const forwardCandidates = await fetchOnlineCandidates(prompt, direction, controller.signal);
@@ -1277,7 +1468,7 @@ function buildDictionaryJs(): string {
     cat: item.category,
   }));
 
-  return `// Kamus EN <-> IT Diperluas + Dukungan Kamus Kustom & Mode Story Junior's Hints v1.7.0
+  return `// Kamus EN <-> IT Diperluas + Dukungan Kamus Kustom & Mode Story Junior's Hints v1.7.1
 window.JuniorsHintsDict = (() => {
   const LEXICON = ${JSON.stringify(entries, null, 2)};
   const GLOSSARY_EN_IT = ${JSON.stringify(WORD_GLOSSARY_EN_TO_IT)};
@@ -1878,29 +2069,103 @@ window.JuniorsHintsDict = (() => {
     return { direction: fallback, reason: 'fallback' };
   }
 
-  const STORY_STOPWORDS = new Set([
-    'the','a','an','to','of','in','on','at','for','is','are','was','were','be','been','being',
-    'have','has','had','do','does','did','and','or','but','he','she','it','they','we','you','i',
-    'her','his','their','our','my','your','him','them','this','that','these','those','with','from',
-    'about','because','what','why','where','when','who','which','how','want','wants','says',
-    'il','lo','la','i','gli','le','un','uno','una','di','da','su','per','che','non','si','no',
-    'ma','con','del','della','nel','nella','al','alla','e','è'
+  const STORY_NOISE_WORDS = new Set([
+    'the','a','an','to','of','in','on','at','for','is','are','was','were','be','been',
+    'and','or','but','with','that','this','from','her','his','she','he','they','their',
+    'you','your','its','has','have','had','does','did','not','yes','no','why','what',
+    'where','when','who','how','il','lo','la','i','gli','le','un','uno','una','di','da',
+    'su','per','con','che','non','del','della','al','alla','nel','nella','e','o','ma',
+    'sua','suo','mio','mia','loro','sono','sei','ha','hai','ho','puo','piu','questa',
+    'questo','quella','quello','quindi','allora','esatto','chiede','asks'
   ]);
 
-  function storyContentTokens(str) {
-    return stripAccents(normalize(str))
-      .split(/\\s+/)
-      .filter((t) => t.length >= 3 && !STORY_STOPWORDS.has(t));
+  const STORY_NEGATION_WORDS = new Set([
+    'non','not','no','never','cannot','cant',"can't",'dont',"don't",'doesnt',"doesn't",
+    'didnt',"didn't",'wont',"won't",'isnt',"isn't",'arent',"aren't",'mai','senza',
+    'without','nessun','nessuno','nessuna','niente','nothing'
+  ]);
+
+  const STORY_SYNONYM_GROUPS = {
+    __father: ['papa','padre','babbo','dad','daddy','father'],
+    __mother: ['mamma','madre','mom','mum','mother'],
+    __grandma: ['nonna','grandma','grandmother'],
+    __grandpa: ['nonno','grandpa','grandfather'],
+    __talk: ['parlare','parla','parli','dire','dici','dice','detto','talk','speak','speaks','tell','tells','say','says','explain','spiegare','raccontare'],
+    __repair: ['riparare','ripara','aggiustare','aggiusta','sistemare','repair','repaired','fix','fixed','mend'],
+    __buy: ['comprare','comprargli','comprarle','compra','compro','acquistare','buy','bought','purchase'],
+    __bike: ['bici','bicicletta','triciclo','bike','bicycle','tricycle'],
+    __money: ['soldi','denaro','portafoglio','conto','pagare','paga','money','wallet','cash','bill','pay'],
+    __forgot: ['dimenticato','dimenticare','lasciato','forgot','forgotten','forget','left'],
+    __train: ['treno','stazione','biglietto','train','station','ticket'],
+    __food: ['cena','pranzo','colazione','ristorante','mangiare','pizza','pasta','dinner','lunch','breakfast','restaurant','eat'],
+    __drink: ['bere','vino','caffe','acqua','birra','drink','wine','coffee','water','beer'],
+    __home: ['casa','appartamento','home','house','apartment'],
+    __work: ['lavoro','lavorare','ufficio','capo','work','job','office','boss'],
+    __late: ['tardi','ritardo','fretta','sbrigati','late','hurry','rush'],
+    __help: ['aiuto','aiutare','aiuta','help','assist'],
+    __new: ['nuovo','nuova','nuovi','nuove','new'],
+    __old: ['vecchio','vecchia','vecchi','old','broken','rotto','rotta'],
+    __closed: ['chiuso','chiusa','closed','close'],
+  };
+
+  const STORY_WORD_TO_CONCEPTS = new Map();
+  for (const [concept, words] of Object.entries(STORY_SYNONYM_GROUPS)) {
+    for (const w of words) {
+      const existing = STORY_WORD_TO_CONCEPTS.get(w) || [];
+      existing.push(concept);
+      STORY_WORD_TO_CONCEPTS.set(w, existing);
+    }
   }
 
-  function scoreStoryChoiceAgainstContext(question, choices, contextLines) {
+  function expandStoryWord(w) {
+    const out = [w];
+    const direct = STORY_WORD_TO_CONCEPTS.get(w);
+    if (direct) {
+      out.push(...direct);
+      return out;
+    }
+    if (/(?:gli|le|lo|la|li|ci|mi|ti|si|ne)$/.test(w) && w.length >= 6) {
+      const stripped = w.replace(/(?:gli|le|lo|la|li|ci|mi|ti|si|ne)$/, '');
+      const withE = stripped.endsWith('r') ? stripped + 'e' : stripped;
+      const hit = STORY_WORD_TO_CONCEPTS.get(withE) || STORY_WORD_TO_CONCEPTS.get(stripped);
+      if (hit) out.push(...hit);
+    }
+    return out;
+  }
+
+  function extractStoryFeaturesWithNegation(text) {
+    const rawTokens = stripAccents(normalize(text)).split(/\\s+/).filter(Boolean);
+    const positive = [];
+    const negated = [];
+    let negWindow = 0;
+
+    for (const tok of rawTokens) {
+      if (STORY_NEGATION_WORDS.has(tok)) {
+        negWindow = 4;
+        continue;
+      }
+      const isNegated = negWindow > 0;
+      if (negWindow > 0) negWindow -= 1;
+
+      if (tok.length < 3 || STORY_NOISE_WORDS.has(tok)) continue;
+      const expanded = expandStoryWord(tok);
+      if (isNegated) {
+        negated.push(...expanded);
+      } else {
+        positive.push(...expanded);
+      }
+    }
+    return { positive, negated };
+  }
+
+  function scoreStoryChoiceAgainstContext(question, choices, contextLines, extraChoiceTexts) {
     if (!Array.isArray(choices) || choices.length === 0) return null;
-    const cleanChoices = choices.map(cleanChoiceText);
+    const cleanChoices = choices.map(cleanChoiceText).filter(Boolean);
+    if (cleanChoices.length === 0) return null;
+
     if (
       cleanChoices.every((c) =>
-        /^(yes|no|si|true|false|yes that'?s right|no that'?s not right|vero|falso)/i.test(
-          stripAccents(normalize(c))
-        )
+        /^(yes|no|si|true|false|vero|falso)\\b/i.test(stripAccents(normalize(c)))
       )
     ) {
       return null;
@@ -1911,48 +2176,105 @@ window.JuniorsHintsDict = (() => {
       .filter(Boolean);
     if (lines.length === 0) return null;
 
-    const recentStart = Math.max(0, lines.length - 3);
-    const tokenWeights = new Map();
+    const posContextWeights = new Map();
+    const negContextWeights = new Map();
     lines.forEach((line, idx) => {
-      const weight = idx >= recentStart ? 2 : 1;
-      for (const tok of storyContentTokens(line)) {
-        tokenWeights.set(tok, Math.max(tokenWeights.get(tok) || 0, weight));
+      const recencyWeight = idx >= lines.length - 2 ? 2 : 1;
+      const feats = extractStoryFeaturesWithNegation(line);
+      for (const feat of feats.positive) {
+        posContextWeights.set(feat, Math.max(posContextWeights.get(feat) || 0, recencyWeight));
+      }
+      for (const feat of feats.negated) {
+        negContextWeights.set(feat, Math.max(negContextWeights.get(feat) || 0, recencyWeight));
       }
     });
-    if (tokenWeights.size === 0) return null;
 
-    const qTokens = new Set(storyContentTokens(question));
-    const scored = cleanChoices.map((text, index) => {
-      const tokens = storyContentTokens(text);
-      if (tokens.length === 0) return { index, text, score: 0 };
-      let weightedHits = 0;
-      let uniqueNonQuestionHits = 0;
-      for (const tok of tokens) {
-        let w = tokenWeights.get(tok) || 0;
-        if (!w && tok.length >= 4) {
-          const stem = tok.slice(0, 4);
-          for (const [ctxTok, ctxW] of tokenWeights.entries()) {
-            if (ctxTok.startsWith(stem) || tok.startsWith(ctxTok.slice(0, 4))) {
-              w = Math.max(w, ctxW * 0.7);
-            }
+    const qFeats = extractStoryFeaturesWithNegation(question);
+    const questionFeatures = new Set([...qFeats.positive, ...qFeats.negated]);
+
+    const choiceFeatureLists = cleanChoices.map((choiceText, idx) => {
+      const extra = Array.isArray(extraChoiceTexts) && Array.isArray(extraChoiceTexts[idx]) ? extraChoiceTexts[idx] : [];
+      const texts = [choiceText, ...extra].filter(Boolean);
+      const posSet = new Set();
+      const negSet = new Set();
+      for (const t of texts) {
+        const feats = extractStoryFeaturesWithNegation(t);
+        feats.positive.forEach((f) => posSet.add(f));
+        feats.negated.forEach((f) => negSet.add(f));
+      }
+      return { pos: Array.from(posSet), neg: Array.from(negSet) };
+    });
+
+    const featureDf = new Map();
+    for (const cf of choiceFeatureLists) {
+      const allInChoice = new Set([...cf.pos, ...cf.neg]);
+      for (const f of allInChoice) {
+        featureDf.set(f, (featureDf.get(f) || 0) + 1);
+      }
+    }
+
+    function lookupFeatureWeight(feat, map) {
+      const exact = map.get(feat) || 0;
+      if (exact > 0) return exact;
+      if (!feat.startsWith('__') && feat.length >= 5) {
+        const stem = feat.slice(0, 5);
+        let best = 0;
+        for (const [kw, wVal] of map.entries()) {
+          if (!kw.startsWith('__') && (kw.startsWith(stem) || feat.startsWith(kw.slice(0, 5)))) {
+            best = Math.max(best, wVal * 0.8);
           }
         }
-        if (w > 0) {
-          const factor = qTokens.has(tok) ? 0.35 : 1;
-          weightedHits += w * factor;
-          if (!qTokens.has(tok)) uniqueNonQuestionHits += 1;
+        return best;
+      }
+      return 0;
+    }
+
+    const scored = [];
+    for (let i = 0; i < cleanChoices.length; i++) {
+      const { pos, neg } = choiceFeatureLists[i];
+      if (pos.length === 0 && neg.length === 0) {
+        scored.push({ index: i, text: cleanChoices[i], score: 0 });
+        continue;
+      }
+
+      let score = 0;
+      for (const feat of pos) {
+        const df = featureDf.get(feat) || 1;
+        const idfFactor = df >= 2 ? 0.35 : 1;
+        const qFactor = questionFeatures.has(feat) ? 0.35 : 1;
+        const conceptBoost = feat.startsWith('__') ? 1.25 : 1;
+        const posW = lookupFeatureWeight(feat, posContextWeights);
+        const negW = lookupFeatureWeight(feat, negContextWeights);
+
+        if (negW > 0 && posW === 0) {
+          score -= negW * 1.4 * idfFactor * conceptBoost;
+        } else if (posW > 0) {
+          score += posW * 1.5 * idfFactor * qFactor * conceptBoost;
         }
       }
-      const coverage = weightedHits / Math.max(1, tokens.length);
-      const score = Math.round(coverage * 40 + uniqueNonQuestionHits * 15);
-      return { index, text, score };
-    });
+
+      for (const feat of neg) {
+        const df = featureDf.get(feat) || 1;
+        const idfFactor = df >= 2 ? 0.35 : 1;
+        const conceptBoost = feat.startsWith('__') ? 1.25 : 1;
+        const negW = lookupFeatureWeight(feat, negContextWeights);
+        const posW = lookupFeatureWeight(feat, posContextWeights);
+
+        if (negW > 0) {
+          score += negW * 1.6 * idfFactor * conceptBoost;
+        } else if (posW > 0) {
+          score -= posW * 1.2 * idfFactor * conceptBoost;
+        }
+      }
+
+      scored.push({ index: i, text: cleanChoices[i], score: Math.round(score * 10) });
+    }
 
     scored.sort((a, b) => b.score - a.score);
     const top = scored[0];
     const second = scored[1];
-    if (!top || top.score < 35) return null;
-    if (second && top.score - second.score < 12) return null;
+    if (!top || top.score < 20) return null;
+    if (second && top.score - second.score < 8) return null;
     return top;
   }
 
@@ -1976,7 +2298,7 @@ window.JuniorsHintsDict = (() => {
 }
 
 function buildContentJs(defaultApiEndpoint: string): string {
-  return `// Junior's Hints Content Script v1.7.0 (Don't tell Duo · Mode Story Ready)
+  return `// Junior's Hints Content Script v1.7.1 (Don't tell Duo · Mode Story Ready)
 (() => {
   const HOST_ID = 'juniors-hints-shadow-host';
   const DEFAULT_API_ENDPOINT = ${JSON.stringify(defaultApiEndpoint)};
@@ -2277,6 +2599,122 @@ function buildContentJs(defaultApiEndpoint: string): string {
     );
   }
 
+  function isAudioOrIconButton(btn) {
+    if (!btn) return false;
+    const dt = (btn.getAttribute('data-test') || '').toLowerCase();
+    const aria = (btn.getAttribute('aria-label') || '').toLowerCase();
+    if (
+      dt.includes('audio') ||
+      dt.includes('speaker') ||
+      dt.includes('sound') ||
+      aria.includes('audio') ||
+      aria.includes('speak') ||
+      aria.includes('listen') ||
+      aria.includes('play') ||
+      aria.includes('read')
+    ) {
+      return true;
+    }
+    const clone = btn.cloneNode(true);
+    clone.querySelectorAll('svg, img, audio, [aria-hidden="true"]').forEach((n) => n.remove());
+    const txt = (clone.textContent || '').replace(/\\s+/g, '').trim();
+    return txt.length === 0;
+  }
+
+  function isFooterControlButton(btn) {
+    if (!btn) return false;
+    const dt = (btn.getAttribute('data-test') || '').toLowerCase();
+    if (
+      dt.includes('continue') ||
+      dt.includes('player-next') ||
+      dt.includes('skip') ||
+      dt.includes('quit') ||
+      dt.includes('close')
+    ) {
+      return true;
+    }
+    const txt = (btn.textContent || '').trim().toLowerCase();
+    return /^(continue|check|next|skip|quit|exit|lanjutan|lanjutkan|periksa|lewati)$/.test(txt);
+  }
+
+  function stripNonTextUiControls(clone) {
+    if (!clone || !clone.querySelectorAll) return;
+    clone
+      .querySelectorAll(
+        'svg, audio, img, script, style, input, [aria-hidden="true"], [data-test*="audio"], [data-test*="speaker"], [data-test="challenge-choice-number"], kbd'
+      )
+      .forEach((n) => n.remove());
+    // Hapus HANYA tombol ikon/kosong atau tombol footer (jangan hapus tombol kata hover-hint bertitik!)
+    clone.querySelectorAll('button').forEach((btn) => {
+      if (isAudioOrIconButton(btn) || isFooterControlButton(btn)) {
+        btn.remove();
+      }
+    });
+    clone.querySelectorAll('span, div').forEach((n) => {
+      if (n.children.length === 0 && /^[0-9]$/.test((n.textContent || '').trim())) {
+        n.remove();
+      }
+    });
+  }
+
+  function extractReadableText(rootNode) {
+    if (!rootNode) return '';
+    let out = '';
+    const blockTags = new Set(['DIV', 'P', 'LI', 'H1', 'H2', 'H3', 'H4', 'BR', 'SECTION', 'ARTICLE']);
+
+    function appendSegment(seg, forceSpaceBoundary) {
+      if (!seg) return;
+      if (
+        forceSpaceBoundary &&
+        out &&
+        !/[\\s'’‘([{-]$/.test(out) &&
+        !/^[\\s.,!?;:)'’\\]}]/.test(seg)
+      ) {
+        out += ' ';
+      }
+      out += seg;
+    }
+
+    function walk(node) {
+      if (!node) return;
+      if (node.nodeType === 3) {
+        const val = node.textContent || '';
+        if (val) appendSegment(val, false);
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      const tag = node.tagName ? node.tagName.toUpperCase() : '';
+      if (tag === 'SVG' || tag === 'STYLE' || tag === 'SCRIPT' || tag === 'AUDIO' || tag === 'IMG') return;
+      if (tag === 'BR') {
+        appendSegment(' ', false);
+        return;
+      }
+      const isTokenLike =
+        tag === 'BUTTON' ||
+        blockTags.has(tag) ||
+        (node.getAttribute && (
+          (node.getAttribute('data-test') || '').includes('phrase') ||
+          (node.getAttribute('data-test') || '').includes('word')
+        ));
+      if (isTokenLike && out && !/[\\s'’‘([{-]$/.test(out)) {
+        const preview = (node.textContent || '').trim();
+        if (preview && !/^[.,!?;:)'’\\]}]/.test(preview)) {
+          out += ' ';
+        }
+      }
+      node.childNodes.forEach((child) => walk(child));
+      if (blockTags.has(tag) && out && !/\\s$/.test(out)) {
+        out += ' ';
+      }
+    }
+
+    walk(rootNode);
+    return out
+      .replace(/\\s+([.,!?;:])/g, '$1')
+      .replace(/\\s+/g, ' ')
+      .trim();
+  }
+
   function cleanStoryDialogueElement(el) {
     if (!el) return '';
     const phraseNodes = Array.from(
@@ -2285,21 +2723,23 @@ function buildContentJs(defaultApiEndpoint: string): string {
     let bodyText = '';
     if (phraseNodes.length > 0) {
       bodyText = phraseNodes
-        .map((n) => (n.textContent || '').trim())
+        .map((n) => {
+          const c = n.cloneNode(true);
+          stripNonTextUiControls(c);
+          return extractReadableText(c);
+        })
         .filter(Boolean)
         .join(' ')
         .replace(/\\s+/g, ' ')
         .trim();
     } else {
       const clone = el.cloneNode(true);
-      clone
-        .querySelectorAll('button, svg, audio, img, [aria-hidden="true"], [data-test*="audio"]')
-        .forEach((n) => n.remove());
-      bodyText = (clone.textContent || '').replace(/\\s+/g, ' ').trim();
+      stripNonTextUiControls(clone);
+      bodyText = extractReadableText(clone);
     }
     if (!bodyText || bodyText.length < 2) return '';
 
-    const speakerEl = el.querySelector('[data-test*="speaker"], [data-test*="character-name"]');
+    const speakerEl = el.querySelector('[data-test*="speaker-name"], [data-test*="character-name"]');
     const speaker = speakerEl && speakerEl.textContent ? speakerEl.textContent.trim() : '';
     if (speaker && speaker.length <= 24 && !bodyText.toLowerCase().startsWith(speaker.toLowerCase())) {
       return speaker + ': ' + bodyText;
@@ -2307,35 +2747,357 @@ function buildContentJs(defaultApiEndpoint: string): string {
     return bodyText;
   }
 
-  function extractStoryContextLines(root, stopBeforeEl) {
-    const storyElements = Array.from(root.querySelectorAll('[data-test="stories-element"]'));
-    const lines = [];
-    for (const el of storyElements) {
-      if (stopBeforeEl && (el === stopBeforeEl || el.contains(stopBeforeEl))) {
-        break;
+  function extractStoryOptionText(ctrl, allChoiceControls) {
+    if (!ctrl) return '';
+    // 1. Coba baca teks langsung dari elemen pilihan (jika tombol membungkus teks opsi)
+    const directClone = ctrl.cloneNode(true);
+    stripNonTextUiControls(directClone);
+    const directText = window.JuniorsHintsDict.cleanChoiceText(extractReadableText(directClone));
+    if (directText && directText.length >= 2 && !/^[0-9]$/.test(directText)) {
+      return directText;
+    }
+
+    // 2. Jika tombol hanyalah kotak centang (checkbox/radio) kosong, naik ke baris <li>/<div> induknya
+    //    yang membungkus kotak centang + teks label saudara (sibling), tanpa menyentuh pilihan lain!
+    const others = (Array.isArray(allChoiceControls) ? allChoiceControls : []).filter((c) => c !== ctrl);
+    let bestRow = null;
+    let cur = ctrl.parentElement;
+    for (let depth = 0; depth < 4 && cur && cur !== document.body; depth++) {
+      const containsOther = others.some((other) => cur.contains(other));
+      if (containsOther) break;
+      const clone = cur.cloneNode(true);
+      // Hapus kontrol checkbox/radio di dalam clone agar tidak mengacaukan teks
+      clone
+        .querySelectorAll(
+          '[data-test="stories-choice"], [data-test*="stories-choice"], [role="checkbox"], [role="radio"], input[type="checkbox"], input[type="radio"]'
+        )
+        .forEach((n) => n.remove());
+      stripNonTextUiControls(clone);
+      const rowText = window.JuniorsHintsDict.cleanChoiceText(extractReadableText(clone));
+      if (rowText && rowText.length >= 2 && rowText.length <= 200) {
+        bestRow = { el: cur, text: rowText };
+        // Jika sudah berada di <li> atau label atau listitem, berhenti di sini
+        const tag = cur.tagName ? cur.tagName.toUpperCase() : '';
+        if (tag === 'LI' || tag === 'LABEL' || cur.getAttribute('role') === 'listitem') {
+          break;
+        }
       }
+      cur = cur.parentElement;
+    }
+    return bestRow ? bestRow.text : '';
+  }
+
+  function findRowContainerForChoice(ctrl, allChoiceControls) {
+    const others = (Array.isArray(allChoiceControls) ? allChoiceControls : []).filter((c) => c !== ctrl);
+    let row = ctrl;
+    let cur = ctrl.parentElement;
+    for (let depth = 0; depth < 4 && cur && cur !== document.body; depth++) {
+      if (others.some((other) => cur.contains(other))) break;
+      row = cur;
+      const tag = cur.tagName ? cur.tagName.toUpperCase() : '';
+      if (tag === 'LI' || tag === 'LABEL' || cur.getAttribute('role') === 'listitem') break;
+      cur = cur.parentElement;
+    }
+    return row;
+  }
+
+  function findSharedListContainer(nodes) {
+    if (!Array.isArray(nodes) || nodes.length === 0) return null;
+    let ancestor = nodes[0].parentElement;
+    while (ancestor && ancestor !== document.body) {
+      if (nodes.every((n) => ancestor.contains(n))) {
+        return ancestor;
+      }
+      ancestor = ancestor.parentElement;
+    }
+    return null;
+  }
+
+  function findStoryQuestionForGroup(root, groupContainer, choiceRows) {
+    if (!groupContainer) return { questionText: '', questionEl: null };
+
+    // 1. Cari teks pertanyaan di dalam container grup (atau pembungkus stories-element terdekat) di luar baris opsi
+    const wrapper = groupContainer.closest('[data-test="stories-element"]') || groupContainer;
+    const wrapperClone = wrapper.cloneNode(true);
+    // Hapus seluruh baris opsi atau daftar <ul>/<ol> yang memuat pilihan dari clone
+    const choiceTextSet = new Set(
+      choiceRows.map((r) => window.JuniorsHintsDict.normalize(r.text)).filter(Boolean)
+    );
+    wrapperClone
+      .querySelectorAll(
+        'ul, ol, [role="radiogroup"], [role="group"], [data-test="stories-choice"], [data-test*="stories-choice"], [data-test="challenge-choice"]'
+      )
+      .forEach((n) => n.remove());
+    stripNonTextUiControls(wrapperClone);
+    let qText = extractReadableText(wrapperClone);
+    // Pastikan teks pertanyaan bukan duplikat dari salah satu opsi
+    if (qText && choiceTextSet.has(window.JuniorsHintsDict.normalize(qText))) {
+      qText = '';
+    }
+    if (qText && qText.length >= 4 && qText.length <= 220) {
+      return { questionText: qText, questionEl: wrapper };
+    }
+
+    // 2. Jika heading pertanyaan berada tepat di elemen saudara sebelumnya (mis. <div>Junior chiede a Lin di</div> sebelum <ul>)
+    let target = groupContainer;
+    for (let depth = 0; depth < 3 && target && target !== root; depth++) {
+      let prev = target.previousElementSibling;
+      while (prev && !isElementVisible(prev)) {
+        prev = prev.previousElementSibling;
+      }
+      if (prev) {
+        const hasAudioBtn = Boolean(
+          prev.querySelector('[data-test*="audio"], [data-test*="speaker"]') ||
+          Array.from(prev.querySelectorAll('button')).some((b) => {
+            const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+            return aria.includes('audio') || aria.includes('speak') || aria.includes('listen') || Boolean(b.querySelector('svg'));
+          })
+        );
+        if (!hasAudioBtn) {
+          const prevClone = prev.cloneNode(true);
+          stripNonTextUiControls(prevClone);
+          const prevText = extractReadableText(prevClone);
+          if (
+            prevText &&
+            prevText.length >= 4 &&
+            prevText.length <= 220 &&
+            !choiceTextSet.has(window.JuniorsHintsDict.normalize(prevText))
+          ) {
+            return { questionText: prevText, questionEl: prev };
+          }
+        }
+      }
+      target = target.parentElement;
+    }
+
+    return { questionText: '', questionEl: null };
+  }
+
+  function hasFollowingDialogueElement(root, groupContainer) {
+    if (!root || !groupContainer || typeof Node === 'undefined') return false;
+    const storyEls = Array.from(root.querySelectorAll('[data-test="stories-element"]')).filter(
+      isElementVisible
+    );
+    for (const el of storyEls) {
+      if (el === groupContainer || el.contains(groupContainer) || groupContainer.contains(el)) {
+        continue;
+      }
+      const pos = groupContainer.compareDocumentPosition(el);
+      if ((pos & Node.DOCUMENT_POSITION_FOLLOWING) !== 0) {
+        const txt = cleanStoryDialogueElement(el);
+        if (txt && txt.length >= 4) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function findActiveStoryChoiceGroup(root) {
+    if (!root) return null;
+
+    // Kumpulkan kandidat kontrol pilihan secara eksplisit (data-test, ARIA role, atau input checkbox/radio)
+    const explicitSelector = [
+      '[data-test="stories-choice"]',
+      '[data-test*="stories-choice"]',
+      '[data-test="challenge-choice"]',
+      '[role="radio"]',
+      '[role="checkbox"]',
+      'input[type="radio"]',
+      'input[type="checkbox"]',
+    ].join(', ');
+
+    const rawExplicit = Array.from(root.querySelectorAll(explicitSelector)).filter((el) => {
+      if (el.closest('#' + HOST_ID)) return false;
+      if (!isElementVisible(el)) return false;
+      if (isButtonDisabled(el)) return false;
+      if (isFooterControlButton(el)) return false;
+      return true;
+    });
+
+    const candidateGroups = [];
+
+    if (rawExplicit.length >= 2) {
+      // Kelompokkan kontrol berdasarkan container list induk terdekat (<ul>/<ol>/[role=radiogroup]/div)
+      const byParent = new Map();
+      for (const ctrl of rawExplicit) {
+        const listParent =
+          ctrl.closest('ul, ol, [role="radiogroup"], [role="group"], [data-test="stories-element"]') ||
+          (ctrl.parentElement && ctrl.parentElement.parentElement) ||
+          ctrl.parentElement;
+        if (!listParent) continue;
+        if (!byParent.has(listParent)) byParent.set(listParent, []);
+        byParent.get(listParent).push(ctrl);
+      }
+      for (const [container, ctrls] of byParent.entries()) {
+        if (ctrls.length >= 2) {
+          candidateGroups.push({ container, controls: ctrls });
+        }
+      }
+    }
+
+    // Fallback struktural: jika Duolingo merender kotak centang tanpa data-test/role,
+    // cari <ul>/<ol>/<div> yang memiliki 2-5 baris anak dengan kotak tombol kosong (<= 56px) + teks opsi!
+    if (candidateGroups.length === 0) {
+      const lists = Array.from(root.querySelectorAll('ul, ol, [role="list"], div')).filter((el) => {
+        if (el.closest('#' + HOST_ID) || el.closest('header') || el.closest('footer') || el.closest('nav')) {
+          return false;
+        }
+        if (!isElementVisible(el)) return false;
+        const children = Array.from(el.children).filter(isElementVisible);
+        return children.length >= 2 && children.length <= 5;
+      });
+
+      for (const listEl of lists) {
+        const rows = Array.from(listEl.children).filter(isElementVisible);
+        const matchedControls = [];
+        for (const row of rows) {
+          // Jangan anggap baris dialog (yang punya avatar/audio speaker) sebagai pilihan ganda
+          if (row.querySelector('[data-test*="audio"], [data-test*="speaker"], audio, img, canvas')) {
+            break;
+          }
+          const btns = Array.from(row.querySelectorAll('button')).filter(
+            (b) => isElementVisible(b) && !isButtonDisabled(b) && !isFooterControlButton(b)
+          );
+          if (btns.length === 0) break;
+          // Cari tombol kotak centang kosong kecil (<= 56px) atau satu-satunya tombol pilihan di baris itu
+          const squareCheckBtn = btns.find((b) => {
+            const r = b.getBoundingClientRect ? b.getBoundingClientRect() : null;
+            const isSmallSquare = r && r.width >= 14 && r.width <= 56 && r.height >= 14 && r.height <= 56;
+            const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+            if (aria.includes('audio') || aria.includes('speak') || aria.includes('listen')) return false;
+            const clone = b.cloneNode(true);
+            clone.querySelectorAll('svg, [aria-hidden="true"]').forEach((n) => n.remove());
+            const txt = (clone.textContent || '').trim();
+            return isSmallSquare && txt.length === 0 && !b.querySelector('svg');
+          });
+          const ctrl = squareCheckBtn || (btns.length === 1 && !isAudioOrIconButton(btns[0]) ? btns[0] : null);
+          if (!ctrl) break;
+          matchedControls.push(ctrl);
+        }
+        if (matchedControls.length === rows.length && matchedControls.length >= 2) {
+          candidateGroups.push({ container: listEl, controls: matchedControls });
+        }
+      }
+    }
+
+    // Pilih grup TERAKHIR (paling bawah di DOM) yang valid & tidak diikuti dialog baru di bawahnya
+    for (let i = candidateGroups.length - 1; i >= 0; i--) {
+      const grp = candidateGroups[i];
+      const rows = [];
+      for (const ctrl of grp.controls) {
+        const text = extractStoryOptionText(ctrl, grp.controls);
+        if (text) {
+          rows.push({ ctrl, rowEl: findRowContainerForChoice(ctrl, grp.controls), text });
+        }
+      }
+      if (rows.length < 2) continue;
+      const sharedContainer = findSharedListContainer(rows.map((r) => r.rowEl)) || grp.container;
+      if (hasFollowingDialogueElement(root, sharedContainer)) {
+        continue;
+      }
+      const { questionText, questionEl } = findStoryQuestionForGroup(root, sharedContainer, rows);
+      return {
+        container: sharedContainer,
+        questionEl,
+        questionText: questionText || 'Pilih jawaban yang tepat sesuai cerita',
+        choices: rows.map((r) => r.text).slice(0, 8),
+        rows,
+      };
+    }
+
+    return null;
+  }
+
+  function extractStoryContextLines(root, stopBeforeEl, excludeEls, questionTextToSkip) {
+    const excludeList = (Array.isArray(excludeEls) ? excludeEls : []).filter(Boolean);
+    const normQuestion = questionTextToSkip ? window.JuniorsHintsDict.normalize(questionTextToSkip) : '';
+
+    function isExcludedOrAfterStop(el) {
+      if (!el) return true;
+      if (el.closest('#' + HOST_ID)) return true;
+      for (const ex of excludeList) {
+        if (el === ex || el.contains(ex) || ex.contains(el)) return true;
+      }
+      if (stopBeforeEl && typeof Node !== 'undefined') {
+        if (el === stopBeforeEl || el.contains(stopBeforeEl) || stopBeforeEl.contains(el)) return true;
+        const pos = stopBeforeEl.compareDocumentPosition(el);
+        if ((pos & Node.DOCUMENT_POSITION_FOLLOWING) !== 0) return true;
+      }
+      return false;
+    }
+
+    const lines = [];
+    const storyElements = Array.from(root.querySelectorAll('[data-test="stories-element"]'));
+    for (const el of storyElements) {
+      if (isExcludedOrAfterStop(el)) continue;
       if (!isElementVisible(el)) continue;
       if (
         el.querySelector(
-          '[data-test="stories-choice"], [data-test*="stories-choice"], [data-test="challenge-choice"], button[data-test*="challenge-tap-token"]'
+          '[data-test="stories-choice"], [data-test*="stories-choice"], [data-test="challenge-choice"], [role="checkbox"], [role="radio"], button[data-test*="challenge-tap-token"]'
         )
       ) {
         continue;
       }
       const line = cleanStoryDialogueElement(el);
-      if (line && lines[lines.length - 1] !== line) {
+      if (!line) continue;
+      if (normQuestion && window.JuniorsHintsDict.normalize(line) === normQuestion) continue;
+      if (lines[lines.length - 1] !== line) {
         lines.push(line);
       }
     }
 
+    // Fallback 1: [data-test="stories-phrase"]
     if (lines.length === 0) {
       const phraseEls = Array.from(root.querySelectorAll('[data-test="stories-phrase"]'));
       for (const p of phraseEls) {
-        if (stopBeforeEl && (p === stopBeforeEl || stopBeforeEl.contains(p))) break;
+        if (isExcludedOrAfterStop(p)) continue;
         if (!isElementVisible(p)) continue;
-        const txt = (p.textContent || '').replace(/\\s+/g, ' ').trim();
-        if (txt && lines[lines.length - 1] !== txt) {
+        const c = p.cloneNode(true);
+        stripNonTextUiControls(c);
+        const txt = extractReadableText(c);
+        if (!txt) continue;
+        if (normQuestion && window.JuniorsHintsDict.normalize(txt) === normQuestion) continue;
+        if (lines[lines.length - 1] !== txt) {
           lines.push(txt);
+        }
+      }
+    }
+
+    // Fallback 2: gelembung dialog yang memuat tombol audio/speaker (tanpa data-test)
+    if (lines.length === 0) {
+      const audioBtns = Array.from(root.querySelectorAll('button')).filter((b) => {
+        if (isExcludedOrAfterStop(b) || !isElementVisible(b) || isFooterControlButton(b)) return false;
+        const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+        const dt = (b.getAttribute('data-test') || '').toLowerCase();
+        return (
+          dt.includes('audio') ||
+          dt.includes('speaker') ||
+          aria.includes('audio') ||
+          aria.includes('speak') ||
+          aria.includes('listen') ||
+          (Boolean(b.querySelector('svg')) && isAudioOrIconButton(b))
+        );
+      });
+      const seenBubbles = new Set();
+      for (const btn of audioBtns) {
+        let bubble = btn.parentElement;
+        for (let d = 0; d < 3 && bubble && bubble !== root; d++) {
+          const clone = bubble.cloneNode(true);
+          stripNonTextUiControls(clone);
+          const txt = extractReadableText(clone);
+          if (txt && txt.length >= 3 && txt.length <= 320) {
+            break;
+          }
+          bubble = bubble.parentElement;
+        }
+        if (!bubble || seenBubbles.has(bubble) || isExcludedOrAfterStop(bubble)) continue;
+        seenBubbles.add(bubble);
+        const line = cleanStoryDialogueElement(bubble);
+        if (!line) continue;
+        if (normQuestion && window.JuniorsHintsDict.normalize(line) === normQuestion) continue;
+        if (lines[lines.length - 1] !== line) {
+          lines.push(line);
         }
       }
     }
@@ -2343,22 +3105,49 @@ function buildContentJs(defaultApiEndpoint: string): string {
     return lines.slice(-12);
   }
 
+  function getStoryTapTokenButtons(container) {
+    if (!container) return [];
+    const raw = Array.from(
+      container.querySelectorAll(
+        'button[data-test*="challenge-tap-token"], [data-test="word-bank"] button, button[data-test*="stories-phrase-token"], button[data-test*="stories-match-token"]'
+      )
+    );
+    const seen = new Set();
+    const out = [];
+    for (const btn of raw) {
+      if (seen.has(btn)) continue;
+      seen.add(btn);
+      if (btn.closest('[data-test="challenge-choice"], [data-test*="stories-choice"]')) continue;
+      if (!isElementVisible(btn) || isButtonDisabled(btn) || isFooterControlButton(btn)) continue;
+      const parentBtn = btn.parentElement && btn.parentElement.closest('button[data-test*="challenge-tap-token"]');
+      if (parentBtn) continue;
+      const label = extractTapTokenText(btn);
+      if (!label) continue;
+      out.push({ el: btn, text: label });
+    }
+    return out;
+  }
+
   function extractStoryQuestionText(container) {
     if (!container) return '';
     const explicit =
       container.querySelector(
-        '[data-test*="stories-prompt"], [data-test*="challenge-header"], h1, h2, h3, [data-test="stories-phrase"]'
+        '[data-test*="stories-prompt"], [data-test*="challenge-header"], h1, h2, h3'
       );
-    if (explicit && !explicit.closest('button') && explicit.textContent && explicit.textContent.trim()) {
-      return explicit.textContent.replace(/\\s+/g, ' ').trim();
+    if (explicit && !explicit.closest('button')) {
+      const c = explicit.cloneNode(true);
+      stripNonTextUiControls(c);
+      const t = extractReadableText(c);
+      if (t) return t;
     }
     const clone = container.cloneNode(true);
     clone
       .querySelectorAll(
-        '[data-test="stories-choice"], [data-test*="stories-choice"], [data-test="challenge-choice"], button, svg, ul, ol'
+        '[data-test="stories-choice"], [data-test*="stories-choice"], [data-test="challenge-choice"], [data-test="word-bank"], button[data-test*="challenge-tap-token"], ul, ol'
       )
       .forEach((n) => n.remove());
-    return (clone.textContent || '').replace(/\\s+/g, ' ').trim();
+    stripNonTextUiControls(clone);
+    return extractReadableText(clone);
   }
 
   function detectStoryMode() {
@@ -2375,7 +3164,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
     const activeEl = storyElements.length > 0 ? storyElements[storyElements.length - 1] : root;
 
     // 1. Mode Story — Penutup Pasangkan Kata (Match Pairs)
-    const activeTapTokens = getOuterTapTokenButtons(activeEl).filter((item) => !isButtonDisabled(item.el));
+    const activeTapTokens = getStoryTapTokenButtons(activeEl);
     const activeText = (activeEl.textContent || '').toLowerCase();
     const looksLikeMatchHeader =
       /\\b(tap the pairs|select the matching pairs|match the pairs|pasangkan|coppie)\\b/i.test(activeText) ||
@@ -2435,100 +3224,100 @@ function buildContentJs(defaultApiEndpoint: string): string {
       };
     }
 
-    // 2. Mode Story — Pilihan Ganda / Pemahaman Cerita / Benar-Salah
-    const choiceNodes = Array.from(
-      activeEl.querySelectorAll(
-        '[data-test="stories-choice"], [data-test*="stories-choice"], [data-test="challenge-choice"], button[role="radio"]'
-      )
-    ).filter((el) => isElementVisible(el) && !isButtonDisabled(el));
+    // 2. Mode Story — Pilihan Ganda / Pemahaman Cerita / Benar-Salah (mendukung kotak centang & label saudara!)
+    const activeChoiceGroup = findActiveStoryChoiceGroup(root);
+    if (activeChoiceGroup && activeChoiceGroup.choices.length >= 2) {
+      const { questionText, questionEl, choices, container } = activeChoiceGroup;
+      const stopBefore = questionEl || container;
+      const storyContext = extractStoryContextLines(
+        root,
+        stopBefore,
+        [container, questionEl],
+        questionText
+      );
+      const quoted = window.JuniorsHintsDict.extractQuotedPromptFromInstruction(questionText);
+      const contextSample = storyContext.slice(-4).join(' ');
+      const resolvedDirection = resolveEffectiveDirection({
+        prompt: quoted || contextSample || questionText,
+        instruction: questionText,
+        choices,
+      });
 
-    if (choiceNodes.length >= 2) {
-      const choices = choiceNodes.map(extractChoiceText).filter(Boolean).slice(0, 8);
-      if (choices.length >= 2) {
-        const questionText = extractStoryQuestionText(activeEl) || 'Pilih jawaban yang tepat sesuai cerita';
-        const storyContext = extractStoryContextLines(root, activeEl);
-        const quoted = window.JuniorsHintsDict.extractQuotedPromptFromInstruction(questionText);
-        const contextSample = storyContext.slice(-4).join(' ');
-        const resolvedDirection = resolveEffectiveDirection({
-          prompt: quoted || contextSample || questionText,
-          instruction: questionText,
+      // Sub-kasus 2a: "Tap the option that means ..." -> cocokkan kosa kata lokal terlebih dahulu
+      if (quoted) {
+        const localChoice = window.JuniorsHintsDict.matchChoiceLocally(
+          quoted,
+          resolvedDirection,
           choices,
-        });
-
-        // Sub-kasus 2a: "Tap the option that means ..." -> cocokkan kosa kata lokal terlebih dahulu
-        if (quoted) {
-          const localChoice = window.JuniorsHintsDict.matchChoiceLocally(
-            quoted,
-            resolvedDirection,
-            choices,
-            state.customEntries,
-            state.learnedEntries
-          );
-          if (localChoice) {
-            return {
-              type: 'multiple_choice',
-              typeLabel: 'Mode Story · Pilih Kata',
-              promptText: quoted,
-              storyContext,
-              resolvedDirection,
-              isTextInput: false,
-              answer: localChoice.text,
-              choiceIndex: localChoice.index,
-              note:
-                'Cocok dengan Opsi ' +
-                (localChoice.index + 1) +
-                (localChoice.note ? ' — ' + localChoice.note : '.'),
-              exact: true,
-              source: (localChoice.source || 'Kamus Lokal') + ' · Story',
-              choices,
-            };
-          }
-        }
-
-        // Sub-kasus 2b: Pertanyaan pemahaman / Benar-Salah berdasarkan dialog cerita
-        const localStoryMatch = window.JuniorsHintsDict.scoreStoryChoiceAgainstContext(
-          questionText,
-          choices,
-          storyContext
+          state.customEntries,
+          state.learnedEntries
         );
-        if (localStoryMatch && localStoryMatch.score >= 55) {
+        if (localChoice) {
           return {
-            type: 'story_mode',
-            typeLabel: 'Mode Story · Pilihan',
-            promptText: questionText,
+            type: 'multiple_choice',
+            typeLabel: 'Mode Story · Pilih Kata',
+            promptText: quoted,
             storyContext,
             resolvedDirection,
             isTextInput: false,
-            answer: localStoryMatch.text,
-            choiceIndex: localStoryMatch.index,
-            note: 'Cocok dengan Opsi ' + (localStoryMatch.index + 1) + ' berdasarkan konteks dialog cerita.',
+            answer: localChoice.text,
+            choiceIndex: localChoice.index,
+            note:
+              'Cocok dengan Opsi ' +
+              (localChoice.index + 1) +
+              (localChoice.note ? ' — ' + localChoice.note : '.'),
             exact: true,
-            source: 'Konteks Story',
+            source: (localChoice.source || 'Kamus Lokal') + ' · Story',
             choices,
           };
         }
+      }
 
+      // Sub-kasus 2b: Pertanyaan pemahaman / pelengkap kalimat berdasarkan dialog cerita (IDF + sinonim + negasi)
+      const localStoryMatch = window.JuniorsHintsDict.scoreStoryChoiceAgainstContext(
+        questionText,
+        choices,
+        storyContext
+      );
+      if (localStoryMatch && localStoryMatch.score >= 35) {
         return {
           type: 'story_mode',
           typeLabel: 'Mode Story · Pilihan',
           promptText: questionText,
           storyContext,
+          storyContextHint: 'Pertanyaan: ' + questionText,
           resolvedDirection,
           isTextInput: false,
-          answer: '',
-          choiceIndex: undefined,
-          note: 'Membaca konteks dialog Mode Story untuk menentukan jawaban terbaik...',
-          exact: false,
-          source: 'Mode Story',
+          answer: localStoryMatch.text,
+          choiceIndex: localStoryMatch.index,
+          note: 'Cocok dengan Opsi ' + (localStoryMatch.index + 1) + ' berdasarkan konteks dialog cerita.',
+          exact: true,
+          source: 'Konteks Story',
           choices,
         };
       }
+
+      return {
+        type: 'story_mode',
+        typeLabel: 'Mode Story · Pilihan',
+        promptText: questionText,
+        storyContext,
+        storyContextHint: 'Pertanyaan: ' + questionText,
+        resolvedDirection,
+        isTextInput: false,
+        answer: '',
+        choiceIndex: undefined,
+        note: 'Membaca konteks dialog Mode Story untuk menentukan jawaban terbaik...',
+        exact: false,
+        source: 'Mode Story',
+        choices,
+      };
     }
 
     // 3. Mode Story — Inline Tap-the-Word / Susun Kata di dalam Story Element aktif
     if (activeTapTokens.length >= 2) {
       const questionText = extractStoryQuestionText(activeEl);
-      const storyContext = extractStoryContextLines(root, activeEl);
+      const storyContext = extractStoryContextLines(root, activeEl, [activeEl], questionText);
       const quoted = window.JuniorsHintsDict.extractQuotedPromptFromInstruction(questionText);
       const isTapWordPrompt =
         Boolean(quoted) && /\\b(tap|select|means|word|phrase|pilih|arti)\\b/i.test(questionText);
@@ -2613,7 +3402,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
     }
 
     // 4. Mode Story — Dialog Bacaan Aktif (terjemahkan baris dialog terbaru secara langsung!)
-    const allLines = extractStoryContextLines(root, null);
+    const allLines = extractStoryContextLines(root, null, [], '');
     if (allLines.length > 0) {
       const latestFullLine = allLines[allLines.length - 1];
       const strippedLine = latestFullLine.replace(/^[^:]{1,24}:\\s*/, '').trim() || latestFullLine;
@@ -3146,6 +3935,9 @@ function buildContentJs(defaultApiEndpoint: string): string {
 
     if (isMcWithChoices && typeof data.choiceIndex === 'number') {
       answerEl.textContent = 'Opsi ' + (data.choiceIndex + 1) + ' · ' + data.answer;
+    } else if (isMcWithChoices && data.storyHintSummary) {
+      answerEl.className = 'answer answer-pairs';
+      answerEl.textContent = data.storyHintSummary;
     } else if (isMcWithChoices) {
       answerEl.className = 'answer answer-hint';
       answerEl.textContent = data.answer
@@ -3174,6 +3966,8 @@ function buildContentJs(defaultApiEndpoint: string): string {
       contextEl.textContent = 'Kalimat lengkap: ' + data.fullSentence;
     } else if (data.type === 'story_line' && data.originalLine) {
       contextEl.textContent = 'Dialog asli: ' + data.originalLine;
+    } else if (data.storyContextHint) {
+      contextEl.textContent = data.storyContextHint;
     } else {
       contextEl.remove();
     }
@@ -3366,6 +4160,12 @@ function buildContentJs(defaultApiEndpoint: string): string {
         blankParts: Array.isArray(resp.data.blankParts) ? resp.data.blankParts : undefined,
         fullSentence: typeof resp.data.fullSentence === 'string' ? resp.data.fullSentence : undefined,
         matchedPairs: Array.isArray(resp.data.matchedPairs) ? resp.data.matchedPairs : undefined,
+        storyHintSummary:
+          typeof resp.data.storyHintSummary === 'string' ? resp.data.storyHintSummary : undefined,
+        storyContextHint:
+          typeof resp.data.storyContextHint === 'string'
+            ? resp.data.storyContextHint
+            : detected.storyContextHint,
         note: resp.data.grammarNote,
         exact: hasChoices ? typeof matchedChoiceIndex === 'number' : true,
         source: savedAutoLearn ? baseSource + ' · Auto-Learn' : baseSource,
@@ -4813,12 +5613,12 @@ document.addEventListener('DOMContentLoaded', () => {
 }
 
 function buildReadmeTxt(defaultApiEndpoint: string): string {
-  return `Junior's Hints — Study Helper for Duolingo (v1.7.0)
+  return `Junior's Hints — Study Helper for Duolingo (v1.7.1)
 Tagline: Don't tell Duo
 ==================================================================
 
 Fitur Utama:
-- Dukungan Mode Story Penuh: otomatis membaca alur dialog Duolingo Stories untuk menerjemahkan baris dialog aktif secara langsung, menjawab pertanyaan pemahaman & Benar/Salah dengan konteks cerita, memilih kata inline ("Tap the word that means ..."), menyusun kalimat dari kepingan kata, hingga mencocokkan pasangan kata penutup Story 1-ke-1.
+- Dukungan Mode Story Penuh (v1.7.1): otomatis mendeteksi soal pilihan ganda berkotak centang & label hover-hint di Duolingo Stories, membaca alur dialog sebelumnya dengan penilaian konteks ber-IDF, sinonim bilingual, & kesadaran negasi, menerjemahkan baris dialog aktif, memilih kata inline ("Tap the word that means ..."), menyusun kalimat, hingga mencocokkan pasangan kata penutup Story 1-ke-1.
 - Deteksi Bahasa Otomatis (Otomatis EN ↔ IT): otomatis mendeteksi arah Inggris → Italia atau Italia → Inggris pada setiap soal Duolingo termasuk soal gambar dengan judul berkutip ("Which one of these is “radiator”?").
 - Salin Cerdas Lengkapi Kalimat: tombol Salin Jawaban otomatis hanya menyalin kata yang hilang (bukan seluruh kalimat), termasuk tombol Salin #1/#2 terpisah bila ada lebih dari satu kolom kosong, sambil menampilkan kalimat lengkap sebagai konteks.
 - Susun Kata Terkunci Kepingan Layar: mendeteksi seluruh kepingan kata di layar (termasuk bentuk elisi seperti "Un'idea" dan sinonim layar seperti "passata") agar tidak pernah menyarankan kata yang tidak tersedia.
@@ -4845,25 +5645,25 @@ export function getExtensionSourceFiles(explicitApiOrigin?: string): ExtensionSo
     {
       path: 'manifest.json',
       language: 'json',
-      summary: 'Konfigurasi Manifest V3 v1.7.0 dengan dukungan Mode Story, izin cadangan neural Google Translate, deteksi bahasa otomatis, & halaman Pengaturan',
+      summary: 'Konfigurasi Manifest V3 v1.7.1 dengan dukungan Mode Story (checkbox & hover-hint), izin cadangan neural Google Translate, deteksi bahasa otomatis, & halaman Pengaturan',
       content: buildManifestJson(apiOrigin),
     },
     {
       path: 'background.js',
       language: 'javascript',
-      summary: 'Service worker MV3 untuk Fallback AI (/api/solve) berkonteks Mode Story, cadangan neural daring (Google Translate + MyMemory tersaring), ekstraksi kata hilang, Susun Kata, & Pasangkan Kata 1-ke-1',
+      summary: 'Service worker MV3 untuk Fallback AI (/api/solve) berkonteks Mode Story, cadangan neural daring (Google Translate + sinonim/negasi + ringkasan opsi Story), ekstraksi kata hilang, Susun Kata, & Pasangkan Kata 1-ke-1',
       content: buildBackgroundJs(defaultApiEndpoint),
     },
     {
       path: 'content.js',
       language: 'javascript',
-      summary: 'Detektor DOM Duolingo v1.7.0 untuk Mode Story (dialog aktif, pemahaman, pilih kata, susun kata, pasangan penutup) & seluruh tipe lesson reguler',
+      summary: 'Detektor DOM Duolingo v1.7.1 untuk Mode Story (pilihan kotak centang & label saudara, dialog aktif, pilih kata, susun kata, pasangan penutup) & seluruh tipe lesson reguler',
       content: buildContentJs(defaultApiEndpoint),
     },
     {
       path: 'dictionary.js',
       language: 'javascript',
-      summary: 'Kamus frasa multi-sinonim, detektor bahasa otomatis EN ↔ IT, pencocokan konteks Mode Story, ekstraksi kata hilang, & pencocokan opsi/bank kata/pasangan lokal',
+      summary: 'Kamus frasa multi-sinonim, detektor bahasa otomatis EN ↔ IT, pencocokan konteks Mode Story (IDF, sinonim bilingual, & negasi), ekstraksi kata hilang, & pencocokan opsi/bank kata/pasangan lokal',
       content: buildDictionaryJs(),
     },
     {
@@ -4905,7 +5705,7 @@ export function getExtensionSourceFiles(explicitApiOrigin?: string): ExtensionSo
     {
       path: 'README.txt',
       language: 'text',
-      summary: 'Panduan pemasangan Load Unpacked & fitur Mode Story v1.7.0 di Chrome & Brave',
+      summary: 'Panduan pemasangan Load Unpacked & fitur Mode Story v1.7.1 di Chrome & Brave',
       content: buildReadmeTxt(defaultApiEndpoint),
     },
   ];
