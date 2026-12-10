@@ -46,6 +46,15 @@ import {
   resolveDefaultAiEndpoint,
   sanitizeApiOrigin,
 } from './extensionGenerator';
+import {
+  computeDynamicPopupPosition,
+  detectThemeFromSignals,
+  getNextPopupPosition,
+  parseRgbLuminance,
+  resolveEffectiveTheme,
+  sanitizePopupPosition,
+  sanitizeThemeMode,
+} from './popupLayout';
 import { generateExtensionIconPng } from './zipBuilder';
 
 test('expanded EN-IT lexicon and glossary cover broad daily vocabulary', () => {
@@ -205,6 +214,8 @@ test('backup payload exports and validates JSON safely while rejecting unsafe UR
       aiFallback: true,
       autoLearn: true,
       direction: 'it-en',
+      popupPosition: 'near-challenge',
+      themeMode: 'dark',
       apiEndpoint: 'https://juniors-hints.run.app/api/solve',
     },
     customEntries: custom,
@@ -215,6 +226,8 @@ test('backup payload exports and validates JSON safely while rejecting unsafe UR
   assert.equal(roundtrip.valid, true);
   assert.equal(roundtrip.preferences?.direction, 'it-en');
   assert.equal(roundtrip.preferences?.autoLearn, true);
+  assert.equal(roundtrip.preferences?.popupPosition, 'near-challenge');
+  assert.equal(roundtrip.preferences?.themeMode, 'dark');
   assert.equal(
     roundtrip.preferences?.apiEndpoint,
     'https://juniors-hints.run.app/api/solve'
@@ -686,13 +699,111 @@ test('feedbackStore records Like/Dislike, tracks rejected answers, builds AI-rea
     feedbackLogs: logs,
     dislikedAnswers: dislikedMap,
   });
-  assert.equal(fullBackup.version, '1.8.0');
+  assert.equal(fullBackup.version, '1.9.0');
   const parsedFull = parseAndValidateBackupJson(JSON.stringify(fullBackup));
   assert.equal(parsedFull.valid, true);
   assert.equal(parsedFull.feedbackLogs?.length, 3);
 });
 
-test('generates valid v1.8.0 Manifest V3 extension with Like/Dislike, 3-strike re-evaluation, DOM diagnostics, Word Bank lock, Audio Match, and Story Mode', () => {
+test('popupLayout detects Duolingo dark/light theme accurately and computes safe dynamic popup coordinates', () => {
+  // Luminance parsing (Duolingo dark #131f24 vs light #ffffff vs transparent)
+  const duoDarkLum = parseRgbLuminance('rgb(19, 31, 36)');
+  assert.ok(duoDarkLum !== null && duoDarkLum < 0.2);
+  const duoHexDarkLum = parseRgbLuminance('#131f24');
+  assert.ok(duoHexDarkLum !== null && duoHexDarkLum < 0.2);
+  const lightLum = parseRgbLuminance('rgb(255, 255, 255)');
+  assert.ok(lightLum !== null && lightLum > 0.95);
+  assert.equal(parseRgbLuminance('rgba(0, 0, 0, 0)'), null);
+
+  // Theme signal detection prioritizes painted opaque backgrounds over class names
+  assert.equal(
+    detectThemeFromSignals({
+      backgroundColors: ['rgba(0, 0, 0, 0)', 'rgb(19, 31, 36)'],
+      prefersDark: false,
+    }),
+    'dark'
+  );
+  assert.equal(
+    detectThemeFromSignals({
+      backgroundColors: ['rgb(255, 255, 255)'],
+      prefersDark: true,
+    }),
+    'light'
+  );
+  assert.equal(
+    detectThemeFromSignals({
+      backgroundColors: ['transparent'],
+      dataTheme: 'dark',
+    }),
+    'dark'
+  );
+  assert.equal(
+    detectThemeFromSignals({
+      backgroundColors: [],
+      prefersDark: true,
+    }),
+    'dark'
+  );
+
+  // Resolve effective theme
+  assert.equal(resolveEffectiveTheme('auto', 'dark'), 'dark');
+  assert.equal(resolveEffectiveTheme('auto', 'light'), 'light');
+  assert.equal(resolveEffectiveTheme('light', 'dark'), 'light');
+  assert.equal(resolveEffectiveTheme('dark', 'light'), 'dark');
+
+  // Position sanitization & cycling
+  assert.equal(sanitizePopupPosition('near-challenge'), 'near-challenge');
+  assert.equal(sanitizePopupPosition('invalid-pos', 'bottom-left'), 'bottom-left');
+  assert.equal(sanitizeThemeMode('auto'), 'auto');
+  assert.equal(sanitizeThemeMode('invalid', 'dark'), 'dark');
+  assert.equal(getNextPopupPosition('near-challenge'), 'bottom-right');
+  assert.equal(getNextPopupPosition('top-left'), 'near-challenge');
+
+  // Dynamic placement: prefers right of centered Duolingo exercise when space fits
+  const rightCoords = computeDynamicPopupPosition({
+    anchorRect: { top: 140, left: 360, right: 960, bottom: 520, width: 600, height: 380 },
+    popupWidth: 340,
+    popupHeight: 240,
+    viewport: { width: 1440, height: 900 },
+  });
+  assert.equal(rightCoords.placement, 'right');
+  assert.ok(rightCoords.left >= 976);
+  assert.ok(rightCoords.left + 340 <= 1440 - 16);
+
+  // Dynamic placement: falls back to left when exercise sits close to right edge
+  const leftCoords = computeDynamicPopupPosition({
+    anchorRect: { top: 140, left: 480, right: 1220, bottom: 520, width: 740, height: 380 },
+    popupWidth: 340,
+    popupHeight: 240,
+    viewport: { width: 1440, height: 900 },
+  });
+  assert.equal(leftCoords.placement, 'left');
+  assert.ok(leftCoords.left + 340 <= 480);
+
+  // Dynamic placement: places below when horizontal margins are too narrow but vertical room exists above footer
+  const belowCoords = computeDynamicPopupPosition({
+    anchorRect: { top: 80, left: 80, right: 720, bottom: 380, width: 640, height: 300 },
+    popupWidth: 340,
+    popupHeight: 220,
+    viewport: { width: 800, height: 800 },
+  });
+  assert.equal(belowCoords.placement, 'below');
+  assert.ok(belowCoords.top >= 396);
+  assert.ok(belowCoords.top + 220 <= 800 - 96);
+
+  // Dynamic placement: safe fallback when anchor is null
+  const fallbackCoords = computeDynamicPopupPosition({
+    anchorRect: null,
+    popupWidth: 340,
+    popupHeight: 220,
+    viewport: { width: 1280, height: 720 },
+  });
+  assert.equal(fallbackCoords.placement, 'fallback');
+  assert.ok(fallbackCoords.left >= 16);
+  assert.ok(fallbackCoords.top >= 16);
+});
+
+test('generates valid v1.9.0 Manifest V3 extension with movable/dynamic popup, Duolingo dark mode, Like/Dislike, 3-strike re-evaluation, Word Bank lock, Audio Match, and Story Mode', () => {
   const testOrigin = 'https://juniors-hints.run.app';
   const files = getExtensionSourceFiles(testOrigin);
   const manifestFile = files.find((f) => f.path === 'manifest.json');
@@ -814,7 +925,7 @@ test('generates valid v1.8.0 Manifest V3 extension with Like/Dislike, 3-strike r
 
   const parsed = JSON.parse(manifestFile.content);
   assert.equal(parsed.manifest_version, 3);
-  assert.equal(parsed.version, '1.8.0');
+  assert.equal(parsed.version, '1.9.0');
   assert.equal(parsed.name, "Junior's Hints — Study Helper for Duolingo");
   assert.equal(parsed.background?.service_worker, 'background.js');
   assert.equal(parsed.options_ui?.page, 'options.html');
@@ -900,13 +1011,25 @@ test('generates valid v1.8.0 Manifest V3 extension with Like/Dislike, 3-strike r
   assert.ok(contentFile.content.includes('chrome.storage.local'));
   assert.ok(contentFile.content.includes('pd-open-options'));
   assert.ok(contentFile.content.includes('aiCache'));
+  assert.ok(contentFile.content.includes('detectDuolingoTheme'));
+  assert.ok(contentFile.content.includes('computeNearChallengePosition'));
+  assert.ok(contentFile.content.includes('findChallengeAnchorRect'));
+  assert.ok(contentFile.content.includes('initHeaderDrag'));
+  assert.ok(contentFile.content.includes('pd-cycle-pos'));
+  assert.ok(contentFile.content.includes('data-theme="dark"'));
+  assert.ok(contentFile.content.includes("popupPosition: 'bottom-right'"));
+  assert.ok(contentFile.content.includes("themeMode: 'auto'"));
   assert.ok(contentFile.content.includes('#0369a1'));
   assert.ok(popupHtmlFile.content.includes('id="dir-auto"'));
+  assert.ok(popupHtmlFile.content.includes('id="popup-position"'));
+  assert.ok(popupHtmlFile.content.includes('id="theme-auto"'));
   assert.ok(popupHtmlFile.content.includes('id="open-options"'));
   assert.ok(popupHtmlFile.content.includes('id="toggle-autolearn"'));
   assert.ok(popupJsFile.content.includes('juniors-hints-backup.json'));
   assert.ok(popupJsFile.content.includes('openOptionsPage'));
   assert.ok(optionsHtmlFile.content.includes('id="opt-dir-auto"'));
+  assert.ok(optionsHtmlFile.content.includes('id="opt-popup-position"'));
+  assert.ok(optionsHtmlFile.content.includes('id="opt-theme-auto"'));
   assert.ok(optionsHtmlFile.content.includes('id="opt-fb-export"'));
   assert.ok(optionsHtmlFile.content.includes('id="opt-fb-copy"'));
   assert.ok(optionsHtmlFile.content.includes('Pengaturan Junior'));

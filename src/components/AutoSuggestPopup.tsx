@@ -11,6 +11,7 @@ import {
   Copy,
   CornerDownLeft,
   Loader2,
+  Move,
   RefreshCw,
   Settings,
   ThumbsDown,
@@ -21,6 +22,11 @@ import {
   FeedbackVote,
   MAX_DISLIKES_BEFORE_GIVE_UP,
 } from '../core/feedbackStore';
+import {
+  PopupPositionMode,
+  ResolvedTheme,
+  getPopupPositionLabel,
+} from '../core/popupLayout';
 import { SolverSuggestion } from '../core/solverEngine';
 
 interface AutoSuggestPopupProps {
@@ -30,6 +36,9 @@ interface AutoSuggestPopupProps {
   isAutoMode?: boolean;
   showGrammar: boolean;
   compactMode: boolean;
+  resolvedTheme?: ResolvedTheme;
+  popupPosition?: PopupPositionMode;
+  onCyclePosition?: () => void;
   aiLoading?: boolean;
   aiError?: string | null;
   feedbackVote?: FeedbackVote | null;
@@ -78,6 +87,9 @@ export function AutoSuggestPopup({
   isAutoMode = false,
   showGrammar,
   compactMode,
+  resolvedTheme = 'light',
+  popupPosition = 'near-challenge',
+  onCyclePosition,
   aiLoading = false,
   aiError = null,
   feedbackVote = null,
@@ -127,7 +139,10 @@ export function AutoSuggestPopup({
     : baseDirectionLabel;
 
   const isBusy = aiLoading || reevaluating;
+  const isDark = resolvedTheme === 'dark';
+  const isAnchoredCorner = popupPosition !== 'near-challenge';
   const currentAttempt = Math.min(dislikeCount + 1, MAX_DISLIKES_BEFORE_GIVE_UP);
+  const positionLabel = getPopupPositionLabel(popupPosition);
 
   const canSaveToCustom =
     !gaveUp &&
@@ -141,36 +156,76 @@ export function AutoSuggestPopup({
     <aside
       aria-label="Popup saran jawaban otomatis Junior's Hints"
       data-testid="auto-suggest-popup"
+      data-theme={resolvedTheme}
+      data-position={popupPosition}
       className={`border rounded-xl overflow-hidden transition-colors duration-150 ${
         gaveUp
-          ? 'bg-amber-50/70 border-amber-300'
+          ? isDark
+            ? 'bg-[#2a2115] border-amber-500/60 text-slate-100'
+            : 'bg-amber-50/70 border-amber-300'
+          : isDark
+          ? 'bg-[#1a2830] border-[#2f4958] text-slate-100'
           : 'bg-sky-50/70 border-sky-200'
       }`}
     >
       {/* Popup header */}
       <div
-        className={`px-4 py-2.5 border-b flex items-center justify-between gap-3 ${
+        className={`px-4 py-2.5 border-b flex items-center justify-between gap-2 ${
           gaveUp
-            ? 'border-amber-200 bg-amber-100/50'
+            ? isDark
+              ? 'border-amber-500/40 bg-[#352817]'
+              : 'border-amber-200 bg-amber-100/50'
+            : isDark
+            ? 'border-[#273d4a] bg-[#142026]'
             : 'border-sky-200/80 bg-sky-100/40'
         }`}
       >
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
-          <span className="text-xs font-bold text-sky-800">
-            Junior<span className="text-orange-500">'</span>s Hints
+        <div
+          className={
+            isAnchoredCorner
+              ? 'flex flex-col gap-0.5 min-w-0'
+              : 'flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0'
+          }
+        >
+          <span
+            className={`text-xs font-bold leading-tight ${
+              isDark ? 'text-sky-300' : 'text-sky-800'
+            }`}
+          >
+            Junior<span className={isDark ? 'text-orange-400' : 'text-orange-500'}>'</span>s Hints
           </span>
-          <span className="text-xs text-slate-400" aria-hidden="true">·</span>
-          <span className="text-xs text-slate-600 truncate">
+          {!isAnchoredCorner && (
+            <span
+              className={`text-xs ${isDark ? 'text-slate-500' : 'text-slate-400'}`}
+              aria-hidden="true"
+            >
+              ·
+            </span>
+          )}
+          <span
+            className={`text-[11px] sm:text-xs truncate ${
+              isDark ? 'text-slate-300' : 'text-slate-600'
+            }`}
+          >
             {gaveUp
               ? `Berhenti setelah ${MAX_DISLIKES_BEFORE_GIVE_UP}× Dislike · ${directionLabel}`
               : `${suggestion.sourceLabel} · ${directionLabel}`}
           </span>
           {!gaveUp && dislikeCount > 0 && (
             <>
-              <span className="text-xs text-slate-400" aria-hidden="true">·</span>
+              {!isAnchoredCorner && (
+                <span
+                  className={`text-xs ${isDark ? 'text-slate-500' : 'text-slate-400'}`}
+                  aria-hidden="true"
+                >
+                  ·
+                </span>
+              )}
               <span
                 data-testid="popup-attempt-label"
-                className="text-xs font-semibold text-amber-700 whitespace-nowrap"
+                className={`text-xs font-semibold whitespace-nowrap ${
+                  isDark ? 'text-amber-300' : 'text-amber-700'
+                }`}
               >
                 Percobaan {currentAttempt}/{MAX_DISLIKES_BEFORE_GIVE_UP}
               </span>
@@ -178,15 +233,35 @@ export function AutoSuggestPopup({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
+          {onCyclePosition && (
+            <button
+              type="button"
+              onClick={onCyclePosition}
+              aria-label="Ganti posisi popup hints"
+              title={`Posisi: ${positionLabel} (klik untuk pindah)`}
+              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                isDark
+                  ? 'text-slate-200 bg-[#20333d] hover:bg-[#2a4350] border border-[#345060]'
+                  : 'text-sky-800 bg-white/80 hover:bg-sky-200/60 border border-sky-200/80'
+              }`}
+            >
+              <Move className="w-3 h-3 shrink-0" aria-hidden="true" />
+              <span>{positionLabel}</span>
+            </button>
+          )}
           {onOpenSettings && (
             <button
               type="button"
               onClick={onOpenSettings}
-              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-sky-800 hover:text-orange-700 hover:bg-sky-200/60 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+              className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                isDark
+                  ? 'text-sky-300 hover:text-orange-300 hover:bg-[#223540]'
+                  : 'text-sky-800 hover:text-orange-700 hover:bg-sky-200/60'
+              }`}
             >
               <Settings className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>Pengaturan</span>
+              {!isAnchoredCorner && <span>Pengaturan</span>}
             </button>
           )}
           <button
@@ -194,7 +269,11 @@ export function AutoSuggestPopup({
             onClick={() => setCollapsed((prev) => !prev)}
             aria-expanded={!collapsed}
             aria-label={collapsed ? 'Buka detail saran jawaban' : 'Lipat saran jawaban'}
-            className="p-1 text-slate-500 hover:text-sky-900 hover:bg-sky-200/50 rounded-md transition-colors cursor-pointer shrink-0"
+            className={`p-1 rounded-md transition-colors cursor-pointer shrink-0 ${
+              isDark
+                ? 'text-slate-300 hover:text-white hover:bg-[#223540]'
+                : 'text-slate-500 hover:text-sky-900 hover:bg-sky-200/50'
+            }`}
           >
             {collapsed ? (
               <ChevronDown className="w-4 h-4" aria-hidden="true" />
@@ -215,14 +294,24 @@ export function AutoSuggestPopup({
             >
               <div className="flex items-start gap-3">
                 <AlertTriangle
-                  className="w-5 h-5 text-amber-600 shrink-0 mt-0.5"
+                  className={`w-5 h-5 shrink-0 mt-0.5 ${
+                    isDark ? 'text-amber-400' : 'text-amber-600'
+                  }`}
                   aria-hidden="true"
                 />
                 <div className="space-y-1 min-w-0 flex-1">
-                  <p className="text-sm font-bold text-slate-900">
+                  <p
+                    className={`text-sm font-bold ${
+                      isDark ? 'text-amber-100' : 'text-slate-900'
+                    }`}
+                  >
                     Maaf, Junior's Hints belum bisa memberi jawaban untuk soal ini.
                   </p>
-                  <p className="text-xs text-slate-700 leading-relaxed">
+                  <p
+                    className={`text-xs leading-relaxed ${
+                      isDark ? 'text-amber-200/90' : 'text-slate-700'
+                    }`}
+                  >
                     Setelah {MAX_DISLIKES_BEFORE_GIVE_UP} kali evaluasi ulang (Dislike), kemungkinan jenis latihan ini belum didukung sepenuhnya atau terjadi kesalahan deteksi halaman. Laporan diagnostik telah disimpan otomatis agar bisa dianalisis untuk pengembangan selanjutnya.
                   </p>
                 </div>
@@ -233,7 +322,11 @@ export function AutoSuggestPopup({
                   <button
                     type="button"
                     onClick={onOpenFeedbackReport}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-amber-900 bg-white hover:bg-amber-100/70 border border-amber-300 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold border rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                      isDark
+                        ? 'text-amber-100 bg-[#3b2c17] hover:bg-[#49361c] border-amber-500/50'
+                        : 'text-amber-900 bg-white hover:bg-amber-100/70 border-amber-300'
+                    }`}
                   >
                     <BarChart3 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     <span>Lihat Laporan Analisis</span>
@@ -243,15 +336,26 @@ export function AutoSuggestPopup({
             </div>
           ) : (
             <>
-              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+              <div
+                className={`flex flex-col ${
+                  isAnchoredCorner ? '' : 'sm:flex-row sm:items-start'
+                } justify-between gap-3.5`}
+              >
                 {/* Suggested Answer Content */}
                 <div className="min-w-0 flex-1 space-y-2">
                   {isBusy ? (
                     <div
                       role="status"
-                      className="flex items-center gap-2.5 py-2 text-sm text-sky-800"
+                      className={`flex items-center gap-2.5 py-2 text-sm ${
+                        isDark ? 'text-sky-200' : 'text-sky-800'
+                      }`}
                     >
-                      <Loader2 className="w-4 h-4 animate-spin text-orange-500 shrink-0" aria-hidden="true" />
+                      <Loader2
+                        className={`w-4 h-4 animate-spin shrink-0 ${
+                          isDark ? 'text-orange-400' : 'text-orange-500'
+                        }`}
+                        aria-hidden="true"
+                      />
                       <span>
                         {reevaluating
                           ? `Mengevaluasi ulang halaman (percobaan ${currentAttempt}/${MAX_DISLIKES_BEFORE_GIVE_UP})…`
@@ -262,16 +366,28 @@ export function AutoSuggestPopup({
                     </div>
                   ) : challenge.type === 'word_bank' && suggestion.wordOrder ? (
                     <div>
-                      <p className="text-xs font-medium text-slate-600 mb-1.5">
+                      <p
+                        className={`text-xs font-medium mb-1.5 ${
+                          isDark ? 'text-slate-300' : 'text-slate-600'
+                        }`}
+                      >
                         Urutan kata yang disarankan
                       </p>
                       <ol className="flex flex-wrap gap-1.5">
                         {suggestion.wordOrder.map((word, idx) => (
                           <li
                             key={`${word}-${idx}`}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 bg-white border border-sky-200 rounded-md text-sm font-semibold text-slate-900"
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 border rounded-md text-sm font-semibold ${
+                              isDark
+                                ? 'bg-[#131f24] border-[#2e4958] text-white'
+                                : 'bg-white border-sky-200 text-slate-900'
+                            }`}
                           >
-                            <span className="font-mono text-xs text-orange-600 tabular-nums">
+                            <span
+                              className={`font-mono text-xs tabular-nums ${
+                                isDark ? 'text-orange-400' : 'text-orange-600'
+                              }`}
+                            >
                               {idx + 1}.
                             </span>
                             <span>{word}</span>
@@ -281,18 +397,45 @@ export function AutoSuggestPopup({
                     </div>
                   ) : challenge.type === 'match_pairs' && suggestion.matchedPairs ? (
                     <div>
-                      <p className="text-xs font-medium text-slate-600 mb-1.5">
+                      <p
+                        className={`text-xs font-medium mb-1.5 ${
+                          isDark ? 'text-slate-300' : 'text-slate-600'
+                        }`}
+                      >
                         Pasangan kata yang benar
                       </p>
-                      <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5">
+                      <ul
+                        className={`grid grid-cols-1 ${
+                          isAnchoredCorner ? '' : 'sm:grid-cols-2'
+                        } gap-x-4 gap-y-1.5`}
+                      >
                         {suggestion.matchedPairs.map((pair) => (
                           <li
                             key={pair.left}
-                            className="flex items-center gap-2 text-sm py-0.5 border-b border-sky-200/60"
+                            className={`flex items-center gap-2 text-sm py-0.5 border-b ${
+                              isDark ? 'border-[#273d4a]' : 'border-sky-200/60'
+                            }`}
                           >
-                            <span className="font-medium text-slate-700">{pair.left}</span>
-                            <ArrowRight className="w-3.5 h-3.5 text-orange-500 shrink-0" aria-hidden="true" />
-                            <span className="font-semibold text-slate-900">{pair.right}</span>
+                            <span
+                              className={`font-medium ${
+                                isDark ? 'text-slate-300' : 'text-slate-700'
+                              }`}
+                            >
+                              {pair.left}
+                            </span>
+                            <ArrowRight
+                              className={`w-3.5 h-3.5 shrink-0 ${
+                                isDark ? 'text-orange-400' : 'text-orange-500'
+                              }`}
+                              aria-hidden="true"
+                            />
+                            <span
+                              className={`font-semibold ${
+                                isDark ? 'text-white' : 'text-slate-900'
+                              }`}
+                            >
+                              {pair.right}
+                            </span>
                           </li>
                         ))}
                       </ul>
@@ -300,21 +443,31 @@ export function AutoSuggestPopup({
                   ) : (challenge.type === 'multiple_choice' || challenge.type === 'story_mode') &&
                     suggestion.choiceIndex !== undefined ? (
                     <div>
-                      <p className="text-xs font-medium text-slate-600">
+                      <p
+                        className={`text-xs font-medium ${
+                          isDark ? 'text-slate-300' : 'text-slate-600'
+                        }`}
+                      >
                         {challenge.type === 'story_mode'
                           ? `Jawaban Mode Story · Opsi ${suggestion.choiceIndex + 1}`
                           : `Pilihan yang disarankan · Opsi ${suggestion.choiceIndex + 1}`}
                       </p>
                       <p
                         data-testid="suggested-answer-text"
-                        className="text-base font-bold text-slate-900 leading-snug mt-0.5"
+                        className={`text-base font-bold leading-snug mt-0.5 ${
+                          isDark ? 'text-white' : 'text-slate-900'
+                        }`}
                       >
                         {suggestion.primaryAnswer}
                       </p>
                     </div>
                   ) : (
                     <div>
-                      <p className="text-xs font-medium text-slate-600">
+                      <p
+                        className={`text-xs font-medium ${
+                          isDark ? 'text-slate-300' : 'text-slate-600'
+                        }`}
+                      >
                         {challenge.type === 'listening_text'
                           ? 'Transkripsi jawaban yang disarankan'
                           : challenge.type === 'fill_blank'
@@ -323,12 +476,18 @@ export function AutoSuggestPopup({
                       </p>
                       <p
                         data-testid="suggested-answer-text"
-                        className="text-base sm:text-lg font-bold text-slate-900 leading-snug break-words mt-0.5"
+                        className={`text-base sm:text-lg font-bold leading-snug break-words mt-0.5 ${
+                          isDark ? 'text-white' : 'text-slate-900'
+                        }`}
                       >
                         {suggestion.primaryAnswer}
                       </p>
                       {suggestion.alternatives.length > 0 && !compactMode && (
-                        <p className="text-xs text-slate-600 mt-1">
+                        <p
+                          className={`text-xs mt-1 ${
+                            isDark ? 'text-slate-300' : 'text-slate-600'
+                          }`}
+                        >
                           Alternatif diterima: {suggestion.alternatives.join(' / ')}
                         </p>
                       )}
@@ -338,16 +497,37 @@ export function AutoSuggestPopup({
                   {aiError && (
                     <div
                       role="alert"
-                      className="flex items-start gap-2 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2"
+                      className={`flex items-start gap-2 text-xs border rounded-lg px-3 py-2 ${
+                        isDark
+                          ? 'text-amber-200 bg-[#2d2415] border-amber-500/40'
+                          : 'text-amber-800 bg-amber-50 border-amber-200'
+                      }`}
                     >
-                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" aria-hidden="true" />
+                      <AlertCircle
+                        className={`w-4 h-4 shrink-0 mt-0.5 ${
+                          isDark ? 'text-amber-400' : 'text-amber-600'
+                        }`}
+                        aria-hidden="true"
+                      />
                       <span>{aiError}</span>
                     </div>
                   )}
 
                   {showGrammar && !compactMode && !isBusy && (
-                    <p className="text-xs text-slate-600 leading-relaxed pt-1 border-t border-sky-200/70">
-                      <span className="font-semibold text-slate-800">Catatan: </span>
+                    <p
+                      className={`text-xs leading-relaxed pt-1.5 border-t ${
+                        isDark
+                          ? 'text-slate-300 border-[#273d4a]'
+                          : 'text-slate-600 border-sky-200/70'
+                      }`}
+                    >
+                      <span
+                        className={`font-semibold ${
+                          isDark ? 'text-slate-100' : 'text-slate-800'
+                        }`}
+                      >
+                        Catatan:{' '}
+                      </span>
                       {suggestion.grammarNote}
                     </p>
                   )}
@@ -359,7 +539,11 @@ export function AutoSuggestPopup({
                         <button
                           type="button"
                           onClick={onTriggerAiFallback}
-                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-orange-600 hover:text-orange-700 underline underline-offset-4 cursor-pointer"
+                          className={`inline-flex items-center gap-1.5 text-xs font-semibold underline underline-offset-4 cursor-pointer ${
+                            isDark
+                              ? 'text-orange-400 hover:text-orange-300'
+                              : 'text-orange-600 hover:text-orange-700'
+                          }`}
                         >
                           <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
                           <span>Selesaikan dengan Fallback AI</span>
@@ -371,11 +555,20 @@ export function AutoSuggestPopup({
                           type="button"
                           onClick={handleSaveCustom}
                           disabled={savedCustom}
-                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-800 hover:text-sky-950 disabled:text-slate-500 cursor-pointer"
+                          className={`inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer ${
+                            isDark
+                              ? 'text-sky-300 hover:text-sky-200 disabled:text-slate-400'
+                              : 'text-sky-800 hover:text-sky-950 disabled:text-slate-500'
+                          }`}
                         >
                           {savedCustom ? (
                             <>
-                              <Check className="w-3.5 h-3.5 text-orange-500" aria-hidden="true" />
+                              <Check
+                                className={`w-3.5 h-3.5 ${
+                                  isDark ? 'text-orange-400' : 'text-orange-500'
+                                }`}
+                                aria-hidden="true"
+                              />
                               <span>Tersimpan di Kamus Kustom</span>
                             </>
                           ) : (
@@ -390,14 +583,24 @@ export function AutoSuggestPopup({
                   )}
                 </div>
 
-                {/* Action Buttons anchored cleanly on the right on desktop */}
-                <div className="flex sm:flex-col items-stretch gap-2 shrink-0 sm:w-44">
+                {/* Action Buttons */}
+                <div
+                  className={`flex ${
+                    isAnchoredCorner ? 'flex-row' : 'sm:flex-col sm:w-44'
+                  } items-stretch gap-2 shrink-0`}
+                >
                   {suggestion.showCopyButton && (
                     <button
                       type="button"
                       onClick={handleCopy}
                       disabled={isBusy || !suggestion.primaryAnswer}
-                      className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-sky-700 hover:bg-sky-800 active:bg-sky-900 disabled:bg-sky-300 rounded-lg transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-700"
+                      className={`flex-1 ${
+                        isAnchoredCorner ? '' : 'sm:flex-none'
+                      } inline-flex items-center justify-center gap-2 px-3.5 py-2 text-sm font-semibold text-white rounded-lg transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 ${
+                        isDark
+                          ? 'bg-sky-600 hover:bg-sky-500 active:bg-sky-700 disabled:bg-sky-900/60'
+                          : 'bg-sky-700 hover:bg-sky-800 active:bg-sky-900 disabled:bg-sky-300'
+                      }`}
                     >
                       {copied ? (
                         <>
@@ -419,9 +622,15 @@ export function AutoSuggestPopup({
                     disabled={isBusy || !suggestion.primaryAnswer}
                     className={`${
                       suggestion.showCopyButton
-                        ? 'flex-1 sm:flex-none px-3.5 py-2 bg-white hover:bg-sky-50 text-sky-900 border border-sky-200'
-                        : 'flex-1 sm:flex-none px-4 py-2 bg-sky-700 hover:bg-sky-800 text-white'
-                    } inline-flex items-center justify-center gap-1.5 text-sm font-semibold disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-700`}
+                        ? isDark
+                          ? 'flex-1 px-3 py-2 bg-[#131f24] hover:bg-[#1e313b] text-sky-200 border border-[#314c5b]'
+                          : 'flex-1 px-3.5 py-2 bg-white hover:bg-sky-50 text-sky-900 border border-sky-200'
+                        : isDark
+                        ? 'flex-1 px-4 py-2 bg-sky-600 hover:bg-sky-500 text-white'
+                        : 'flex-1 px-4 py-2 bg-sky-700 hover:bg-sky-800 text-white'
+                    } ${
+                      isAnchoredCorner ? '' : 'sm:flex-none'
+                    } inline-flex items-center justify-center gap-1.5 text-sm font-semibold disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500`}
                   >
                     <CornerDownLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
                     <span>
@@ -433,14 +642,26 @@ export function AutoSuggestPopup({
 
               {/* Like / Dislike Feedback Bar */}
               {(onLike || onDislike) && (
-                <div className="mt-3 pt-2.5 border-t border-sky-200/70 flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-xs text-slate-600">
+                <div
+                  className={`mt-3 pt-2.5 border-t flex flex-wrap items-center justify-between gap-2 ${
+                    isDark ? 'border-[#273d4a]' : 'border-sky-200/70'
+                  }`}
+                >
+                  <p className={`text-xs ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
                     {feedbackVote === 'like' ? (
-                      <span className="font-semibold text-emerald-700">
+                      <span
+                        className={`font-semibold ${
+                          isDark ? 'text-emerald-300' : 'text-emerald-700'
+                        }`}
+                      >
                         Ditandai benar · Tersimpan untuk analisis
                       </span>
                     ) : dislikeCount > 0 ? (
-                      <span className="font-semibold text-amber-700">
+                      <span
+                        className={`font-semibold ${
+                          isDark ? 'text-amber-300' : 'text-amber-700'
+                        }`}
+                      >
                         Evaluasi ulang aktif · {dislikeCount} jawaban ditolak (maks {MAX_DISLIKES_BEFORE_GIVE_UP}×)
                       </span>
                     ) : (
@@ -458,7 +679,11 @@ export function AutoSuggestPopup({
                         aria-pressed={feedbackVote === 'like'}
                         className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 ${
                           feedbackVote === 'like'
-                            ? 'bg-emerald-50 border-emerald-400 text-emerald-800'
+                            ? isDark
+                              ? 'bg-emerald-950/80 border-emerald-500 text-emerald-200'
+                              : 'bg-emerald-50 border-emerald-400 text-emerald-800'
+                            : isDark
+                            ? 'bg-[#131f24] border-[#314c5b] text-slate-200 hover:border-emerald-400 hover:text-emerald-200'
                             : 'bg-white border-sky-200 text-slate-700 hover:border-emerald-400 hover:text-emerald-800'
                         }`}
                       >
@@ -476,7 +701,11 @@ export function AutoSuggestPopup({
                         aria-pressed={feedbackVote === 'dislike'}
                         className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 ${
                           feedbackVote === 'dislike'
-                            ? 'bg-rose-50 border-rose-300 text-rose-800'
+                            ? isDark
+                              ? 'bg-rose-950/80 border-rose-500 text-rose-200'
+                              : 'bg-rose-50 border-rose-300 text-rose-800'
+                            : isDark
+                            ? 'bg-[#131f24] border-[#314c5b] text-slate-200 hover:border-rose-400 hover:text-rose-200'
                             : 'bg-white border-sky-200 text-slate-700 hover:border-rose-400 hover:text-rose-700'
                         }`}
                       >
@@ -498,3 +727,4 @@ export function AutoSuggestPopup({
     </aside>
   );
 }
+

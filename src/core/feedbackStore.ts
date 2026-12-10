@@ -5,7 +5,7 @@ export const DISLIKED_ANSWERS_STORAGE_KEY = 'juniors_hints_disliked_answers_v1';
 export const MAX_DISLIKES_BEFORE_GIVE_UP = 3;
 export const MAX_FEEDBACK_LOGS = 500;
 export const MAX_DISLIKED_KEYS = 400;
-export const EXTENSION_VERSION = '1.8.0';
+export const EXTENSION_VERSION = '1.9.0';
 
 export type FeedbackVote = 'like' | 'dislike';
 

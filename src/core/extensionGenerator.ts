@@ -54,9 +54,9 @@ function buildManifestJson(apiOrigin: string): string {
     {
       manifest_version: 3,
       name: "Junior's Hints — Study Helper for Duolingo",
-      version: '1.8.0',
+      version: '1.9.0',
       description:
-        "Don't tell Duo. Membantu belajar bahasa Italia ↔ Inggris di Duolingo (termasuk Mode Story & Pasangkan Audio) dengan tombol Like/Dislike adaptif (evaluasi ulang otomatis hingga 3x & laporan analisis), deteksi bahasa otomatis, Auto-Learn, & Fallback AI.",
+        "Don't tell Duo. Membantu belajar bahasa Italia ↔ Inggris di Duolingo (termasuk Mode Story & Pasangkan Audio) dengan posisi popup fleksibel (pojok, geser, atau dinamis dekat soal), Dark Mode otomatis mengikuti web Duolingo, tombol Like/Dislike adaptif, Auto-Learn, & Fallback AI.",
       permissions: ['storage', 'activeTab', 'clipboardWrite'],
       host_permissions: hostPermissions,
       background: {
@@ -2481,15 +2481,38 @@ window.JuniorsHintsDict = (() => {
 }
 
 function buildContentJs(defaultApiEndpoint: string): string {
-  return `// Junior's Hints Content Script v1.8.0 (Don't tell Duo · Like/Dislike Adaptif, Evaluasi Ulang 3x, Mode Story & Audio Match)
+  return `// Junior's Hints Content Script v1.9.0 (Don't tell Duo · Posisi Popup Dinamis/Geser, Dark Mode Otomatis Duolingo, Like/Dislike Adaptif, Mode Story & Audio Match)
 (() => {
   const HOST_ID = 'juniors-hints-shadow-host';
   const DEFAULT_API_ENDPOINT = ${JSON.stringify(defaultApiEndpoint)};
-  const EXTENSION_VERSION = '1.8.0';
+  const EXTENSION_VERSION = '1.9.0';
   const MAX_LEARNED_ENTRIES = 5000;
   const MAX_FEEDBACK_LOGS = 500;
   const MAX_DISLIKED_KEYS = 400;
   const MAX_DISLIKES = 3;
+  const VALID_POSITIONS = new Set([
+    'bottom-right',
+    'bottom-left',
+    'top-right',
+    'top-left',
+    'near-challenge',
+    'custom',
+  ]);
+  const POSITION_CYCLE = [
+    'near-challenge',
+    'bottom-right',
+    'bottom-left',
+    'top-right',
+    'top-left',
+  ];
+  const POSITION_LABELS = {
+    'near-challenge': 'Dekat Soal',
+    'bottom-right': 'Kanan Bawah',
+    'bottom-left': 'Kiri Bawah',
+    'top-right': 'Kanan Atas',
+    'top-left': 'Kiri Atas',
+    custom: 'Geser Bebas',
+  };
 
   let state = {
     enabled: true,
@@ -2498,12 +2521,16 @@ function buildContentJs(defaultApiEndpoint: string): string {
     showGrammar: true,
     aiFallback: true,
     autoLearn: true,
+    popupPosition: 'bottom-right',
+    customPosition: null,
+    themeMode: 'auto',
     apiEndpoint: DEFAULT_API_ENDPOINT,
     customEntries: [],
     learnedEntries: [],
     feedbackLogs: [],
     dislikedAnswers: {},
     lastSignature: '',
+    isDragging: false,
     wordBankSnapshot: { key: '', tiles: [] },
     challengeSession: {
       key: '',
@@ -2793,6 +2820,9 @@ function buildContentJs(defaultApiEndpoint: string): string {
           showGrammar: true,
           aiFallback: true,
           autoLearn: true,
+          popupPosition: 'bottom-right',
+          customPosition: null,
+          themeMode: 'auto',
           apiEndpoint: DEFAULT_API_ENDPOINT,
           customEntries: [],
         },
@@ -2805,6 +2835,20 @@ function buildContentJs(defaultApiEndpoint: string): string {
           state.showGrammar = Boolean(res.showGrammar);
           state.aiFallback = Boolean(res.aiFallback);
           state.autoLearn = res.autoLearn !== false;
+          state.popupPosition = VALID_POSITIONS.has(res.popupPosition)
+            ? res.popupPosition
+            : 'bottom-right';
+          state.customPosition =
+            res.customPosition &&
+            typeof res.customPosition === 'object' &&
+            typeof res.customPosition.left === 'number' &&
+            typeof res.customPosition.top === 'number'
+              ? { left: res.customPosition.left, top: res.customPosition.top }
+              : null;
+          state.themeMode =
+            res.themeMode === 'light' || res.themeMode === 'dark' || res.themeMode === 'auto'
+              ? res.themeMode
+              : 'auto';
           state.apiEndpoint =
             typeof res.apiEndpoint === 'string' && res.apiEndpoint.trim()
               ? res.apiEndpoint.trim()
@@ -4328,18 +4372,322 @@ function buildContentJs(defaultApiEndpoint: string): string {
     };
   }
 
+  function parseRgbLuminance(colorStr) {
+    if (!colorStr || typeof colorStr !== 'string') return null;
+    const trimmed = colorStr.trim().toLowerCase();
+    if (!trimmed || trimmed === 'transparent' || trimmed === 'none') return null;
+    const m = trimmed.match(
+      /^rgba?\\(\\s*(\\d+(?:\\.\\d+)?)\\s*[,\\s]\\s*(\\d+(?:\\.\\d+)?)\\s*[,\\s]\\s*(\\d+(?:\\.\\d+)?)(?:\\s*[,\\/]\\s*(\\d*(?:\\.\\d+)?))?\\s*\\)$/
+    );
+    if (!m) return null;
+    const r = Number(m[1]);
+    const g = Number(m[2]);
+    const b = Number(m[3]);
+    const a = m[4] !== undefined ? Number(m[4]) : 1;
+    if (!Number.isFinite(a) || a < 0.15) return null;
+    return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  }
+
+  function detectDuolingoTheme() {
+    try {
+      const candidates = [
+        document.body,
+        document.documentElement,
+        document.querySelector('main'),
+        document.getElementById('root'),
+      ];
+      for (const el of candidates) {
+        if (!el) continue;
+        const bg = window.getComputedStyle(el).backgroundColor;
+        const lum = parseRgbLuminance(bg);
+        if (lum !== null) {
+          return lum < 0.45 ? 'dark' : 'light';
+        }
+      }
+      const rootEl = document.documentElement;
+      const bodyEl = document.body;
+      const attrHint = (
+        (rootEl ? (rootEl.getAttribute('data-theme') || '') + ' ' + (rootEl.getAttribute('data-color-scheme') || '') : '') +
+        ' ' +
+        (bodyEl ? (bodyEl.getAttribute('data-theme') || '') : '') +
+        ' ' +
+        (rootEl ? window.getComputedStyle(rootEl).colorScheme || '' : '')
+      ).toLowerCase();
+      if (/\\bdark\\b/.test(attrHint)) return 'dark';
+      if (/\\blight\\b/.test(attrHint)) return 'light';
+      const clsHint = (
+        ((rootEl && rootEl.className) || '') +
+        ' ' +
+        ((bodyEl && bodyEl.className) || '')
+      ).toLowerCase();
+      if (/(^|\\s)(dark|dark-mode|theme-dark)(\\s|$)/.test(clsHint)) return 'dark';
+      if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+        return 'dark';
+      }
+    } catch {
+      // Fallback to light
+    }
+    return 'light';
+  }
+
+  function resolveEffectiveTheme() {
+    if (state.themeMode === 'dark') return 'dark';
+    if (state.themeMode === 'light') return 'light';
+    return detectDuolingoTheme();
+  }
+
+  function clampNum(val, min, max) {
+    if (max < min) return min;
+    return Math.max(min, Math.min(max, val));
+  }
+
+  function findChallengeAnchorRect() {
+    const vpW = window.innerWidth || 1280;
+    const vpH = window.innerHeight || 800;
+    const container =
+      document.querySelector('[data-test^="challenge "]') ||
+      document.querySelector('[data-test*="challenge"]') ||
+      document.querySelector('[data-test="stories-player"]') ||
+      document.querySelector('main');
+    if (!container) return null;
+
+    // Collect tight bounding box of the actual exercise content inside the challenge
+    // (Duolingo outer challenge wrappers often span 100% viewport width even when content is centered)
+    const contentNodes = container.querySelectorAll(
+      'h1, [data-test="challenge-header"], [data-test="hint-sentence"], [data-test="challenge-choice"], [data-test="word-bank"], [data-test="challenge-tap-token"], textarea, input[type="text"], [role="radiogroup"]'
+    );
+    let minL = Infinity;
+    let minT = Infinity;
+    let maxR = -Infinity;
+    let maxB = -Infinity;
+    let found = 0;
+    for (let i = 0; i < contentNodes.length; i++) {
+      const el = contentNodes[i];
+      if (!el || !el.getBoundingClientRect) continue;
+      if (el.closest && el.closest('#' + HOST_ID)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      if (r.bottom < 0 || r.top > vpH) continue;
+      minL = Math.min(minL, r.left);
+      minT = Math.min(minT, r.top);
+      maxR = Math.max(maxR, r.right);
+      maxB = Math.max(maxB, r.bottom);
+      found += 1;
+    }
+    if (found > 0 && maxR > minL && maxB > minT) {
+      return {
+        left: minL,
+        top: minT,
+        right: maxR,
+        bottom: maxB,
+        width: maxR - minL,
+        height: maxB - minT,
+      };
+    }
+
+    const fallbackRect = container.getBoundingClientRect();
+    if (fallbackRect.width > 0 && fallbackRect.height > 0 && fallbackRect.width < vpW - 60) {
+      return fallbackRect;
+    }
+    return null;
+  }
+
+  function computeNearChallengePosition(anchorRect, popW, popH) {
+    const vpW = Math.max(320, window.innerWidth || 1280);
+    const vpH = Math.max(320, window.innerHeight || 800);
+    const margin = 16;
+    const gap = 18;
+    const avoidBottom = 104;
+    const usableBottom = Math.max(margin + popH, vpH - avoidBottom);
+    const maxLeft = Math.max(margin, vpW - popW - margin);
+    const maxTop = Math.max(margin, usableBottom - popH);
+
+    if (!anchorRect || anchorRect.width <= 0 || anchorRect.height <= 0) {
+      return { left: maxLeft, top: maxTop };
+    }
+
+    // 1. Right of exercise content if comfortable space exists
+    if (vpW - (anchorRect.right + gap) - margin >= popW) {
+      const idealTop = anchorRect.top + Math.min(24, Math.max(0, (anchorRect.height - popH) / 4));
+      return {
+        left: clampNum(anchorRect.right + gap, margin, maxLeft),
+        top: clampNum(idealTop, margin, maxTop),
+      };
+    }
+
+    // 2. Left of exercise content
+    if (anchorRect.left - gap - margin >= popW) {
+      const idealTop = anchorRect.top + Math.min(24, Math.max(0, (anchorRect.height - popH) / 4));
+      return {
+        left: clampNum(anchorRect.left - gap - popW, margin, maxLeft),
+        top: clampNum(idealTop, margin, maxTop),
+      };
+    }
+
+    // 3. Below exercise content (above Duolingo Check footer)
+    if (usableBottom - (anchorRect.bottom + gap) >= popH) {
+      return {
+        left: clampNum(anchorRect.left + (anchorRect.width - popW) / 2, margin, maxLeft),
+        top: clampNum(anchorRect.bottom + gap, margin, maxTop),
+      };
+    }
+
+    // 4. Above exercise content
+    if (anchorRect.top - gap - margin >= popH) {
+      return {
+        left: clampNum(anchorRect.left + (anchorRect.width - popW) / 2, margin, maxLeft),
+        top: clampNum(anchorRect.top - gap - popH, margin, maxTop),
+      };
+    }
+
+    return { left: maxLeft, top: maxTop };
+  }
+
+  function applyOverlayPosition() {
+    const host = document.getElementById(HOST_ID);
+    if (!host || state.isDragging) return;
+    const mode = state.popupPosition || 'bottom-right';
+    const margin = 20;
+
+    if (mode === 'bottom-right') {
+      host.style.left = 'auto';
+      host.style.top = 'auto';
+      host.style.right = margin + 'px';
+      host.style.bottom = margin + 'px';
+      return;
+    }
+    if (mode === 'bottom-left') {
+      host.style.left = margin + 'px';
+      host.style.top = 'auto';
+      host.style.right = 'auto';
+      host.style.bottom = margin + 'px';
+      return;
+    }
+    if (mode === 'top-right') {
+      host.style.left = 'auto';
+      host.style.top = margin + 'px';
+      host.style.right = margin + 'px';
+      host.style.bottom = 'auto';
+      return;
+    }
+    if (mode === 'top-left') {
+      host.style.left = margin + 'px';
+      host.style.top = margin + 'px';
+      host.style.right = 'auto';
+      host.style.bottom = 'auto';
+      return;
+    }
+
+    const hostRect = host.getBoundingClientRect();
+    const popW = hostRect.width > 80 ? hostRect.width : 364;
+    const popH = hostRect.height > 60 ? hostRect.height : 220;
+    const vpW = Math.max(320, window.innerWidth || 1280);
+    const vpH = Math.max(320, window.innerHeight || 800);
+
+    if (mode === 'custom' && state.customPosition) {
+      const left = clampNum(state.customPosition.left, 12, Math.max(12, vpW - popW - 12));
+      const top = clampNum(state.customPosition.top, 12, Math.max(12, vpH - popH - 12));
+      host.style.left = Math.round(left) + 'px';
+      host.style.top = Math.round(top) + 'px';
+      host.style.right = 'auto';
+      host.style.bottom = 'auto';
+      return;
+    }
+
+    // Dynamic near-challenge positioning
+    const anchorRect = findChallengeAnchorRect();
+    const coords = computeNearChallengePosition(anchorRect, popW, popH);
+    host.style.left = Math.round(coords.left) + 'px';
+    host.style.top = Math.round(coords.top) + 'px';
+    host.style.right = 'auto';
+    host.style.bottom = 'auto';
+  }
+
+  function applyThemeToHost() {
+    const host = document.getElementById(HOST_ID);
+    if (!host || !host.shadowRoot) return;
+    const card = host.shadowRoot.querySelector('.card');
+    if (card) {
+      card.setAttribute('data-theme', resolveEffectiveTheme());
+    }
+    const posBtn = host.shadowRoot.getElementById('pd-cycle-pos');
+    if (posBtn) {
+      posBtn.textContent = POSITION_LABELS[state.popupPosition] || 'Kanan Bawah';
+    }
+  }
+
+  let repositionRaf = null;
+  function scheduleReposition() {
+    if (state.isDragging) return;
+    if (repositionRaf) return;
+    repositionRaf = window.requestAnimationFrame(() => {
+      repositionRaf = null;
+      applyOverlayPosition();
+      applyThemeToHost();
+    });
+  }
+
+  function initHeaderDrag(headEl) {
+    if (!headEl) return;
+    headEl.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0) return;
+      if (ev.target && ev.target.closest && ev.target.closest('button')) return;
+      const host = document.getElementById(HOST_ID);
+      if (!host) return;
+      ev.preventDefault();
+      const rect = host.getBoundingClientRect();
+      const offsetX = ev.clientX - rect.left;
+      const offsetY = ev.clientY - rect.top;
+      state.isDragging = true;
+      headEl.style.cursor = 'grabbing';
+
+      const onMove = (moveEv) => {
+        const vpW = Math.max(320, window.innerWidth || 1280);
+        const vpH = Math.max(320, window.innerHeight || 800);
+        const popW = rect.width || 364;
+        const popH = rect.height || 200;
+        const left = clampNum(moveEv.clientX - offsetX, 10, Math.max(10, vpW - popW - 10));
+        const top = clampNum(moveEv.clientY - offsetY, 10, Math.max(10, vpH - popH - 10));
+        host.style.left = Math.round(left) + 'px';
+        host.style.top = Math.round(top) + 'px';
+        host.style.right = 'auto';
+        host.style.bottom = 'auto';
+        state.customPosition = { left: Math.round(left), top: Math.round(top) };
+      };
+
+      const onUp = () => {
+        state.isDragging = false;
+        headEl.style.cursor = 'grab';
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        if (state.customPosition) {
+          state.popupPosition = 'custom';
+          applyThemeToHost();
+          if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.sync) {
+            chrome.storage.sync.set({
+              popupPosition: 'custom',
+              customPosition: state.customPosition,
+            });
+          }
+        }
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    });
+  }
+
   function ensureOverlay() {
     let host = document.getElementById(HOST_ID);
     if (!host) {
       host = document.createElement('div');
       host.id = HOST_ID;
       host.style.position = 'fixed';
-      host.style.right = '20px';
-      host.style.bottom = '20px';
       host.style.zIndex = '2147483647';
       document.body.appendChild(host);
       host.attachShadow({ mode: 'open' });
     }
+    applyOverlayPosition();
     return host.shadowRoot;
   }
 
@@ -4487,25 +4835,40 @@ function buildContentJs(defaultApiEndpoint: string): string {
       typeof opts.retryAttempt === 'number' ? opts.retryAttempt : dislikeCount;
 
     const shadow = ensureOverlay();
+    const effectiveTheme = resolveEffectiveTheme();
     const activeDir = data.resolvedDirection || (state.direction === 'it-en' ? 'it-en' : 'en-it');
     const dirCore = activeDir === 'en-it' ? 'Inggris -> Italia' : 'Italia -> Inggris';
     const dirLabel = state.direction === 'auto' ? 'Otomatis (' + dirCore + ')' : dirCore;
+    const posLabel = POSITION_LABELS[state.popupPosition] || 'Kanan Bawah';
 
     shadow.innerHTML = \`
       <style>
         .card {
           width: 364px;
+          max-width: calc(100vw - 24px);
+          box-sizing: border-box;
           font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
           background: #ffffff;
           color: #0f172a;
           border: 1px solid #7dd3fc;
           border-radius: 14px;
-          box-shadow: 0 14px 36px rgba(2, 106, 167, 0.15);
-          padding: 16px;
+          box-shadow: 0 14px 36px rgba(2, 106, 167, 0.16);
+          padding: 15px 16px;
+          transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease;
         }
-        .head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; gap: 8px; }
+        .head {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          margin-bottom: 4px;
+          gap: 8px;
+          cursor: grab;
+          user-select: none;
+        }
+        .brand-wrap { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+        .drag-dots { font-size: 11px; color: #94a3b8; letter-spacing: -1px; }
         .brand { font-size: 13px; font-weight: 700; color: #0369a1; }
-        .head-right { display: flex; align-items: center; gap: 8px; }
+        .head-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
         .attempt-tag {
           font-size: 10px;
           font-weight: 700;
@@ -4515,6 +4878,19 @@ function buildContentJs(defaultApiEndpoint: string): string {
           border-radius: 6px;
           padding: 2px 6px;
         }
+        .btn-pos {
+          flex: 0 0 auto;
+          background: #f0f9ff;
+          border: 1px solid #bae6fd;
+          border-radius: 6px;
+          padding: 2px 7px;
+          font-size: 10px;
+          font-weight: 600;
+          color: #0369a1;
+          cursor: pointer;
+          white-space: nowrap;
+        }
+        .btn-pos:hover { background: #e0f2fe; border-color: #7dd3fc; }
         .btn-settings {
           flex: 0 0 auto;
           background: transparent;
@@ -4613,12 +4989,103 @@ function buildContentJs(defaultApiEndpoint: string): string {
         .btn-ai { background: #fff7ed; color: #c2410c; border: 1px solid #fed7aa; }
         .btn-ai:hover { background: #ffedd5; }
         .btn-close { flex: 0 0 auto; background: #f1f5f9; color: #334155; }
+
+        /* Dark Mode matching Duolingo dark canvas (#131f24) */
+        .card[data-theme="dark"] {
+          background: #1a2830;
+          color: #f1f5f9;
+          border-color: #2f4858;
+          box-shadow: 0 18px 42px rgba(0, 0, 0, 0.48);
+        }
+        .card[data-theme="dark"] .drag-dots { color: #64748b; }
+        .card[data-theme="dark"] .brand { color: #38bdf8; }
+        .card[data-theme="dark"] .attempt-tag {
+          color: #fdba74;
+          background: #332012;
+          border-color: #9a3412;
+        }
+        .card[data-theme="dark"] .btn-pos {
+          background: #20333e;
+          border-color: #365364;
+          color: #7dd3fc;
+        }
+        .card[data-theme="dark"] .btn-pos:hover {
+          background: #29414f;
+          border-color: #38bdf8;
+        }
+        .card[data-theme="dark"] .btn-settings { color: #7dd3fc; }
+        .card[data-theme="dark"] .btn-settings:hover { color: #fb923c; }
+        .card[data-theme="dark"] .meta { color: #94a3b8; }
+        .card[data-theme="dark"] .answer {
+          background: #132028;
+          border-color: #274a5f;
+          color: #f8fafc;
+        }
+        .card[data-theme="dark"] .answer-hint {
+          background: #2b1d12;
+          border-color: #9a3412;
+          color: #fed7aa;
+        }
+        .card[data-theme="dark"] .answer-giveup {
+          background: #2e1619;
+          border-color: #9f1239;
+          color: #fecdd3;
+        }
+        .card[data-theme="dark"] .context {
+          background: #142129;
+          border-left-color: #38bdf8;
+          color: #7dd3fc;
+        }
+        .card[data-theme="dark"] .note { color: #cbd5e1; }
+        .card[data-theme="dark"] .note-err { color: #fdba74; }
+        .card[data-theme="dark"] .feedback-bar {
+          border-top-color: #293e4a;
+          border-bottom-color: #293e4a;
+        }
+        .card[data-theme="dark"] .feedback-label { color: #94a3b8; }
+        .card[data-theme="dark"] .feedback-label.ok { color: #34d399; }
+        .card[data-theme="dark"] .btn-vote {
+          background: #223540;
+          border-color: #385261;
+          color: #e2e8f0;
+        }
+        .card[data-theme="dark"] .btn-vote:hover {
+          background: #2c4351;
+          border-color: #4f6f82;
+        }
+        .card[data-theme="dark"] .btn-vote.like-active {
+          background: #0b3b2c;
+          border-color: #34d399;
+          color: #a7f3d0;
+        }
+        .card[data-theme="dark"] .btn-vote.dislike-active {
+          background: #45121d;
+          border-color: #fb7185;
+          color: #fecdd3;
+        }
+        .card[data-theme="dark"] .btn-copy { background: #0284c7; color: #ffffff; }
+        .card[data-theme="dark"] .btn-copy:hover { background: #0369a1; }
+        .card[data-theme="dark"] .btn-ai {
+          background: #332012;
+          color: #fdba74;
+          border-color: #9a3412;
+        }
+        .card[data-theme="dark"] .btn-ai:hover { background: #432815; }
+        .card[data-theme="dark"] .btn-close {
+          background: #243742;
+          color: #e2e8f0;
+        }
+        .card[data-theme="dark"] .btn-close:hover { background: #2f4654; }
       </style>
-      <div class="card" role="dialog" aria-label="Saran Jawaban Junior's Hints">
-        <div class="head">
-          <span class="brand">Junior's Hints</span>
+      <div class="card" data-theme="\${effectiveTheme}" role="dialog" aria-label="Saran Jawaban Junior's Hints">
+        <div class="head" id="pd-drag-head" title="Seret untuk memindahkan popup">
+          <span class="brand-wrap">
+            <span class="drag-dots" aria-hidden="true">⋮⋮</span>
+            <span class="brand">Junior's Hints</span>
+          </span>
           <div class="head-right">
             <span class="attempt-tag" id="pd-attempt" style="display:none"></span>
+            <button type="button" class="btn-pos" id="pd-cycle-pos" title="Klik untuk ganti posisi popup">\${posLabel}</button>
             <button type="button" class="btn-settings" id="pd-open-options">Pengaturan</button>
           </div>
         </div>
@@ -4630,6 +5097,22 @@ function buildContentJs(defaultApiEndpoint: string): string {
         <div class="actions" id="pd-actions"></div>
       </div>
     \`;
+
+    initHeaderDrag(shadow.getElementById('pd-drag-head'));
+
+    const cyclePosBtn = shadow.getElementById('pd-cycle-pos');
+    if (cyclePosBtn) {
+      cyclePosBtn.addEventListener('click', () => {
+        const curIdx = POSITION_CYCLE.indexOf(state.popupPosition);
+        const nextPos = POSITION_CYCLE[(curIdx + 1) % POSITION_CYCLE.length];
+        state.popupPosition = nextPos;
+        applyOverlayPosition();
+        applyThemeToHost();
+        if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.sync) {
+          chrome.storage.sync.set({ popupPosition: nextPos });
+        }
+      });
+    }
 
     const openOptionsBtn = shadow.getElementById('pd-open-options');
     if (openOptionsBtn) {
@@ -4866,6 +5349,9 @@ function buildContentJs(defaultApiEndpoint: string): string {
     closeBtn.textContent = 'Tutup';
     closeBtn.addEventListener('click', () => removeOverlay());
     actions.appendChild(closeBtn);
+
+    // Recompute exact dynamic coordinates once the rendered card height is known
+    window.requestAnimationFrame(() => applyOverlayPosition());
   }
 
   const aiCache = new Map();
@@ -5132,11 +5618,38 @@ function buildContentJs(defaultApiEndpoint: string): string {
     );
     if (isOwnOverlayOnly) return;
     scheduleScan();
+    if (state.popupPosition === 'near-challenge') {
+      scheduleReposition();
+    }
+  });
+
+  const themeObserver = new MutationObserver(() => {
+    applyThemeToHost();
   });
 
   loadSettings(() => {
     scanAndRender();
     observer.observe(document.body, { childList: true, subtree: true });
+    if (document.documentElement) {
+      themeObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['class', 'style', 'data-theme', 'data-color-scheme'],
+      });
+    }
+    if (document.body) {
+      themeObserver.observe(document.body, {
+        attributes: true,
+        attributeFilter: ['class', 'style', 'data-theme', 'data-color-scheme'],
+      });
+    }
+    window.addEventListener('resize', scheduleReposition, { passive: true });
+    window.addEventListener('scroll', scheduleReposition, { passive: true });
+    if (window.matchMedia) {
+      const mql = window.matchMedia('(prefers-color-scheme: dark)');
+      if (mql && typeof mql.addEventListener === 'function') {
+        mql.addEventListener('change', applyThemeToHost);
+      }
+    }
   });
 
   if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
@@ -5154,6 +5667,36 @@ function buildContentJs(defaultApiEndpoint: string): string {
         }
         return;
       }
+
+      const onlyUiLayoutChanged =
+        changedKeys.length > 0 &&
+        changedKeys.every(
+          (k) => k === 'popupPosition' || k === 'customPosition' || k === 'themeMode'
+        );
+      if (onlyUiLayoutChanged) {
+        if (changes.popupPosition && VALID_POSITIONS.has(changes.popupPosition.newValue)) {
+          state.popupPosition = changes.popupPosition.newValue;
+        }
+        if (changes.customPosition) {
+          const cp = changes.customPosition.newValue;
+          state.customPosition =
+            cp && typeof cp.left === 'number' && typeof cp.top === 'number'
+              ? { left: cp.left, top: cp.top }
+              : null;
+        }
+        if (
+          changes.themeMode &&
+          (changes.themeMode.newValue === 'auto' ||
+            changes.themeMode.newValue === 'light' ||
+            changes.themeMode.newValue === 'dark')
+        ) {
+          state.themeMode = changes.themeMode.newValue;
+        }
+        applyOverlayPosition();
+        applyThemeToHost();
+        return;
+      }
+
       state.lastSignature = '';
       loadSettings(scheduleScan);
     });
@@ -5207,6 +5750,25 @@ function buildPopupHtml(): string {
           <button type="button" id="dir-en-it" class="seg-btn">EN → IT</button>
           <button type="button" id="dir-it-en" class="seg-btn">IT → EN</button>
         </div>
+      </section>
+
+      <section class="panel">
+        <label class="label" for="popup-position">Posisi Popup Hints di Duolingo</label>
+        <select id="popup-position" aria-label="Posisi Popup Hints di Duolingo">
+          <option value="near-challenge">Dinamis (Dekat Materi Latihan)</option>
+          <option value="bottom-right" selected>Pojok Kanan Bawah</option>
+          <option value="bottom-left">Pojok Kiri Bawah</option>
+          <option value="top-right">Pojok Kanan Atas</option>
+          <option value="top-left">Pojok Kiri Atas</option>
+          <option value="custom">Posisi Bebas (Hasil Geser)</option>
+        </select>
+        <span class="label">Tema Popup Hints</span>
+        <div class="segmented segmented-3" role="group" aria-label="Tema Popup Hints">
+          <button type="button" id="theme-auto" class="seg-btn active">Ikuti Duolingo</button>
+          <button type="button" id="theme-light" class="seg-btn">Terang</button>
+          <button type="button" id="theme-dark" class="seg-btn">Gelap</button>
+        </div>
+        <p class="hint">Popup juga bisa digeser bebas dengan menyeret bagian judulnya di Duolingo.</p>
       </section>
 
       <section class="panel">
@@ -5334,12 +5896,14 @@ details.panel[open] .summary-toggle { margin-bottom: 4px; }
   color: #0369a1;
   box-shadow: 0 1px 2px rgba(2, 106, 167, 0.12);
 }
-input[type="text"], input[type="url"] {
+input[type="text"], input[type="url"], select {
   width: 100%;
   padding: 8px 10px;
   border: 1px solid #cbd5e1;
   border-radius: 8px;
   font-size: 12px;
+  background: #ffffff;
+  color: #0f172a;
 }
 .result {
   background: #f0f9ff;
@@ -5475,6 +6039,10 @@ document.addEventListener('DOMContentLoaded', () => {
   const dirAuto = document.getElementById('dir-auto');
   const dirEnIt = document.getElementById('dir-en-it');
   const dirItEn = document.getElementById('dir-it-en');
+  const popupPosSelect = document.getElementById('popup-position');
+  const themeAutoBtn = document.getElementById('theme-auto');
+  const themeLightBtn = document.getElementById('theme-light');
+  const themeDarkBtn = document.getElementById('theme-dark');
   const customEn = document.getElementById('custom-en');
   const customIt = document.getElementById('custom-it');
   const customSave = document.getElementById('custom-save');
@@ -5497,6 +6065,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const aiEndpointMsg = document.getElementById('ai-endpoint-msg');
 
   let currentDirection = 'auto';
+  let currentPopupPosition = 'bottom-right';
+  let currentThemeMode = 'auto';
   let customEntries = [];
   let learnedEntries = [];
   let currentEndpoint = DEFAULT_API_ENDPOINT;
@@ -5515,6 +6085,19 @@ document.addEventListener('DOMContentLoaded', () => {
     dirEnIt.classList.toggle('active', currentDirection === 'en-it');
     dirItEn.classList.toggle('active', currentDirection === 'it-en');
     runQuickLookup();
+  }
+
+  function updatePopupPositionUI(pos) {
+    const valid = ['near-challenge', 'bottom-right', 'bottom-left', 'top-right', 'top-left', 'custom'];
+    currentPopupPosition = valid.includes(pos) ? pos : 'bottom-right';
+    if (popupPosSelect) popupPosSelect.value = currentPopupPosition;
+  }
+
+  function updateThemeModeUI(mode) {
+    currentThemeMode = mode === 'light' || mode === 'dark' || mode === 'auto' ? mode : 'auto';
+    if (themeAutoBtn) themeAutoBtn.classList.toggle('active', currentThemeMode === 'auto');
+    if (themeLightBtn) themeLightBtn.classList.toggle('active', currentThemeMode === 'light');
+    if (themeDarkBtn) themeDarkBtn.classList.toggle('active', currentThemeMode === 'dark');
   }
 
   function resolvePromptDirection(promptText) {
@@ -5573,6 +6156,8 @@ document.addEventListener('DOMContentLoaded', () => {
         showGrammar: true,
         aiFallback: true,
         autoLearn: true,
+        popupPosition: 'bottom-right',
+        themeMode: 'auto',
         apiEndpoint: DEFAULT_API_ENDPOINT,
         customEntries: [],
       },
@@ -5589,6 +6174,8 @@ document.addEventListener('DOMContentLoaded', () => {
         customEntries = Array.isArray(res.customEntries) ? res.customEntries : [];
         renderCounts();
         updateDirectionUI(res.direction);
+        updatePopupPositionUI(res.popupPosition);
+        updateThemeModeUI(res.themeMode);
       }
     );
   } else {
@@ -5622,6 +6209,30 @@ document.addEventListener('DOMContentLoaded', () => {
     updateDirectionUI('it-en');
     saveSync({ direction: 'it-en' });
   });
+  if (popupPosSelect) {
+    popupPosSelect.addEventListener('change', () => {
+      updatePopupPositionUI(popupPosSelect.value);
+      saveSync({ popupPosition: currentPopupPosition });
+    });
+  }
+  if (themeAutoBtn) {
+    themeAutoBtn.addEventListener('click', () => {
+      updateThemeModeUI('auto');
+      saveSync({ themeMode: 'auto' });
+    });
+  }
+  if (themeLightBtn) {
+    themeLightBtn.addEventListener('click', () => {
+      updateThemeModeUI('light');
+      saveSync({ themeMode: 'light' });
+    });
+  }
+  if (themeDarkBtn) {
+    themeDarkBtn.addEventListener('click', () => {
+      updateThemeModeUI('dark');
+      saveSync({ themeMode: 'dark' });
+    });
+  }
 
   customSave.addEventListener('click', () => {
     const en = customEn.value.trim().slice(0, 300);
@@ -5649,7 +6260,7 @@ document.addEventListener('DOMContentLoaded', () => {
   backupExport.addEventListener('click', () => {
     const payload = {
       app: "Junior's Hints",
-      version: '1.3.0',
+      version: '1.9.0',
       exportedAt: new Date().toISOString(),
       preferences: {
         autoSuggest: toggleEnabled.checked,
@@ -5658,6 +6269,8 @@ document.addEventListener('DOMContentLoaded', () => {
         aiFallback: toggleAi.checked,
         autoLearn: toggleAutoLearn.checked,
         direction: currentDirection,
+        popupPosition: currentPopupPosition,
+        themeMode: currentThemeMode,
         ...(isValidEndpointUrl(currentEndpoint) ? { apiEndpoint: currentEndpoint } : {}),
       },
       customEntries: customEntries.slice(0, MAX_CUSTOM_ENTRIES),
@@ -5735,6 +6348,14 @@ document.addEventListener('DOMContentLoaded', () => {
         if (p.direction === 'auto' || p.direction === 'en-it' || p.direction === 'it-en') {
           updateDirectionUI(p.direction);
           syncPatch.direction = p.direction;
+        }
+        if (typeof p.popupPosition === 'string') {
+          updatePopupPositionUI(p.popupPosition);
+          syncPatch.popupPosition = currentPopupPosition;
+        }
+        if (p.themeMode === 'auto' || p.themeMode === 'light' || p.themeMode === 'dark') {
+          updateThemeModeUI(p.themeMode);
+          syncPatch.themeMode = p.themeMode;
         }
         if (isValidEndpointUrl(p.apiEndpoint)) {
           currentEndpoint = p.apiEndpoint.trim();
@@ -5907,6 +6528,27 @@ function buildOptionsHtml(): string {
           </div>
 
           <div class="field">
+            <label class="label" for="opt-popup-position">Posisi Popup Hints di Duolingo</label>
+            <select id="opt-popup-position">
+              <option value="near-challenge">Dinamis (Dekat Materi Latihan)</option>
+              <option value="bottom-right" selected>Pojok Kanan Bawah</option>
+              <option value="bottom-left">Pojok Kiri Bawah</option>
+              <option value="top-right">Pojok Kanan Atas</option>
+              <option value="top-left">Pojok Kiri Atas</option>
+              <option value="custom">Posisi Bebas (Hasil Geser)</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <span class="label">Tema Popup Hints (Light / Dark Mode)</span>
+            <div class="segmented segmented-3" role="group" aria-label="Tema popup hints">
+              <button type="button" id="opt-theme-auto" class="seg-btn active">Ikuti Duolingo</button>
+              <button type="button" id="opt-theme-light" class="seg-btn">Terang</button>
+              <button type="button" id="opt-theme-dark" class="seg-btn">Gelap</button>
+            </div>
+          </div>
+
+          <div class="field">
             <label class="label" for="opt-endpoint">URL Server Fallback AI (/api/solve)</label>
             <input id="opt-endpoint" type="url" placeholder="https://.../api/solve" />
             <div class="btn-row">
@@ -6020,12 +6662,14 @@ body {
 .field { display: flex; flex-direction: column; gap: 6px; }
 .label { font-size: 12px; font-weight: 600; color: #475569; }
 .hint { margin: 0; font-size: 12px; color: #64748b; line-height: 1.5; }
-input[type="text"], input[type="url"] {
+input[type="text"], input[type="url"], select {
   width: 100%;
   padding: 9px 11px;
   border: 1px solid #cbd5e1;
   border-radius: 8px;
   font-size: 13px;
+  background: #ffffff;
+  color: #0f172a;
 }
 .segmented {
   display: grid;
@@ -6206,6 +6850,10 @@ document.addEventListener('DOMContentLoaded', () => {
   const optDirAuto = document.getElementById('opt-dir-auto');
   const optDirEnIt = document.getElementById('opt-dir-en-it');
   const optDirItEn = document.getElementById('opt-dir-it-en');
+  const optPopupPos = document.getElementById('opt-popup-position');
+  const optThemeAuto = document.getElementById('opt-theme-auto');
+  const optThemeLight = document.getElementById('opt-theme-light');
+  const optThemeDark = document.getElementById('opt-theme-dark');
   const optEndpoint = document.getElementById('opt-endpoint');
   const optEndpointSave = document.getElementById('opt-endpoint-save');
   const optEndpointReset = document.getElementById('opt-endpoint-reset');
@@ -6233,6 +6881,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const optFbClear = document.getElementById('opt-fb-clear');
 
   let direction = 'auto';
+  let popupPosition = 'bottom-right';
+  let themeMode = 'auto';
   let currentEndpoint = DEFAULT_API_ENDPOINT;
   let customEntries = [];
   let learnedEntries = [];
@@ -6262,6 +6912,19 @@ document.addEventListener('DOMContentLoaded', () => {
     optDirItEn.classList.toggle('active', direction === 'it-en');
   }
 
+  function renderPopupPosition(pos) {
+    const valid = ['near-challenge', 'bottom-right', 'bottom-left', 'top-right', 'top-left', 'custom'];
+    popupPosition = valid.includes(pos) ? pos : 'bottom-right';
+    if (optPopupPos) optPopupPos.value = popupPosition;
+  }
+
+  function renderThemeMode(mode) {
+    themeMode = mode === 'light' || mode === 'dark' || mode === 'auto' ? mode : 'auto';
+    if (optThemeAuto) optThemeAuto.classList.toggle('active', themeMode === 'auto');
+    if (optThemeLight) optThemeLight.classList.toggle('active', themeMode === 'light');
+    if (optThemeDark) optThemeDark.classList.toggle('active', themeMode === 'dark');
+  }
+
   function buildAnalysisReport() {
     let totalLikes = 0;
     let totalDislikes = 0;
@@ -6287,7 +6950,7 @@ document.addEventListener('DOMContentLoaded', () => {
       app: "Junior's Hints",
       reportType: 'feedback-analysis',
       schemaVersion: '1.0.0',
-      extensionVersion: '1.8.0',
+      extensionVersion: '1.9.0',
       exportedAt: new Date().toISOString(),
       summary: {
         totalVotes,
@@ -6468,6 +7131,8 @@ document.addEventListener('DOMContentLoaded', () => {
           showGrammar: true,
           aiFallback: true,
           autoLearn: true,
+          popupPosition: 'bottom-right',
+          themeMode: 'auto',
           apiEndpoint: DEFAULT_API_ENDPOINT,
           customEntries: [],
         },
@@ -6483,6 +7148,8 @@ document.addEventListener('DOMContentLoaded', () => {
           optEndpoint.value = currentEndpoint;
           customEntries = Array.isArray(res.customEntries) ? res.customEntries : [];
           renderDirection(res.direction);
+          renderPopupPosition(res.popupPosition);
+          renderThemeMode(res.themeMode);
           renderAllLists();
         }
       );
@@ -6541,6 +7208,34 @@ document.addEventListener('DOMContentLoaded', () => {
     saveSync({ direction: 'it-en' });
     setStatus('Arah bahasa dikunci ke Italia → Inggris.');
   });
+  if (optPopupPos) {
+    optPopupPos.addEventListener('change', () => {
+      renderPopupPosition(optPopupPos.value);
+      saveSync({ popupPosition });
+      setStatus('Posisi popup hints disimpan.');
+    });
+  }
+  if (optThemeAuto) {
+    optThemeAuto.addEventListener('click', () => {
+      renderThemeMode('auto');
+      saveSync({ themeMode: 'auto' });
+      setStatus('Tema popup mengikuti mode terang/gelap web Duolingo.');
+    });
+  }
+  if (optThemeLight) {
+    optThemeLight.addEventListener('click', () => {
+      renderThemeMode('light');
+      saveSync({ themeMode: 'light' });
+      setStatus('Tema popup dikunci ke mode Terang.');
+    });
+  }
+  if (optThemeDark) {
+    optThemeDark.addEventListener('click', () => {
+      renderThemeMode('dark');
+      saveSync({ themeMode: 'dark' });
+      setStatus('Tema popup dikunci ke mode Gelap.');
+    });
+  }
 
   optEndpointSave.addEventListener('click', () => {
     const candidate = optEndpoint.value.trim();
@@ -6629,7 +7324,7 @@ document.addEventListener('DOMContentLoaded', () => {
   optExport.addEventListener('click', () => {
     const payload = {
       app: "Junior's Hints",
-      version: '1.8.0',
+      version: '1.9.0',
       exportedAt: new Date().toISOString(),
       preferences: {
         autoSuggest: optEnabled.checked,
@@ -6638,6 +7333,8 @@ document.addEventListener('DOMContentLoaded', () => {
         aiFallback: optAi.checked,
         autoLearn: optAutoLearn.checked,
         direction,
+        popupPosition,
+        themeMode,
         ...(isValidEndpointUrl(currentEndpoint) ? { apiEndpoint: currentEndpoint } : {}),
       },
       customEntries: customEntries.slice(0, MAX_CUSTOM_ENTRIES),
@@ -6710,6 +7407,14 @@ document.addEventListener('DOMContentLoaded', () => {
           renderDirection(p.direction);
           syncPatch.direction = p.direction;
         }
+        if (typeof p.popupPosition === 'string') {
+          renderPopupPosition(p.popupPosition);
+          syncPatch.popupPosition = popupPosition;
+        }
+        if (p.themeMode === 'auto' || p.themeMode === 'light' || p.themeMode === 'dark') {
+          renderThemeMode(p.themeMode);
+          syncPatch.themeMode = p.themeMode;
+        }
         if (isValidEndpointUrl(p.apiEndpoint)) {
           currentEndpoint = p.apiEndpoint.trim();
           optEndpoint.value = currentEndpoint;
@@ -6764,16 +7469,16 @@ document.addEventListener('DOMContentLoaded', () => {
 }
 
 function buildReadmeTxt(defaultApiEndpoint: string): string {
-  return `Junior's Hints — Study Helper for Duolingo (v1.8.0)
+  return `Junior's Hints — Study Helper for Duolingo (v1.9.0)
 Tagline: Don't tell Duo
 ==================================================================
 
 Fitur Utama:
-- Tombol Like & Dislike Adaptif + Laporan Analisis (v1.8.0): setiap popup saran kini dilengkapi tombol Like dan Dislike yang menyimpan data secara permanen. Saat Dislike diklik, ekstensi menandai jawaban tersebut salah (menghapusnya dari Auto-Learn jika ada), memindai ulang halaman, dan mencari jawaban berbeda. Setelah 3 kali Dislike pada soal yang sama, ekstensi berhenti secara jujur dan menyimpan laporan diagnostik DOM lengkap yang dapat diekspor atau disalin (JSON) dari halaman Pengaturan untuk dianalisis pengembangan berikutnya.
-- Dukungan Mode Story Penuh & Pasangkan Audio: mengunci daftar kepingan kata awal pada Susun Kata agar kata yang sudah dipindah ke kolom isian tidak pernah dikira hilang, membedakan soal Pasangkan Audio (kolom audio waveform + kolom teks), serta mendeteksi pilihan ganda Mode Story berkotak centang & label hover-hint.
-- Deteksi Bahasa Otomatis (Otomatis EN ↔ IT): otomatis mendeteksi arah Inggris → Italia atau Italia → Inggris pada setiap soal Duolingo termasuk soal gambar dengan judul berkutip ("Which one of these is “radiator”?").
-- Salin Cerdas Lengkapi Kalimat: tombol Salin Jawaban otomatis hanya menyalin kata yang hilang (bukan seluruh kalimat), termasuk tombol Salin #1/#2 terpisah bila ada lebih dari satu kolom kosong, sambil menampilkan kalimat lengkap sebagai konteks.
-- Susun Kata Terkunci Kepingan Layar, Pasangkan Kata 1-ke-1 Bersih, & Pilihan Ganda Dua Arah dengan cadangan neural daring (Google Translate + sinonim bilingual, lalu MyMemory tersaring).
+- Posisi Popup Hints Fleksibel & Dinamis (v1.9.0): atur posisi popup di 4 pojok layar (Kanan/Kiri, Bawah/Atas), mode Dinamis (otomatis menempel rapi dekat materi latihan), atau seret bebas bagian judul popup untuk menempatkannya di mana saja.
+- Dukungan Dark Mode Otomatis (v1.9.0): popup otomatis menyesuaikan tema Terang atau Gelap mengikuti tampilan web Duolingo saat itu secara real-time, atau dapat dikunci manual ke Terang/Gelap dari Pengaturan.
+- Tombol Like & Dislike Adaptif + Laporan Analisis: setiap popup saran dilengkapi tombol Like dan Dislike yang menyimpan data secara permanen. Saat Dislike diklik, ekstensi menandai jawaban salah, memindai ulang halaman, dan mencari jawaban berbeda. Setelah 3 kali Dislike pada soal yang sama, ekstensi berhenti secara jujur dan menyimpan laporan diagnostik DOM lengkap yang dapat diekspor atau disalin (JSON).
+- Dukungan Mode Story Penuh & Pasangkan Audio: mengunci daftar kepingan kata awal pada Susun Kata, membedakan soal Pasangkan Audio, serta mendeteksi pilihan ganda Mode Story.
+- Deteksi Bahasa Otomatis (Otomatis EN ↔ IT), Salin Cerdas Lengkapi Kalimat, Susun Kata Terkunci, Pasangkan Kata 1-ke-1, & Pilihan Ganda Dua Arah.
 - Kamus frasa & glosarium EN <-> IT lokal, Kamus Kustom (chrome.storage.sync), Auto-Learn Permanen Multi-Sinonim (chrome.storage.local), & Cadangan Ekspor/Impor JSON.
 - Halaman Pengaturan Ekstensi penuh (options.html) yang dapat dibuka langsung dari link "Pengaturan" di popup toolbar maupun popup halaman Duolingo.
 - Mode Fallback AI aktif secara default melalui background service worker (${defaultApiEndpoint || 'dapat diatur di popup/pengaturan'}).
@@ -6795,19 +7500,19 @@ export function getExtensionSourceFiles(explicitApiOrigin?: string): ExtensionSo
     {
       path: 'manifest.json',
       language: 'json',
-      summary: 'Konfigurasi Manifest V3 v1.8.0 dengan tombol Like/Dislike adaptif, evaluasi ulang 3x, laporan diagnostik, Mode Story, Pasangkan Audio, & halaman Pengaturan',
+      summary: 'Konfigurasi Manifest V3 v1.9.0 dengan posisi popup dinamis/geser, Dark Mode otomatis Duolingo, tombol Like/Dislike adaptif, Mode Story, & halaman Pengaturan',
       content: buildManifestJson(apiOrigin),
     },
     {
       path: 'background.js',
       language: 'javascript',
-      summary: 'Service worker MV3 v1.8.0 untuk Fallback AI (/api/solve) & cadangan neural daring yang menghormati daftar jawaban ditolak (Dislike) saat evaluasi ulang',
+      summary: 'Service worker MV3 v1.9.0 untuk Fallback AI (/api/solve) & cadangan neural daring yang menghormati daftar jawaban ditolak (Dislike) saat evaluasi ulang',
       content: buildBackgroundJs(defaultApiEndpoint),
     },
     {
       path: 'content.js',
       language: 'javascript',
-      summary: 'Detektor DOM Duolingo v1.8.0 dengan tombol Like/Dislike, memori jawaban ditolak, evaluasi ulang halaman otomatis, batas berhenti 3x Dislike, & perekaman snapshot DOM diagnostik',
+      summary: 'Detektor DOM Duolingo v1.9.0 dengan posisi popup dinamis dekat materi latihan, drag-to-move, Dark Mode otomatis mengikuti web Duolingo, & Like/Dislike 3x',
       content: buildContentJs(defaultApiEndpoint),
     },
     {
@@ -6819,13 +7524,13 @@ export function getExtensionSourceFiles(explicitApiOrigin?: string): ExtensionSo
     {
       path: 'popup.html',
       language: 'html',
-      summary: 'Antarmuka popup toolbar dengan mode Otomatis EN ↔ IT, link Pengaturan, Auto-Learn, & Ekspor/Impor JSON',
+      summary: 'Antarmuka popup toolbar dengan pengatur Posisi Popup, Tema (Ikuti Duolingo/Terang/Gelap), arah Otomatis EN ↔ IT, Auto-Learn, & Ekspor/Impor JSON',
       content: buildPopupHtml(),
     },
     {
       path: 'popup.js',
       language: 'javascript',
-      summary: 'Sinkronisasi chrome.storage.sync/local, deteksi otomatis uji kalimat, Auto-Learn, & Ekspor/Impor JSON',
+      summary: 'Sinkronisasi posisi popup, tema light/dark, chrome.storage.sync/local, deteksi otomatis uji kalimat, Auto-Learn, & Ekspor/Impor JSON',
       content: buildPopupJs(defaultApiEndpoint),
     },
     {
@@ -6837,13 +7542,13 @@ export function getExtensionSourceFiles(explicitApiOrigin?: string): ExtensionSo
     {
       path: 'options.html',
       language: 'html',
-      summary: 'Halaman Pengaturan Ekstensi lengkap dengan Laporan Umpan Balik & Analisis Like/Dislike (Ekspor/Salin JSON), preferensi, Kamus Kustom, & Auto-Learn',
+      summary: 'Halaman Pengaturan Ekstensi lengkap dengan pengaturan Posisi & Tema Popup, Laporan Umpan Balik Like/Dislike (JSON), Kamus Kustom, & Auto-Learn',
       content: buildOptionsHtml(),
     },
     {
       path: 'options.js',
       language: 'javascript',
-      summary: 'Logika pengelolaan preferensi, analitik & ekspor laporan Like/Dislike JSON, daftar Kamus Kustom & Auto-Learn, serta cadangan JSON di tab Pengaturan',
+      summary: 'Logika pengelolaan preferensi posisi/tema popup, analitik & ekspor laporan Like/Dislike JSON, Kamus Kustom, Auto-Learn, & cadangan JSON',
       content: buildOptionsJs(defaultApiEndpoint),
     },
     {
@@ -6855,7 +7560,7 @@ export function getExtensionSourceFiles(explicitApiOrigin?: string): ExtensionSo
     {
       path: 'README.txt',
       language: 'text',
-      summary: 'Panduan pemasangan Load Unpacked & fitur Like/Dislike Adaptif v1.8.0 di Chrome & Brave',
+      summary: 'Panduan pemasangan Load Unpacked & fitur Posisi Dinamis + Dark Mode Otomatis v1.9.0 di Chrome & Brave',
       content: buildReadmeTxt(defaultApiEndpoint),
     },
   ];

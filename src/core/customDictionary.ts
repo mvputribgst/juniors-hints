@@ -6,6 +6,13 @@ import {
   sanitizeFeedbackLogs,
 } from './feedbackStore';
 
+import {
+  PopupPositionMode,
+  ThemeMode,
+  sanitizePopupPosition,
+  sanitizeThemeMode,
+} from './popupLayout';
+
 export const CUSTOM_DICT_STORAGE_KEY = 'ponteduo_custom_lexicon_v1';
 export const LEARNED_DICT_STORAGE_KEY = 'juniors_hints_learned_lexicon_v1';
 const MAX_BACKUP_BYTES = 2_000_000;
@@ -25,12 +32,14 @@ export interface BackupPreferences {
   aiFallback: boolean;
   autoLearn: boolean;
   direction: DirectionMode;
+  popupPosition?: PopupPositionMode;
+  themeMode?: ThemeMode;
   apiEndpoint?: string;
 }
 
 export interface JuniorsHintsBackupPayload {
   app: "Junior's Hints";
-  version: '1.3.0' | '1.8.0';
+  version: '1.3.0' | '1.8.0' | '1.9.0';
   exportedAt: string;
   preferences: BackupPreferences;
   customEntries: Array<{ en: string; it: string; note: string }>;
@@ -260,7 +269,7 @@ export function buildBackupPayload(params: {
 }): JuniorsHintsBackupPayload {
   return {
     app: "Junior's Hints",
-    version: '1.8.0',
+    version: '1.9.0',
     exportedAt: new Date().toISOString(),
     preferences: {
       autoSuggest: Boolean(params.preferences.autoSuggest),
@@ -274,6 +283,11 @@ export function buildBackupPayload(params: {
         params.preferences.direction === 'auto'
           ? params.preferences.direction
           : 'auto',
+      popupPosition: sanitizePopupPosition(
+        params.preferences.popupPosition,
+        'bottom-right'
+      ),
+      themeMode: sanitizeThemeMode(params.preferences.themeMode, 'auto'),
       ...(isSafeEndpointUrl(params.preferences.apiEndpoint)
         ? { apiEndpoint: params.preferences.apiEndpoint.trim() }
         : {}),
@@ -384,6 +398,12 @@ export function parseAndValidateBackupJson(rawText: string): ParsedBackupResult 
       p.direction === 'it-en'
     ) {
       preferences.direction = p.direction;
+    }
+    if (typeof p.popupPosition === 'string') {
+      preferences.popupPosition = sanitizePopupPosition(p.popupPosition);
+    }
+    if (typeof p.themeMode === 'string') {
+      preferences.themeMode = sanitizeThemeMode(p.themeMode);
     }
     if (isSafeEndpointUrl(p.apiEndpoint)) {
       preferences.apiEndpoint = p.apiEndpoint.trim();

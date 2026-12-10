@@ -23,6 +23,13 @@ import {
   SolverSuggestion,
 } from '../core/solverEngine';
 import { validateCustomEntry } from '../core/customDictionary';
+import {
+  POPUP_POSITION_OPTIONS,
+  PopupPositionMode,
+  THEME_MODE_OPTIONS,
+  ThemeMode,
+  sanitizePopupPosition,
+} from '../core/popupLayout';
 import { copyTextToClipboard } from './AutoSuggestPopup';
 
 export interface ExtensionSettings {
@@ -32,6 +39,8 @@ export interface ExtensionSettings {
   aiFallback: boolean;
   autoLearn: boolean;
   direction: DirectionMode;
+  popupPosition: PopupPositionMode;
+  themeMode: ThemeMode;
 }
 
 interface ExtensionToolbarPopupProps {
@@ -253,6 +262,67 @@ export function ExtensionToolbarPopup({
               Mendeteksi arah EN ↔ IT otomatis tiap soal Duolingo berpindah bahasa.
             </p>
           )}
+        </div>
+
+        {/* Popup Position & Theme Mode Controls */}
+        <div className="space-y-3 pt-2.5 border-t border-slate-100">
+          <div>
+            <label
+              htmlFor="sim-popup-position"
+              className="block text-xs font-semibold text-slate-700 mb-1.5"
+            >
+              Posisi Popup Hints
+            </label>
+            <select
+              id="sim-popup-position"
+              value={settings.popupPosition === 'custom' ? 'bottom-right' : settings.popupPosition}
+              onChange={(e) =>
+                onUpdateSettings({
+                  popupPosition: sanitizePopupPosition(e.target.value, 'near-challenge'),
+                })
+              }
+              className="w-full px-3 py-2 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:bg-white focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-600/15 cursor-pointer"
+            >
+              {POPUP_POSITION_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <p className="text-[11px] text-slate-500 mt-1 leading-snug">
+              Di ekstensi Chrome/Brave, header popup juga bisa diseret bebas ke posisi mana pun.
+            </p>
+          </div>
+
+          <div>
+            <p className="text-xs font-semibold text-slate-700 mb-1.5">
+              Tema Popup Hints
+            </p>
+            <div
+              role="group"
+              aria-label="Pilih tema popup hints"
+              className="grid grid-cols-3 gap-1 p-1 bg-sky-50 border border-sky-100 rounded-lg"
+            >
+              {THEME_MODE_OPTIONS.map((opt) => {
+                const isSelected = settings.themeMode === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => onUpdateSettings({ themeMode: opt.value })}
+                    aria-pressed={isSelected}
+                    className={`px-2 py-1.5 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                      isSelected
+                        ? 'bg-white text-sky-800 shadow-xs'
+                        : 'text-slate-600 hover:text-sky-800'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
 
         {/* Functional Extension Toggles */}

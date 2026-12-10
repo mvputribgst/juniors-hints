@@ -32,6 +32,10 @@ import {
   saveFeedbackLogs,
 } from './core/feedbackStore';
 import { createExtensionZipBytes } from './core/extensionGenerator';
+import {
+  sanitizePopupPosition,
+  sanitizeThemeMode,
+} from './core/popupLayout';
 import { AppView, TopBar } from './components/TopBar';
 import { copyTextToClipboard } from './components/AutoSuggestPopup';
 import {
@@ -61,13 +65,32 @@ export default function App() {
   const [dislikedAnswers, setDislikedAnswers] = useState<DislikedAnswersMap>(() =>
     loadDislikedAnswers()
   );
-  const [settings, setSettings] = useState<ExtensionSettings>({
-    autoSuggest: true,
-    showGrammar: true,
-    compactMode: false,
-    aiFallback: true,
-    autoLearn: true,
-    direction: 'auto',
+  const [settings, setSettings] = useState<ExtensionSettings>(() => {
+    const defaults: ExtensionSettings = {
+      autoSuggest: true,
+      showGrammar: true,
+      compactMode: false,
+      aiFallback: true,
+      autoLearn: true,
+      direction: 'auto',
+      popupPosition: 'near-challenge',
+      themeMode: 'auto',
+    };
+    try {
+      const raw = window.localStorage.getItem('juniors_hints_ui_prefs_v1');
+      if (!raw) return defaults;
+      const parsed = JSON.parse(raw);
+      return {
+        ...defaults,
+        popupPosition: sanitizePopupPosition(
+          parsed?.popupPosition,
+          defaults.popupPosition
+        ),
+        themeMode: sanitizeThemeMode(parsed?.themeMode, defaults.themeMode),
+      };
+    } catch {
+      return defaults;
+    }
   });
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -86,6 +109,20 @@ export default function App() {
   useEffect(() => {
     saveDislikedAnswers(dislikedAnswers);
   }, [dislikedAnswers]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        'juniors_hints_ui_prefs_v1',
+        JSON.stringify({
+          popupPosition: settings.popupPosition,
+          themeMode: settings.themeMode,
+        })
+      );
+    } catch {
+      // ignore storage quota failures
+    }
+  }, [settings.popupPosition, settings.themeMode]);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -294,6 +331,8 @@ export default function App() {
             aiFallback: parsed.preferences?.aiFallback ?? prev.aiFallback,
             autoLearn: parsed.preferences?.autoLearn ?? prev.autoLearn,
             direction: parsed.preferences?.direction ?? prev.direction,
+            popupPosition: parsed.preferences?.popupPosition ?? prev.popupPosition,
+            themeMode: parsed.preferences?.themeMode ?? prev.themeMode,
           }));
           if (parsed.preferences.direction) {
             setActiveLessonIndex(0);
@@ -400,6 +439,7 @@ export default function App() {
                   onRecordFeedback={handleRecordFeedback}
                   onOpenFeedbackReport={handleOpenFeedbackReport}
                   onOpenSettings={handleScrollToSettingsPanel}
+                  onUpdateSettings={handleUpdateSettings}
                   onCopied={(text) => showToast(`Tersalin: "${text}"`)}
                 />
               </div>

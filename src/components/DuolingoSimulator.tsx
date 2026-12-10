@@ -8,6 +8,8 @@ import {
   ArrowRight,
   BookOpen,
   Link2,
+  Moon,
+  Sun,
 } from 'lucide-react';
 import {
   CourseDirection,
@@ -24,6 +26,11 @@ import {
   makeFeedbackChallengeKey,
 } from '../core/feedbackStore';
 import { detectCourseDirection } from '../core/languageDetector';
+import {
+  ResolvedTheme,
+  getNextPopupPosition,
+  resolveEffectiveTheme,
+} from '../core/popupLayout';
 import {
   evaluateAnswer,
   fetchAiFallbackSuggestion,
@@ -58,6 +65,7 @@ interface DuolingoSimulatorProps {
   onRecordFeedback: (event: SimulatorFeedbackEvent) => void;
   onOpenFeedbackReport: () => void;
   onOpenSettings: () => void;
+  onUpdateSettings?: (patch: Partial<ExtensionSettings>) => void;
   onCopied: (text: string) => void;
 }
 
@@ -126,8 +134,16 @@ export function DuolingoSimulator({
   onRecordFeedback,
   onOpenFeedbackReport,
   onOpenSettings,
+  onUpdateSettings,
   onCopied,
 }: DuolingoSimulatorProps) {
+  const [duolingoPageTheme, setDuolingoPageTheme] =
+    useState<ResolvedTheme>('light');
+  const isStageDark = duolingoPageTheme === 'dark';
+  const effectivePopupTheme = resolveEffectiveTheme(
+    settings.themeMode,
+    duolingoPageTheme
+  );
   const lessons = useMemo(
     () => getSimulatorLessons(settings.direction),
     [settings.direction]
@@ -608,6 +624,45 @@ export function DuolingoSimulator({
     (completedInCourse / lessons.length) * 100
   );
 
+  const effectivePlacement =
+    settings.popupPosition === 'custom' ? 'bottom-right' : settings.popupPosition;
+  const isTopPlacement =
+    effectivePlacement === 'top-left' || effectivePlacement === 'top-right';
+  const isBottomCornerPlacement =
+    effectivePlacement === 'bottom-left' || effectivePlacement === 'bottom-right';
+
+  const popupElement = settings.autoSuggest ? (
+    <AutoSuggestPopup
+      challenge={challenge}
+      suggestion={activeSuggestion}
+      direction={challenge.direction}
+      isAutoMode={settings.direction === 'auto'}
+      showGrammar={settings.showGrammar}
+      compactMode={settings.compactMode}
+      resolvedTheme={effectivePopupTheme}
+      popupPosition={effectivePlacement}
+      onCyclePosition={() =>
+        onUpdateSettings?.({
+          popupPosition: getNextPopupPosition(effectivePlacement),
+        })
+      }
+      aiLoading={aiLoading}
+      aiError={aiError}
+      feedbackVote={feedbackVote}
+      dislikeCount={dislikeCount}
+      gaveUp={gaveUp}
+      reevaluating={reevaluating}
+      onLike={handleLikeFeedback}
+      onDislike={handleDislikeFeedback}
+      onOpenFeedbackReport={onOpenFeedbackReport}
+      onTriggerAiFallback={() => runAiFallback(challenge)}
+      onSaveToCustom={(en, it, note) => onAddCustomEntry(en, it, note)}
+      onOpenSettings={onOpenSettings}
+      onApplyAnswer={handleApplySuggestion}
+      onCopied={onCopied}
+    />
+  ) : null;
+
   return (
     <div className="space-y-3.5">
       {/* Lesson Type Selector Bar */}
@@ -652,14 +707,61 @@ export function DuolingoSimulator({
       </div>
 
       {/* Main Simulated Duolingo Stage Card */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        {/* Progress & Unit Header */}
-        <div className="px-5 py-3.5 border-b border-slate-100 space-y-2">
-          <div className="flex items-center justify-between gap-3 text-xs text-slate-500">
-            <span className="truncate font-medium text-slate-700">
+      <div
+        data-testid="duolingo-stage-card"
+        data-duolingo-theme={duolingoPageTheme}
+        className={`border rounded-xl overflow-hidden ${
+          isStageDark
+            ? 'bg-[#131f24] border-[#283d48] text-slate-100'
+            : 'bg-white border-slate-200 text-slate-900'
+        }`}
+      >
+        {/* Progress & Unit Header + Simulated Duolingo Theme Toggle */}
+        <div
+          className={`px-5 py-3.5 border-b space-y-2 ${
+            isStageDark ? 'border-[#233640]' : 'border-slate-100'
+          }`}
+        >
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 text-xs ${
+              isStageDark ? 'text-slate-300' : 'text-slate-500'
+            }`}
+          >
+            <span
+              className={`truncate font-medium ${
+                isStageDark ? 'text-slate-100' : 'text-slate-700'
+              }`}
+            >
               {challenge.unitLabel}
             </span>
             <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
+              <button
+                type="button"
+                data-testid="duolingo-stage-theme-toggle"
+                onClick={() =>
+                  setDuolingoPageTheme((prev) =>
+                    prev === 'dark' ? 'light' : 'dark'
+                  )
+                }
+                aria-pressed={isStageDark}
+                aria-label={
+                  isStageDark
+                    ? 'Ubah tema web Duolingo ke Terang'
+                    : 'Ubah tema web Duolingo ke Gelap'
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
+                  isStageDark
+                    ? 'bg-[#1d3039] border-[#355160] text-sky-200 hover:bg-[#243c47]'
+                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                {isStageDark ? (
+                  <Moon className="w-3.5 h-3.5 text-sky-300 shrink-0" aria-hidden="true" />
+                ) : (
+                  <Sun className="w-3.5 h-3.5 text-orange-500 shrink-0" aria-hidden="true" />
+                )}
+                <span>Duolingo: {isStageDark ? 'Gelap' : 'Terang'}</span>
+              </button>
               <span className="font-mono tabular-nums">
                 {completedInCourse}/{lessons.length} selesai
               </span>
@@ -675,10 +777,16 @@ export function DuolingoSimulator({
             aria-valuemin={0}
             aria-valuemax={100}
             aria-label="Progres lesson sesi ini"
-            className="h-1.5 bg-slate-100 rounded-full overflow-hidden"
+            className={`h-1.5 rounded-full overflow-hidden ${
+              isStageDark ? 'bg-[#20323c]' : 'bg-slate-100'
+            }`}
           >
             <div
-              className="h-full bg-gradient-to-r from-sky-700 to-sky-400 rounded-full transition-transform duration-200 origin-left"
+              className={`h-full rounded-full transition-transform duration-200 origin-left ${
+                isStageDark
+                  ? 'bg-gradient-to-r from-[#58cc02] to-[#89e219]'
+                  : 'bg-gradient-to-r from-sky-700 to-sky-400'
+              }`}
               style={{
                 transform: `scaleX(${Math.max(
                   0.06,
@@ -691,15 +799,37 @@ export function DuolingoSimulator({
 
         {/* Interactive Lesson Content + Automatic Popup */}
         <div className="p-5 space-y-4">
+          {popupElement && isTopPlacement && (
+            <div
+              data-testid="popup-placement-slot"
+              data-placement={effectivePlacement}
+              className={`flex ${
+                effectivePlacement === 'top-right' ? 'justify-end' : 'justify-start'
+              }`}
+            >
+              <div className="w-full max-w-md shadow-md rounded-xl">
+                {popupElement}
+              </div>
+            </div>
+          )}
+
           <div>
-            <p className="text-xs font-medium text-slate-500">
+            <p
+              className={`text-xs font-medium ${
+                isStageDark ? 'text-slate-300' : 'text-slate-500'
+              }`}
+            >
               {challenge.typeLabel} ·{' '}
               {settings.direction === 'auto' ? 'Deteksi Otomatis · ' : ''}
               {challenge.direction === 'en-it'
                 ? 'Belajar Italia dari Inggris'
                 : 'Belajar Inggris dari Italia'}
             </p>
-            <h2 className="text-lg sm:text-xl font-bold text-slate-900 mt-0.5">
+            <h2
+              className={`text-lg sm:text-xl font-bold mt-0.5 ${
+                isStageDark ? 'text-white' : 'text-slate-900'
+              }`}
+            >
               {challenge.instruction}
             </h2>
           </div>
@@ -709,7 +839,9 @@ export function DuolingoSimulator({
             <div className="space-y-1.5">
               <label
                 htmlFor="unknown-scenario-prompt"
-                className="block text-xs font-medium text-slate-600"
+                className={`block text-xs font-medium ${
+                  isStageDark ? 'text-slate-300' : 'text-slate-600'
+                }`}
               >
                 Kalimat soal baru dari Duolingo (ketik kalimat Inggris atau Italia untuk menguji deteksi otomatis, Fallback AI, & Kamus Kustom)
               </label>
@@ -721,11 +853,21 @@ export function DuolingoSimulator({
                   setCustomScenarioPrompt(e.target.value);
                   setCheckResult(null);
                 }}
-                className="w-full px-4 py-3 text-base font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:bg-white focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-600/15"
+                className={`w-full px-4 py-3 text-base font-medium border rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/20 ${
+                  isStageDark
+                    ? 'bg-[#1b2b34] border-[#314a57] text-white focus:border-sky-400'
+                    : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white focus:border-sky-600'
+                }`}
               />
             </div>
           ) : challenge.type === 'listening_text' ? (
-            <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl flex flex-wrap items-center justify-between gap-3">
+            <div
+              className={`p-4 border rounded-xl flex flex-wrap items-center justify-between gap-3 ${
+                isStageDark
+                  ? 'bg-[#1b2b34] border-[#2d4450]'
+                  : 'bg-slate-50 border-slate-200'
+              }`}
+            >
               <div className="flex items-center gap-2.5">
                 <button
                   type="button"
@@ -740,31 +882,64 @@ export function DuolingoSimulator({
                 <button
                   type="button"
                   onClick={() => handleSpeak(0.7)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 border text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                    isStageDark
+                      ? 'bg-[#131f24] hover:bg-[#223640] text-slate-200 border-[#314a57]'
+                      : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-200'
+                  }`}
                 >
                   <Volume1 className="w-4 h-4" aria-hidden="true" />
                   <span>Pelan (0.7×)</span>
                 </button>
               </div>
-              <p className="text-xs text-slate-500">
+              <p
+                className={`text-xs ${
+                  isStageDark ? 'text-slate-300' : 'text-slate-500'
+                }`}
+              >
                 Audio berbahasa{' '}
                 {challenge.promptLang === 'it' ? 'Italia (it-IT)' : 'Inggris (en-US)'}
               </p>
             </div>
           ) : challenge.type === 'story_mode' ? (
             <div className="space-y-3" data-testid="story-mode-stage">
-              <div className="bg-slate-50 border border-slate-200 rounded-xl overflow-hidden">
-                <div className="px-4 py-2.5 bg-sky-50/80 border-b border-sky-100 flex flex-wrap items-center justify-between gap-2">
+              <div
+                className={`border rounded-xl overflow-hidden ${
+                  isStageDark
+                    ? 'bg-[#18262e] border-[#2d4450]'
+                    : 'bg-slate-50 border-slate-200'
+                }`}
+              >
+                <div
+                  className={`px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 ${
+                    isStageDark
+                      ? 'bg-[#142026] border-[#283e49]'
+                      : 'bg-sky-50/80 border-sky-100'
+                  }`}
+                >
                   <div className="flex items-center gap-2 min-w-0">
-                    <BookOpen className="w-4 h-4 text-sky-700 shrink-0" aria-hidden="true" />
-                    <span className="text-sm font-bold text-slate-900 truncate">
+                    <BookOpen
+                      className={`w-4 h-4 shrink-0 ${
+                        isStageDark ? 'text-sky-300' : 'text-sky-700'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span
+                      className={`text-sm font-bold truncate ${
+                        isStageDark ? 'text-white' : 'text-slate-900'
+                      }`}
+                    >
                       {challenge.storyTitle ?? 'Duolingo Story'}
                     </span>
                   </div>
                   <button
                     type="button"
                     onClick={() => setShowStoryTranslations((prev) => !prev)}
-                    className="text-xs font-semibold text-sky-700 hover:text-orange-600 transition-colors cursor-pointer whitespace-nowrap"
+                    className={`text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                      isStageDark
+                        ? 'text-sky-300 hover:text-orange-300'
+                        : 'text-sky-700 hover:text-orange-600'
+                    }`}
                   >
                     {showStoryTranslations ? 'Sembunyikan Terjemahan' : 'Lihat Terjemahan Dialog'}
                   </button>
@@ -779,7 +954,11 @@ export function DuolingoSimulator({
                       <div
                         key={`${line.speaker}-${idx}`}
                         className={`flex items-start justify-between gap-3 rounded-lg px-3.5 py-2.5 border ${
-                          isNarrator
+                          isStageDark
+                            ? isNarrator
+                              ? 'bg-[#142026] border-[#273c47]'
+                              : 'bg-[#1e303a] border-[#314a57]'
+                            : isNarrator
                             ? 'bg-slate-100/80 border-slate-200/80'
                             : 'bg-white border-slate-200'
                         }`}
@@ -787,7 +966,13 @@ export function DuolingoSimulator({
                         <div className="min-w-0 flex-1">
                           <span
                             className={`text-[11px] font-bold uppercase tracking-wide ${
-                              isNarrator ? 'text-slate-500' : 'text-sky-700'
+                              isNarrator
+                                ? isStageDark
+                                  ? 'text-slate-400'
+                                  : 'text-slate-500'
+                                : isStageDark
+                                ? 'text-sky-300'
+                                : 'text-sky-700'
                             }`}
                           >
                             {line.speaker}
@@ -795,14 +980,24 @@ export function DuolingoSimulator({
                           <p
                             className={`text-sm sm:text-[15px] mt-0.5 leading-snug ${
                               isNarrator
-                                ? 'italic text-slate-700'
+                                ? isStageDark
+                                  ? 'italic text-slate-300'
+                                  : 'italic text-slate-700'
+                                : isStageDark
+                                ? 'font-medium text-white'
                                 : 'font-medium text-slate-900'
                             }`}
                           >
                             {line.text}
                           </p>
                           {showStoryTranslations && line.translation && (
-                            <p className="text-xs text-slate-500 mt-1 border-t border-slate-100 pt-1">
+                            <p
+                              className={`text-xs mt-1 border-t pt-1 ${
+                                isStageDark
+                                  ? 'text-slate-300 border-[#2b424f]'
+                                  : 'text-slate-500 border-slate-100'
+                              }`}
+                            >
                               {line.translation}
                             </p>
                           )}
@@ -817,7 +1012,11 @@ export function DuolingoSimulator({
                             )
                           }
                           aria-label={`Dengarkan dialog ${line.speaker}`}
-                          className="p-1.5 text-slate-500 hover:text-sky-700 hover:bg-sky-50 rounded-md transition-colors cursor-pointer shrink-0"
+                          className={`p-1.5 rounded-md transition-colors cursor-pointer shrink-0 ${
+                            isStageDark
+                              ? 'text-slate-300 hover:text-sky-300 hover:bg-[#263c48]'
+                              : 'text-slate-500 hover:text-sky-700 hover:bg-sky-50'
+                          }`}
                         >
                           <Volume2 className="w-4 h-4" aria-hidden="true" />
                         </button>
@@ -827,25 +1026,53 @@ export function DuolingoSimulator({
                 </div>
               </div>
 
-              <div className="px-4 py-3 bg-sky-50/60 border border-sky-200/80 rounded-xl">
-                <p className="text-xs font-semibold text-sky-800 uppercase tracking-wide">
+              <div
+                className={`px-4 py-3 border rounded-xl ${
+                  isStageDark
+                    ? 'bg-[#1a2b34] border-[#2f4958]'
+                    : 'bg-sky-50/60 border-sky-200/80'
+                }`}
+              >
+                <p
+                  className={`text-xs font-semibold uppercase tracking-wide ${
+                    isStageDark ? 'text-sky-300' : 'text-sky-800'
+                  }`}
+                >
                   Pertanyaan Pemahaman Story
                 </p>
-                <p className="text-base font-bold text-slate-900 mt-0.5 leading-snug">
+                <p
+                  className={`text-base font-bold mt-0.5 leading-snug ${
+                    isStageDark ? 'text-white' : 'text-slate-900'
+                  }`}
+                >
                   {challenge.prompt}
                 </p>
               </div>
             </div>
           ) : challenge.type !== 'match_pairs' ? (
-            <div className="px-4 py-3.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between gap-4">
-              <p className="text-base sm:text-lg font-semibold text-slate-900 leading-snug">
+            <div
+              className={`px-4 py-3.5 border rounded-xl flex items-center justify-between gap-4 ${
+                isStageDark
+                  ? 'bg-[#1b2b34] border-[#2d4450]'
+                  : 'bg-slate-50 border-slate-200'
+              }`}
+            >
+              <p
+                className={`text-base sm:text-lg font-semibold leading-snug ${
+                  isStageDark ? 'text-white' : 'text-slate-900'
+                }`}
+              >
                 {challenge.prompt}
               </p>
               <button
                 type="button"
                 onClick={() => handleSpeak(0.95)}
                 aria-label="Dengarkan pelafalan kalimat soal"
-                className="p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 rounded-lg transition-colors cursor-pointer shrink-0"
+                className={`p-2 rounded-lg transition-colors cursor-pointer shrink-0 ${
+                  isStageDark
+                    ? 'text-sky-300 hover:text-white hover:bg-[#273d4a]'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
+                }`}
               >
                 <Volume2 className="w-5 h-5" aria-hidden="true" />
               </button>
@@ -859,7 +1086,9 @@ export function DuolingoSimulator({
             <div className="space-y-2.5">
               <label
                 htmlFor="duolingo-text-input"
-                className="block text-sm font-medium text-slate-700"
+                className={`block text-sm font-medium ${
+                  isStageDark ? 'text-slate-200' : 'text-slate-700'
+                }`}
               >
                 Ketik jawaban dalam bahasa{' '}
                 {challenge.targetLang === 'it' ? 'Italia' : 'Inggris'}
@@ -877,11 +1106,19 @@ export function DuolingoSimulator({
                     ? 'Ketik terjemahan bahasa Italia di sini atau salin dari popup…'
                     : 'Ketik terjemahan bahasa Inggris di sini atau salin dari popup…'
                 }
-                className="w-full p-3 text-base bg-white border border-slate-300 rounded-xl text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-600/15 resize-none"
+                className={`w-full p-3 text-base border rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/20 resize-none ${
+                  isStageDark
+                    ? 'bg-[#1b2b34] border-[#314b59] text-white placeholder:text-slate-400 focus:border-sky-400'
+                    : 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-sky-600'
+                }`}
               />
               {challenge.targetLang === 'it' && (
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs text-slate-500 mr-1">
+                  <span
+                    className={`text-xs mr-1 ${
+                      isStageDark ? 'text-slate-300' : 'text-slate-500'
+                    }`}
+                  >
                     Karakter aksen Italia:
                   </span>
                   {ITALIAN_ACCENTS.map((char) => (
@@ -889,7 +1126,11 @@ export function DuolingoSimulator({
                       key={char}
                       type="button"
                       onClick={() => setTextAnswer((prev) => `${prev}${char}`)}
-                      className="w-8 h-7 text-sm font-medium bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-md transition-colors cursor-pointer"
+                      className={`w-8 h-7 text-sm font-medium rounded-md transition-colors cursor-pointer ${
+                        isStageDark
+                          ? 'bg-[#20333d] hover:bg-[#2b4350] text-slate-100 border border-[#314a57]'
+                          : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                      }`}
                     >
                       {char}
                     </button>
@@ -903,7 +1144,9 @@ export function DuolingoSimulator({
             <div className="space-y-2.5">
               <label
                 htmlFor="duolingo-blank-input"
-                className="block text-sm font-medium text-slate-700"
+                className={`block text-sm font-medium ${
+                  isStageDark ? 'text-slate-200' : 'text-slate-700'
+                }`}
               >
                 Isi kata yang hilang pada bagian kosong (___)
               </label>
@@ -916,7 +1159,11 @@ export function DuolingoSimulator({
                   setCheckResult(null);
                 }}
                 placeholder="Ketik satu kata atau salin dari popup…"
-                className="w-full max-w-sm px-4 py-3 text-base bg-white border border-slate-300 rounded-xl text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-600/15"
+                className={`w-full max-w-sm px-4 py-3 text-base border rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/20 ${
+                  isStageDark
+                    ? 'bg-[#1b2b34] border-[#314b59] text-white placeholder:text-slate-400 focus:border-sky-400'
+                    : 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-sky-600'
+                }`}
               />
             </div>
           )}
@@ -925,7 +1172,11 @@ export function DuolingoSimulator({
             <div className="space-y-4">
               <div>
                 <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs font-medium text-slate-500">
+                  <span
+                    className={`text-xs font-medium ${
+                      isStageDark ? 'text-slate-400' : 'text-slate-500'
+                    }`}
+                  >
                     Susunan jawabanmu (klik kata untuk menghapus)
                   </span>
                   {selectedWords.length > 0 && (
@@ -935,15 +1186,29 @@ export function DuolingoSimulator({
                         setSelectedWords([]);
                         setCheckResult(null);
                       }}
-                      className="text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
+                      className={`text-xs font-medium cursor-pointer ${
+                        isStageDark
+                          ? 'text-slate-300 hover:text-white'
+                          : 'text-slate-500 hover:text-slate-900'
+                      }`}
                     >
                       Bersihkan
                     </button>
                   )}
                 </div>
-                <div className="min-h-14 p-3 bg-slate-50 border border-dashed border-slate-300 rounded-xl flex flex-wrap gap-2 items-center">
+                <div
+                  className={`min-h-14 p-3 border border-dashed rounded-xl flex flex-wrap gap-2 items-center ${
+                    isStageDark
+                      ? 'bg-[#18262e] border-[#314b59]'
+                      : 'bg-slate-50 border-slate-300'
+                  }`}
+                >
                   {selectedWords.length === 0 ? (
-                    <span className="text-sm text-slate-400">
+                    <span
+                      className={`text-sm ${
+                        isStageDark ? 'text-slate-400' : 'text-slate-400'
+                      }`}
+                    >
                       Pilih kata di bawah sesuai urutan kalimat…
                     </span>
                   ) : (
@@ -957,7 +1222,11 @@ export function DuolingoSimulator({
                           );
                           setCheckResult(null);
                         }}
-                        className="px-3.5 py-1.5 bg-white border border-slate-300 hover:border-slate-400 rounded-lg text-sm font-semibold text-slate-900 cursor-pointer"
+                        className={`px-3.5 py-1.5 border rounded-lg text-sm font-semibold cursor-pointer ${
+                          isStageDark
+                            ? 'bg-[#20333d] border-[#385463] hover:border-sky-400 text-white'
+                            : 'bg-white border-slate-300 hover:border-slate-400 text-slate-900'
+                        }`}
                       >
                         {word}
                       </button>
@@ -967,7 +1236,11 @@ export function DuolingoSimulator({
               </div>
 
               <div>
-                <p className="text-xs font-medium text-slate-500 mb-2">
+                <p
+                  className={`text-xs font-medium mb-2 ${
+                    isStageDark ? 'text-slate-400' : 'text-slate-500'
+                  }`}
+                >
                   Bank kata tersedia
                 </p>
                 <div className="flex flex-wrap gap-2">
@@ -979,7 +1252,11 @@ export function DuolingoSimulator({
                         setSelectedWords((prev) => [...prev, word]);
                         setCheckResult(null);
                       }}
-                      className="px-3.5 py-1.5 bg-white border border-slate-200 hover:border-sky-400 hover:text-sky-800 rounded-lg text-sm font-medium text-slate-800 transition-colors cursor-pointer"
+                      className={`px-3.5 py-1.5 border rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                        isStageDark
+                          ? 'bg-[#1b2b34] border-[#314b59] hover:border-sky-400 text-slate-100'
+                          : 'bg-white border-slate-200 hover:border-sky-400 hover:text-sky-800 text-slate-800'
+                      }`}
                     >
                       {word}
                     </button>
@@ -1000,47 +1277,57 @@ export function DuolingoSimulator({
                 }
                 className="grid grid-cols-1 gap-2"
               >
-              {challenge.choices.map((choice, idx) => {
-                const isSelected = selectedChoice === idx;
-                return (
-                  <button
-                    key={choice}
-                    type="button"
-                    role="radio"
-                    aria-checked={isSelected}
-                    onClick={() => {
-                      setSelectedChoice(idx);
-                      setCheckResult(null);
-                    }}
-                    className={`w-full text-left px-4 py-3 rounded-xl border transition-colors flex items-center gap-3 cursor-pointer ${
-                      isSelected
-                        ? 'bg-sky-50/80 border-sky-600 text-slate-900'
-                        : 'bg-white border-slate-200 hover:border-sky-300 text-slate-800'
-                    }`}
-                  >
-                    <span
-                      className={`w-7 h-7 rounded-md text-xs font-mono font-semibold flex items-center justify-center shrink-0 tabular-nums ${
+                {challenge.choices.map((choice, idx) => {
+                  const isSelected = selectedChoice === idx;
+                  return (
+                    <button
+                      key={choice}
+                      type="button"
+                      role="radio"
+                      aria-checked={isSelected}
+                      onClick={() => {
+                        setSelectedChoice(idx);
+                        setCheckResult(null);
+                      }}
+                      className={`w-full text-left px-4 py-3 rounded-xl border transition-colors flex items-center gap-3 cursor-pointer ${
                         isSelected
-                          ? 'bg-sky-700 text-white'
-                          : 'bg-slate-100 text-slate-600'
+                          ? isStageDark
+                            ? 'bg-[#1d3442] border-sky-400 text-white'
+                            : 'bg-sky-50/80 border-sky-600 text-slate-900'
+                          : isStageDark
+                          ? 'bg-[#1b2b34] border-[#2e4653] hover:border-sky-400 text-slate-100'
+                          : 'bg-white border-slate-200 hover:border-sky-300 text-slate-800'
                       }`}
                     >
-                      {idx + 1}
-                    </span>
-                    <span className="text-sm sm:text-base font-medium">
-                      {choice}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
+                      <span
+                        className={`w-7 h-7 rounded-md text-xs font-mono font-semibold flex items-center justify-center shrink-0 tabular-nums ${
+                          isSelected
+                            ? 'bg-sky-600 text-white'
+                            : isStageDark
+                            ? 'bg-[#131f24] text-slate-300 border border-[#2f4755]'
+                            : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        {idx + 1}
+                      </span>
+                      <span className="text-sm sm:text-base font-medium">
+                        {choice}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
           {challenge.type === 'match_pairs' &&
             challenge.leftColumn &&
             challenge.rightColumn && (
               <div className="space-y-3">
-                <p className="text-xs text-slate-500">
+                <p
+                  className={`text-xs ${
+                    isStageDark ? 'text-slate-400' : 'text-slate-500'
+                  }`}
+                >
                   Klik satu kata di kolom kiri, lalu klik terjemahannya di kolom kanan.
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1055,15 +1342,25 @@ export function DuolingoSimulator({
                           onClick={() => setActiveLeftPair(word)}
                           className={`w-full px-4 py-2.5 rounded-xl border text-left text-sm font-medium flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                             isActive
-                              ? 'border-orange-500 bg-orange-50 text-orange-900'
+                              ? isStageDark
+                                ? 'border-orange-400 bg-orange-950/50 text-orange-200'
+                                : 'border-orange-500 bg-orange-50 text-orange-900'
                               : paired
-                              ? 'border-sky-300 bg-sky-50/70 text-slate-900'
+                              ? isStageDark
+                                ? 'border-sky-500/70 bg-[#1d3442] text-white'
+                                : 'border-sky-300 bg-sky-50/70 text-slate-900'
+                              : isStageDark
+                              ? 'border-[#2e4653] bg-[#1b2b34] hover:border-sky-400 text-slate-100'
                               : 'border-slate-200 bg-white hover:border-sky-300 text-slate-800'
                           }`}
                         >
                           <span>{word}</span>
                           {paired && (
-                            <span className="inline-flex items-center gap-1 text-xs font-semibold text-sky-700">
+                            <span
+                              className={`inline-flex items-center gap-1 text-xs font-semibold ${
+                                isStageDark ? 'text-sky-300' : 'text-sky-700'
+                              }`}
+                            >
                               <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
                               {paired}
                             </span>
@@ -1086,15 +1383,25 @@ export function DuolingoSimulator({
                           disabled={!activeLeftPair}
                           className={`w-full px-4 py-2.5 rounded-xl border text-left text-sm font-medium flex items-center justify-between gap-2 transition-colors ${
                             matchedLeft
-                              ? 'border-sky-300 bg-sky-50/70 text-slate-900'
+                              ? isStageDark
+                                ? 'border-sky-500/70 bg-[#1d3442] text-white'
+                                : 'border-sky-300 bg-sky-50/70 text-slate-900'
                               : activeLeftPair
-                              ? 'border-slate-300 bg-white hover:border-orange-500 text-slate-900 cursor-pointer'
+                              ? isStageDark
+                                ? 'border-[#385564] bg-[#1b2b34] hover:border-orange-400 text-white cursor-pointer'
+                                : 'border-slate-300 bg-white hover:border-orange-500 text-slate-900 cursor-pointer'
+                              : isStageDark
+                              ? 'border-[#253843] bg-[#152229] text-slate-400 cursor-not-allowed'
                               : 'border-slate-200 bg-slate-50 text-slate-600 cursor-not-allowed'
                           }`}
                         >
                           <span>{word}</span>
                           {matchedLeft && (
-                            <span className="text-xs text-slate-500">
+                            <span
+                              className={`text-xs ${
+                                isStageDark ? 'text-slate-300' : 'text-slate-500'
+                              }`}
+                            >
                               ← {matchedLeft}
                             </span>
                           )}
@@ -1106,51 +1413,64 @@ export function DuolingoSimulator({
               </div>
             )}
 
-          {/* Automatic In-Page Extension Suggestion Popup */}
-          {settings.autoSuggest && (
-            <AutoSuggestPopup
-              challenge={challenge}
-              suggestion={activeSuggestion}
-              direction={challenge.direction}
-              isAutoMode={settings.direction === 'auto'}
-              showGrammar={settings.showGrammar}
-              compactMode={settings.compactMode}
-              aiLoading={aiLoading}
-              aiError={aiError}
-              feedbackVote={feedbackVote}
-              dislikeCount={dislikeCount}
-              gaveUp={gaveUp}
-              reevaluating={reevaluating}
-              onLike={handleLikeFeedback}
-              onDislike={handleDislikeFeedback}
-              onOpenFeedbackReport={onOpenFeedbackReport}
-              onTriggerAiFallback={() => runAiFallback(challenge)}
-              onSaveToCustom={(en, it, note) => onAddCustomEntry(en, it, note)}
-              onOpenSettings={onOpenSettings}
-              onApplyAnswer={handleApplySuggestion}
-              onCopied={onCopied}
-            />
+          {/* Automatic In-Page Extension Suggestion Popup (near-challenge or bottom corners) */}
+          {popupElement && effectivePlacement === 'near-challenge' && (
+            <div data-testid="popup-placement-slot" data-placement="near-challenge">
+              {popupElement}
+            </div>
+          )}
+
+          {popupElement && isBottomCornerPlacement && (
+            <div
+              data-testid="popup-placement-slot"
+              data-placement={effectivePlacement}
+              className={`flex pt-1 ${
+                effectivePlacement === 'bottom-right'
+                  ? 'justify-end'
+                  : 'justify-start'
+              }`}
+            >
+              <div className="w-full max-w-md shadow-md rounded-xl">
+                {popupElement}
+              </div>
+            </div>
           )}
         </div>
 
         {/* Lesson Footer: Validation Feedback + Check/Next Actions */}
-        <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-4">
+        <div
+          className={`px-5 py-3.5 border-t flex flex-wrap items-center justify-between gap-4 ${
+            isStageDark
+              ? 'bg-[#101a1f] border-[#233640]'
+              : 'bg-slate-50 border-slate-200'
+          }`}
+        >
           <div className="min-w-0 flex-1">
             {checkResult ? (
               <div
                 role="status"
                 className={`flex items-start gap-2.5 text-sm ${
-                  checkResult.isCorrect ? 'text-emerald-800' : 'text-rose-700'
+                  checkResult.isCorrect
+                    ? isStageDark
+                      ? 'text-emerald-300'
+                      : 'text-emerald-800'
+                    : isStageDark
+                    ? 'text-rose-300'
+                    : 'text-rose-700'
                 }`}
               >
                 {checkResult.isCorrect ? (
                   <CheckCircle2
-                    className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5"
+                    className={`w-5 h-5 shrink-0 mt-0.5 ${
+                      isStageDark ? 'text-emerald-400' : 'text-emerald-600'
+                    }`}
                     aria-hidden="true"
                   />
                 ) : (
                   <AlertCircle
-                    className="w-5 h-5 text-rose-600 shrink-0 mt-0.5"
+                    className={`w-5 h-5 shrink-0 mt-0.5 ${
+                      isStageDark ? 'text-rose-400' : 'text-rose-600'
+                    }`}
                     aria-hidden="true"
                   />
                 )}
@@ -1161,7 +1481,11 @@ export function DuolingoSimulator({
                       : 'Belum tepat. Periksa kembali jawabanmu.'}
                   </p>
                   {!checkResult.isCorrect && (
-                    <p className="text-xs text-slate-600 mt-0.5">
+                    <p
+                      className={`text-xs mt-0.5 ${
+                        isStageDark ? 'text-slate-300' : 'text-slate-600'
+                      }`}
+                    >
                       Jawaban benar:{' '}
                       <span className="font-semibold">{checkResult.expected}</span>
                     </p>
@@ -1169,7 +1493,11 @@ export function DuolingoSimulator({
                 </div>
               </div>
             ) : (
-              <p className="text-xs text-slate-500">
+              <p
+                className={`text-xs ${
+                  isStageDark ? 'text-slate-400' : 'text-slate-500'
+                }`}
+              >
                 {settings.autoSuggest
                   ? 'Ekstensi otomatis mencocokkan kamus kustom, kamus lokal, lalu Fallback AI bila perlu.'
                   : 'Saran otomatis sedang nonaktif. Aktifkan kembali di panel Popup Ekstensi.'}
@@ -1189,7 +1517,11 @@ export function DuolingoSimulator({
                 setCheckResult(null);
               }}
               aria-label="Ulangi jawaban lesson ini"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium border rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                isStageDark
+                  ? 'text-slate-200 bg-[#1b2b34] border-[#314b59] hover:bg-[#233742]'
+                  : 'text-slate-700 bg-white border-slate-200 hover:bg-slate-100'
+              }`}
             >
               <RotateCcw className="w-4 h-4" aria-hidden="true" />
               <span>Reset</span>
@@ -1199,7 +1531,7 @@ export function DuolingoSimulator({
               <button
                 type="button"
                 onClick={handleNextLesson}
-                className="inline-flex items-center gap-2 px-5 py-2 text-sm font-semibold text-white bg-sky-700 hover:bg-sky-800 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-2 px-5 py-2 text-sm font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
               >
                 <span>Lesson Berikutnya</span>
                 <ArrowRight className="w-4 h-4" aria-hidden="true" />
@@ -1211,7 +1543,11 @@ export function DuolingoSimulator({
                 disabled={!canCheck}
                 className={`px-5 py-2 text-sm font-semibold rounded-lg transition-colors whitespace-nowrap ${
                   canCheck
-                    ? 'bg-slate-900 hover:bg-slate-800 text-white cursor-pointer'
+                    ? isStageDark
+                      ? 'bg-[#58cc02] hover:bg-[#4db800] text-[#0e1a05] cursor-pointer'
+                      : 'bg-slate-900 hover:bg-slate-800 text-white cursor-pointer'
+                    : isStageDark
+                    ? 'bg-[#20333d] text-slate-400 cursor-not-allowed'
                     : 'bg-slate-200 text-slate-500 cursor-not-allowed'
                 }`}
               >
