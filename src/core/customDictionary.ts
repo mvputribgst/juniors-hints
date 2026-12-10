@@ -1,4 +1,10 @@
 import { DirectionMode, LexiconEntry } from './bilingualData';
+import {
+  DislikedAnswersMap,
+  FeedbackRecord,
+  sanitizeDislikedAnswersMap,
+  sanitizeFeedbackLogs,
+} from './feedbackStore';
 
 export const CUSTOM_DICT_STORAGE_KEY = 'ponteduo_custom_lexicon_v1';
 export const LEARNED_DICT_STORAGE_KEY = 'juniors_hints_learned_lexicon_v1';
@@ -24,11 +30,13 @@ export interface BackupPreferences {
 
 export interface JuniorsHintsBackupPayload {
   app: "Junior's Hints";
-  version: '1.3.0';
+  version: '1.3.0' | '1.8.0';
   exportedAt: string;
   preferences: BackupPreferences;
   customEntries: Array<{ en: string; it: string; note: string }>;
   learnedEntries: Array<{ en: string; it: string; note: string }>;
+  feedbackLogs?: FeedbackRecord[];
+  dislikedAnswers?: DislikedAnswersMap;
 }
 
 export interface ParsedBackupResult {
@@ -37,6 +45,8 @@ export interface ParsedBackupResult {
   preferences?: Partial<BackupPreferences>;
   customEntries?: LexiconEntry[];
   learnedEntries?: LexiconEntry[];
+  feedbackLogs?: FeedbackRecord[];
+  dislikedAnswers?: DislikedAnswersMap;
 }
 
 function normalizePairKey(en: string, it: string): string {
@@ -245,10 +255,12 @@ export function buildBackupPayload(params: {
   preferences: BackupPreferences;
   customEntries: LexiconEntry[];
   learnedEntries: LexiconEntry[];
+  feedbackLogs?: FeedbackRecord[];
+  dislikedAnswers?: DislikedAnswersMap;
 }): JuniorsHintsBackupPayload {
   return {
     app: "Junior's Hints",
-    version: '1.3.0',
+    version: '1.8.0',
     exportedAt: new Date().toISOString(),
     preferences: {
       autoSuggest: Boolean(params.preferences.autoSuggest),
@@ -276,6 +288,12 @@ export function buildBackupPayload(params: {
       it: item.it,
       note: item.grammarNote,
     })),
+    ...(Array.isArray(params.feedbackLogs) && params.feedbackLogs.length > 0
+      ? { feedbackLogs: sanitizeFeedbackLogs(params.feedbackLogs) }
+      : {}),
+    ...(params.dislikedAnswers && Object.keys(params.dislikedAnswers).length > 0
+      ? { dislikedAnswers: sanitizeDislikedAnswersMap(params.dislikedAnswers) }
+      : {}),
   };
 }
 
@@ -338,11 +356,16 @@ export function parseAndValidateBackupJson(rawText: string): ParsedBackupResult 
 
   const root = parsed as Record<string, unknown>;
   const hasKnownSection =
-    'preferences' in root || 'customEntries' in root || 'learnedEntries' in root;
+    'preferences' in root ||
+    'customEntries' in root ||
+    'learnedEntries' in root ||
+    'feedbackLogs' in root ||
+    'dislikedAnswers' in root;
   if (!hasKnownSection) {
     return {
       valid: false,
-      error: 'Berkas JSON tidak berisi data preferensi, kamus kustom, atau auto-learn.',
+      error:
+        'Berkas JSON tidak berisi data preferensi, kamus kustom, auto-learn, atau laporan umpan balik.',
     };
   }
 
@@ -377,11 +400,15 @@ export function parseAndValidateBackupJson(rawText: string): ParsedBackupResult 
     'learned',
     MAX_LEARNED_ENTRIES
   );
+  const feedbackLogs = sanitizeFeedbackLogs(root.feedbackLogs);
+  const dislikedAnswers = sanitizeDislikedAnswersMap(root.dislikedAnswers);
 
   return {
     valid: true,
     preferences,
     customEntries,
     learnedEntries,
+    feedbackLogs,
+    dislikedAnswers,
   };
 }

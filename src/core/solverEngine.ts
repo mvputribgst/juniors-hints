@@ -1393,7 +1393,8 @@ export interface AiSolveResponse {
 
 export async function fetchAiFallbackSuggestion(
   challenge: LessonChallenge,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options?: { rejectedAnswers?: string[]; retryAttempt?: number }
 ): Promise<SolverSuggestion> {
   const blankTemplate =
     challenge.type === 'fill_blank' && /___+/.test(challenge.prompt)
@@ -1403,6 +1404,15 @@ export async function fetchAiFallbackSuggestion(
   const storyContext =
     Array.isArray(challenge.storyLines) && challenge.storyLines.length > 0
       ? challenge.storyLines.map((l) => (l.speaker ? `${l.speaker}: ${l.text}` : l.text))
+      : undefined;
+
+  const rejectedAnswers =
+    options?.rejectedAnswers && options.rejectedAnswers.length > 0
+      ? options.rejectedAnswers
+      : undefined;
+  const retryAttempt =
+    typeof options?.retryAttempt === 'number' && options.retryAttempt > 0
+      ? options.retryAttempt
       : undefined;
 
   const res = await fetch('/api/solve', {
@@ -1419,6 +1429,8 @@ export async function fetchAiFallbackSuggestion(
       rightColumn: challenge.rightColumn,
       blankTemplate,
       storyContext,
+      rejectedAnswers,
+      retryAttempt,
     }),
   });
 

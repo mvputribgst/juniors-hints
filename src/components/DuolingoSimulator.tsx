@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -10,10 +10,19 @@ import {
   Link2,
 } from 'lucide-react';
 import {
+  CourseDirection,
   getSimulatorLessons,
   LessonChallenge,
   LexiconEntry,
 } from '../core/bilingualData';
+import {
+  DislikedAnswersMap,
+  FeedbackVote,
+  MAX_DISLIKES_BEFORE_GIVE_UP,
+  getRejectedAnswersForKey,
+  isAnswerRejected,
+  makeFeedbackChallengeKey,
+} from '../core/feedbackStore';
 import { detectCourseDirection } from '../core/languageDetector';
 import {
   evaluateAnswer,
@@ -24,28 +33,98 @@ import {
 import { AutoSuggestPopup } from './AutoSuggestPopup';
 import { ExtensionSettings } from './ExtensionToolbarPopup';
 
+export interface SimulatorFeedbackEvent {
+  vote: FeedbackVote;
+  attemptNumber: number;
+  gaveUp: boolean;
+  challenge: LessonChallenge;
+  directionMode: string;
+  suggestedAnswer: string;
+  rejectedAnswers: string[];
+  source: string;
+  choiceIndex?: number;
+}
+
 interface DuolingoSimulatorProps {
   settings: ExtensionSettings;
   customEntries: LexiconEntry[];
   learnedEntries: LexiconEntry[];
+  dislikedAnswers: DislikedAnswersMap;
   activeLessonIndex: number;
   onSelectLessonIndex: (idx: number) => void;
   onAddCustomEntry: (en: string, it: string, note?: string) => void;
   onAutoLearnEntry: (en: string, it: string, note?: string) => void;
+  onRemoveLearnedPair: (prompt: string, answer: string, direction: CourseDirection) => void;
+  onRecordFeedback: (event: SimulatorFeedbackEvent) => void;
+  onOpenFeedbackReport: () => void;
   onOpenSettings: () => void;
   onCopied: (text: string) => void;
 }
 
 const ITALIAN_ACCENTS = ['à', 'è', 'é', 'ì', 'ò', 'ù'];
 
+function buildLocalReevalFallback(
+  challenge: LessonChallenge,
+  baseSuggestion: SolverSuggestion,
+  rejectedAnswers: string[],
+  attemptNumber: number
+): SolverSuggestion | null {
+  if (
+    (challenge.type === 'multiple_choice' || challenge.type === 'story_mode') &&
+    Array.isArray(challenge.choices) &&
+    challenge.choices.length > 0
+  ) {
+    const idx = challenge.choices.findIndex(
+      (choice) => !isAnswerRejected(choice, rejectedAnswers)
+    );
+    if (idx !== -1) {
+      return {
+        primaryAnswer: challenge.choices[idx],
+        alternatives: challenge.choices.filter((_, i) => i !== idx),
+        grammarNote: `Evaluasi ulang percobaan ${attemptNumber + 1}/${MAX_DISLIKES_BEFORE_GIVE_UP}: mencoba opsi lain yang belum ditolak.`,
+        sourceLabel: 'Evaluasi Ulang (Opsi Alternatif)',
+        confidence: 'composed',
+        showCopyButton: false,
+        needsAiFallback: false,
+        choiceIndex: idx,
+      };
+    }
+  }
+
+  const unrejectedAlt = baseSuggestion.alternatives.find(
+    (alt) => alt.trim().length > 0 && !isAnswerRejected(alt, rejectedAnswers)
+  );
+  if (unrejectedAlt) {
+    return {
+      ...baseSuggestion,
+      primaryAnswer: unrejectedAlt,
+      alternatives: baseSuggestion.alternatives.filter((a) => a !== unrejectedAlt),
+      grammarNote: `Evaluasi ulang percobaan ${attemptNumber + 1}/${MAX_DISLIKES_BEFORE_GIVE_UP}: menggunakan alternatif jawaban lain dari kamus.`,
+      sourceLabel: 'Evaluasi Ulang (Alternatif)',
+      confidence: 'composed',
+      needsAiFallback: false,
+      wordOrder:
+        challenge.type === 'word_bank'
+          ? unrejectedAlt.split(/\s+/).filter(Boolean)
+          : baseSuggestion.wordOrder,
+    };
+  }
+
+  return null;
+}
+
 export function DuolingoSimulator({
   settings,
   customEntries,
   learnedEntries,
+  dislikedAnswers,
   activeLessonIndex,
   onSelectLessonIndex,
   onAddCustomEntry,
   onAutoLearnEntry,
+  onRemoveLearnedPair,
+  onRecordFeedback,
+  onOpenFeedbackReport,
   onOpenSettings,
   onCopied,
 }: DuolingoSimulatorProps) {
@@ -182,8 +261,192 @@ export function DuolingoSimulator({
     runAiFallback,
   ]);
 
-  const activeSuggestion =
-    !localSuggestion.needsAiFallback ? localSuggestion : aiSuggestion ?? localSuggestion;
+  // Feedback & 3-strike dislike re-evaluation session state
+  const dislikedAnswersRef = useRef(dislikedAnswers);
+  dislikedAnswersRef.current = dislikedAnswers;
+  const reevalAbortRef = useRef<AbortController | null>(null);
+
+  const [feedbackVote, setFeedbackVote] = useState<FeedbackVote | null>(null);
+  const [dislikeCount, setDislikeCount] = useState(0);
+  const [sessionRejected, setSessionRejected] = useState<string[]>([]);
+  const [gaveUp, setGaveUp] = useState(false);
+  const [reevaluating, setReevaluating] = useState(false);
+  const [reevalSuggestion, setReevalSuggestion] = useState<SolverSuggestion | null>(
+    null
+  );
+
+  useEffect(() => {
+    reevalAbortRef.current?.abort();
+    reevalAbortRef.current = null;
+    const key = makeFeedbackChallengeKey(
+      challenge.type,
+      challenge.direction,
+      challenge.prompt
+    );
+    const persisted = getRejectedAnswersForKey(dislikedAnswersRef.current, key);
+    setFeedbackVote(null);
+    setDislikeCount(0);
+    setSessionRejected(persisted);
+    setGaveUp(false);
+    setReevaluating(false);
+    setReevalSuggestion(null);
+  }, [challenge.id, challenge.type, challenge.direction, challenge.prompt, settings.direction]);
+
+  useEffect(() => {
+    return () => {
+      reevalAbortRef.current?.abort();
+    };
+  }, []);
+
+  const baseActiveSuggestion = !localSuggestion.needsAiFallback
+    ? localSuggestion
+    : aiSuggestion ?? localSuggestion;
+
+  const activeSuggestion = reevalSuggestion ?? baseActiveSuggestion;
+
+  const handleLikeFeedback = useCallback(() => {
+    if (gaveUp || reevaluating || !activeSuggestion.primaryAnswer.trim()) return;
+    setFeedbackVote('like');
+    onRecordFeedback({
+      vote: 'like',
+      attemptNumber: Math.min(dislikeCount + 1, MAX_DISLIKES_BEFORE_GIVE_UP),
+      gaveUp: false,
+      challenge,
+      directionMode: settings.direction,
+      suggestedAnswer: activeSuggestion.primaryAnswer,
+      rejectedAnswers: sessionRejected,
+      source: activeSuggestion.sourceLabel,
+      choiceIndex: activeSuggestion.choiceIndex,
+    });
+  }, [
+    gaveUp,
+    reevaluating,
+    activeSuggestion,
+    dislikeCount,
+    challenge,
+    settings.direction,
+    sessionRejected,
+    onRecordFeedback,
+  ]);
+
+  const handleDislikeFeedback = useCallback(async () => {
+    if (gaveUp || reevaluating || !activeSuggestion.primaryAnswer.trim()) return;
+
+    const currentAnswer = activeSuggestion.primaryAnswer.trim();
+    const nextRejected = isAnswerRejected(currentAnswer, sessionRejected)
+      ? sessionRejected
+      : [...sessionRejected, currentAnswer];
+    const nextDislikeCount = dislikeCount + 1;
+
+    // Purge wrong auto-learned entry immediately so it won't repeat
+    onRemoveLearnedPair(challenge.prompt, currentAnswer, challenge.direction);
+
+    setSessionRejected(nextRejected);
+    setDislikeCount(nextDislikeCount);
+    setFeedbackVote('dislike');
+
+    if (nextDislikeCount >= MAX_DISLIKES_BEFORE_GIVE_UP) {
+      reevalAbortRef.current?.abort();
+      setGaveUp(true);
+      setReevaluating(false);
+      onRecordFeedback({
+        vote: 'dislike',
+        attemptNumber: MAX_DISLIKES_BEFORE_GIVE_UP,
+        gaveUp: true,
+        challenge,
+        directionMode: settings.direction,
+        suggestedAnswer: currentAnswer,
+        rejectedAnswers: nextRejected,
+        source: activeSuggestion.sourceLabel,
+        choiceIndex: activeSuggestion.choiceIndex,
+      });
+      return;
+    }
+
+    onRecordFeedback({
+      vote: 'dislike',
+      attemptNumber: nextDislikeCount,
+      gaveUp: false,
+      challenge,
+      directionMode: settings.direction,
+      suggestedAnswer: currentAnswer,
+      rejectedAnswers: nextRejected,
+      source: activeSuggestion.sourceLabel,
+      choiceIndex: activeSuggestion.choiceIndex,
+    });
+
+    // Re-evaluate challenge avoiding all rejected answers
+    reevalAbortRef.current?.abort();
+    const controller = new AbortController();
+    reevalAbortRef.current = controller;
+    setReevaluating(true);
+    setAiError(null);
+
+    const timeoutId = window.setTimeout(() => controller.abort(), 7000);
+    let nextSuggestion: SolverSuggestion | null = null;
+
+    if (settings.aiFallback) {
+      try {
+        const aiResult = await fetchAiFallbackSuggestion(
+          challenge,
+          controller.signal,
+          {
+            rejectedAnswers: nextRejected,
+            retryAttempt: nextDislikeCount,
+          }
+        );
+        if (
+          !controller.signal.aborted &&
+          aiResult.primaryAnswer.trim() &&
+          !isAnswerRejected(aiResult.primaryAnswer, nextRejected)
+        ) {
+          nextSuggestion = {
+            ...aiResult,
+            sourceLabel: `Evaluasi Ulang AI`,
+          };
+        }
+      } catch {
+        // Fall back to local alternative search below
+      }
+    }
+
+    window.clearTimeout(timeoutId);
+    if (controller.signal.aborted && reevalAbortRef.current !== controller) {
+      return;
+    }
+
+    if (!nextSuggestion) {
+      nextSuggestion = buildLocalReevalFallback(
+        challenge,
+        localSuggestion,
+        nextRejected,
+        nextDislikeCount
+      );
+    }
+
+    if (nextSuggestion) {
+      setReevalSuggestion(nextSuggestion);
+    } else {
+      setReevalSuggestion({
+        ...activeSuggestion,
+        sourceLabel: 'Evaluasi Ulang',
+        grammarNote: `Jawaban sebelumnya telah ditandai salah (${nextDislikeCount}/${MAX_DISLIKES_BEFORE_GIVE_UP}). Belum ada variasi lain yang tersedia secara lokal; klik Dislike lagi bila masih belum cocok.`,
+      });
+    }
+    setReevaluating(false);
+  }, [
+    gaveUp,
+    reevaluating,
+    activeSuggestion,
+    sessionRejected,
+    dislikeCount,
+    challenge,
+    settings.direction,
+    settings.aiFallback,
+    localSuggestion,
+    onRemoveLearnedPair,
+    onRecordFeedback,
+  ]);
 
   // Interactive user answer states per challenge type
   const [textAnswer, setTextAnswer] = useState('');
@@ -854,6 +1117,13 @@ export function DuolingoSimulator({
               compactMode={settings.compactMode}
               aiLoading={aiLoading}
               aiError={aiError}
+              feedbackVote={feedbackVote}
+              dislikeCount={dislikeCount}
+              gaveUp={gaveUp}
+              reevaluating={reevaluating}
+              onLike={handleLikeFeedback}
+              onDislike={handleDislikeFeedback}
+              onOpenFeedbackReport={onOpenFeedbackReport}
               onTriggerAiFallback={() => runAiFallback(challenge)}
               onSaveToCustom={(en, it, note) => onAddCustomEntry(en, it, note)}
               onOpenSettings={onOpenSettings}

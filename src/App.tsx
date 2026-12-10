@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
-import { getSimulatorLessons, LexiconEntry } from './core/bilingualData';
+import {
+  CourseDirection,
+  getSimulatorLessons,
+  LexiconEntry,
+} from './core/bilingualData';
 import {
   buildBackupPayload,
   createCustomLexiconEntry,
@@ -11,9 +15,29 @@ import {
   saveLearnedEntries,
   upsertLearnedEntry,
 } from './core/customDictionary';
+import {
+  DislikedAnswersMap,
+  FeedbackRecord,
+  MAX_FEEDBACK_LOGS,
+  addRejectedAnswer,
+  buildFeedbackAnalysisReport,
+  createFeedbackRecord,
+  loadDislikedAnswers,
+  loadFeedbackLogs,
+  makeFeedbackChallengeKey,
+  mergeDislikedAnswersMaps,
+  mergeFeedbackLogs,
+  normalizeFeedbackText,
+  saveDislikedAnswers,
+  saveFeedbackLogs,
+} from './core/feedbackStore';
 import { createExtensionZipBytes } from './core/extensionGenerator';
 import { AppView, TopBar } from './components/TopBar';
-import { DuolingoSimulator } from './components/DuolingoSimulator';
+import { copyTextToClipboard } from './components/AutoSuggestPopup';
+import {
+  DuolingoSimulator,
+  SimulatorFeedbackEvent,
+} from './components/DuolingoSimulator';
 import {
   ExtensionSettings,
   ExtensionToolbarPopup,
@@ -30,6 +54,12 @@ export default function App() {
   );
   const [learnedEntries, setLearnedEntries] = useState<LexiconEntry[]>(() =>
     loadLearnedEntries()
+  );
+  const [feedbackLogs, setFeedbackLogs] = useState<FeedbackRecord[]>(() =>
+    loadFeedbackLogs()
+  );
+  const [dislikedAnswers, setDislikedAnswers] = useState<DislikedAnswersMap>(() =>
+    loadDislikedAnswers()
   );
   const [settings, setSettings] = useState<ExtensionSettings>({
     autoSuggest: true,
@@ -48,6 +78,14 @@ export default function App() {
   useEffect(() => {
     saveLearnedEntries(learnedEntries);
   }, [learnedEntries]);
+
+  useEffect(() => {
+    saveFeedbackLogs(feedbackLogs);
+  }, [feedbackLogs]);
+
+  useEffect(() => {
+    saveDislikedAnswers(dislikedAnswers);
+  }, [dislikedAnswers]);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -105,11 +143,117 @@ export default function App() {
     showToast('Riwayat Auto-Learn telah dibersihkan.');
   }, [showToast]);
 
+  const handleRemoveLearnedPair = useCallback(
+    (prompt: string, answer: string, direction: CourseDirection) => {
+      const enNorm = normalizeFeedbackText(direction === 'en-it' ? prompt : answer);
+      const itNorm = normalizeFeedbackText(direction === 'en-it' ? answer : prompt);
+      if (!enNorm || !itNorm) return;
+      setLearnedEntries((prev) =>
+        prev.filter(
+          (entry) =>
+            !(
+              normalizeFeedbackText(entry.en) === enNorm &&
+              normalizeFeedbackText(entry.it) === itNorm
+            )
+        )
+      );
+    },
+    []
+  );
+
+  const handleRecordFeedback = useCallback(
+    (event: SimulatorFeedbackEvent) => {
+      const { challenge } = event;
+      const record = createFeedbackRecord({
+        vote: event.vote,
+        attemptNumber: event.attemptNumber,
+        gaveUp: event.gaveUp,
+        challengeType: challenge.type,
+        directionMode: event.directionMode,
+        resolvedDirection: challenge.direction,
+        promptText: challenge.prompt,
+        suggestedAnswer: event.suggestedAnswer,
+        rejectedAnswers: event.rejectedAnswers,
+        source: event.source,
+        choiceIndex: event.choiceIndex,
+        choices: challenge.choices,
+        wordBank: challenge.wordBank,
+        leftColumn: challenge.leftColumn,
+        rightColumn: challenge.rightColumn,
+        storyContext: challenge.storyLines?.map((l) => `${l.speaker}: ${l.text}`),
+      });
+
+      setFeedbackLogs((prev) => [record, ...prev].slice(0, MAX_FEEDBACK_LOGS));
+
+      if (event.vote === 'dislike' && event.suggestedAnswer.trim()) {
+        const key = makeFeedbackChallengeKey(
+          challenge.type,
+          challenge.direction,
+          challenge.prompt
+        );
+        setDislikedAnswers((prev) =>
+          addRejectedAnswer(prev, key, event.suggestedAnswer)
+        );
+      }
+
+      if (event.vote === 'like') {
+        showToast('Terima kasih! Jawaban ditandai benar (Like) & disimpan.');
+      } else if (event.gaveUp) {
+        showToast(
+          '3× Dislike tercatat — laporan diagnostik disimpan di tab Kamus.'
+        );
+      }
+    },
+    [showToast]
+  );
+
+  const handleExportFeedbackReport = useCallback(() => {
+    const report = buildFeedbackAnalysisReport(feedbackLogs, dislikedAnswers);
+    const blob = new Blob([JSON.stringify(report, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'juniors-hints-feedback-analysis.json';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(
+      `Laporan analisis diekspor (${feedbackLogs.length} catatan umpan balik).`
+    );
+  }, [feedbackLogs, dislikedAnswers, showToast]);
+
+  const handleCopyFeedbackReport = useCallback(async () => {
+    const report = buildFeedbackAnalysisReport(feedbackLogs, dislikedAnswers);
+    await copyTextToClipboard(JSON.stringify(report, null, 2));
+    showToast('Laporan JSON disalin — tempel ke chat agar bisa dianalisis.');
+  }, [feedbackLogs, dislikedAnswers, showToast]);
+
+  const handleClearFeedbackLogs = useCallback(() => {
+    setFeedbackLogs([]);
+    setDislikedAnswers({});
+    showToast('Laporan umpan balik Like/Dislike telah dibersihkan.');
+  }, [showToast]);
+
+  const handleOpenFeedbackReport = useCallback(() => {
+    setActiveView('dictionary');
+    window.setTimeout(() => {
+      const el = document.getElementById('feedback-analytics-panel');
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }, 60);
+  }, []);
+
   const handleExportBackup = useCallback(() => {
     const payload = buildBackupPayload({
       preferences: settings,
       customEntries,
       learnedEntries,
+      feedbackLogs,
+      dislikedAnswers,
     });
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: 'application/json',
@@ -123,9 +267,9 @@ export default function App() {
     document.body.removeChild(link);
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     showToast(
-      `Cadangan diekspor (${customEntries.length} kustom, ${learnedEntries.length} auto-learn).`
+      `Cadangan diekspor (${customEntries.length} kustom, ${learnedEntries.length} auto-learn, ${feedbackLogs.length} umpan balik).`
     );
-  }, [settings, customEntries, learnedEntries, showToast]);
+  }, [settings, customEntries, learnedEntries, feedbackLogs, dislikedAnswers, showToast]);
 
   const handleImportBackupFile = useCallback(
     async (file: File) => {
@@ -158,15 +302,26 @@ export default function App() {
 
         const importedCustom = parsed.customEntries ?? [];
         const importedLearned = parsed.learnedEntries ?? [];
+        const importedFeedback = parsed.feedbackLogs ?? [];
+        const importedDisliked = parsed.dislikedAnswers ?? {};
+
         if (importedCustom.length > 0) {
           setCustomEntries((prev) => mergeLexiconLists(prev, importedCustom, 2000));
         }
         if (importedLearned.length > 0) {
           setLearnedEntries((prev) => mergeLexiconLists(prev, importedLearned, 5000));
         }
+        if (importedFeedback.length > 0) {
+          setFeedbackLogs((prev) => mergeFeedbackLogs(prev, importedFeedback));
+        }
+        if (Object.keys(importedDisliked).length > 0) {
+          setDislikedAnswers((prev) =>
+            mergeDislikedAnswersMaps(prev, importedDisliked)
+          );
+        }
 
         showToast(
-          `Cadangan dipulihkan (${importedCustom.length} kustom, ${importedLearned.length} auto-learn).`
+          `Data dipulihkan (${importedCustom.length} kustom, ${importedLearned.length} auto-learn, ${importedFeedback.length} umpan balik).`
         );
       } catch {
         showToast('Gagal membaca berkas JSON cadangan.');
@@ -236,10 +391,14 @@ export default function App() {
                   settings={settings}
                   customEntries={customEntries}
                   learnedEntries={learnedEntries}
+                  dislikedAnswers={dislikedAnswers}
                   activeLessonIndex={activeLessonIndex}
                   onSelectLessonIndex={setActiveLessonIndex}
                   onAddCustomEntry={handleAddCustomEntry}
                   onAutoLearnEntry={handleAutoLearnEntry}
+                  onRemoveLearnedPair={handleRemoveLearnedPair}
+                  onRecordFeedback={handleRecordFeedback}
+                  onOpenFeedbackReport={handleOpenFeedbackReport}
                   onOpenSettings={handleScrollToSettingsPanel}
                   onCopied={(text) => showToast(`Tersalin: "${text}"`)}
                 />
@@ -269,10 +428,15 @@ export default function App() {
           <DictionaryView
             customEntries={customEntries}
             learnedEntries={learnedEntries}
+            feedbackLogs={feedbackLogs}
+            dislikedAnswers={dislikedAnswers}
             onAddCustomEntry={handleAddCustomEntry}
             onRemoveCustomEntry={handleRemoveCustomEntry}
             onRemoveLearnedEntry={handleRemoveLearnedEntry}
             onClearLearnedEntries={handleClearLearnedEntries}
+            onExportFeedbackReport={handleExportFeedbackReport}
+            onCopyFeedbackReport={handleCopyFeedbackReport}
+            onClearFeedbackLogs={handleClearFeedbackLogs}
             onExportBackup={handleExportBackup}
             onImportBackupFile={handleImportBackupFile}
             onCopied={(text) => showToast(`Tersalin: "${text}"`)}

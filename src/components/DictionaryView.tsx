@@ -1,10 +1,14 @@
 import { ChangeEvent, FormEvent, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  BarChart3,
   Check,
   Copy,
   Download,
   Plus,
   Search,
+  ThumbsDown,
+  ThumbsUp,
   Trash2,
   Upload,
   Volume2,
@@ -15,15 +19,25 @@ import {
   LexiconEntry,
 } from '../core/bilingualData';
 import { validateCustomEntry } from '../core/customDictionary';
+import {
+  DislikedAnswersMap,
+  FeedbackRecord,
+  buildFeedbackAnalysisReport,
+} from '../core/feedbackStore';
 import { copyTextToClipboard } from './AutoSuggestPopup';
 
 interface DictionaryViewProps {
   customEntries: LexiconEntry[];
   learnedEntries: LexiconEntry[];
+  feedbackLogs: FeedbackRecord[];
+  dislikedAnswers: DislikedAnswersMap;
   onAddCustomEntry: (en: string, it: string, note?: string) => void;
   onRemoveCustomEntry: (id: string) => void;
   onRemoveLearnedEntry: (id: string) => void;
   onClearLearnedEntries: () => void;
+  onExportFeedbackReport: () => void;
+  onCopyFeedbackReport: () => void;
+  onClearFeedbackLogs: () => void;
   onExportBackup: () => void;
   onImportBackupFile: (file: File) => void;
   onCopied: (text: string) => void;
@@ -46,10 +60,15 @@ const CATEGORIES: Array<'Semua' | LexiconCategory> = [
 export function DictionaryView({
   customEntries,
   learnedEntries,
+  feedbackLogs,
+  dislikedAnswers,
   onAddCustomEntry,
   onRemoveCustomEntry,
   onRemoveLearnedEntry,
   onClearLearnedEntries,
+  onExportFeedbackReport,
+  onCopyFeedbackReport,
+  onClearFeedbackLogs,
   onExportBackup,
   onImportBackupFile,
   onCopied,
@@ -57,7 +76,13 @@ export function DictionaryView({
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<'Semua' | LexiconCategory>('Semua');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [copiedReport, setCopiedReport] = useState(false);
   const importRef = useRef<HTMLInputElement | null>(null);
+
+  const feedbackReport = useMemo(
+    () => buildFeedbackAnalysisReport(feedbackLogs, dislikedAnswers),
+    [feedbackLogs, dislikedAnswers]
+  );
 
   // Add Custom Entry form state
   const [enInput, setEnInput] = useState('');
@@ -170,6 +195,212 @@ export function DictionaryView({
             {filtered.length} dari {allEntries.length} · {customEntries.length} kustom · {learnedEntries.length} auto-learn
           </p>
         </div>
+      </div>
+
+      {/* Feedback Analytics & Export Panel */}
+      <div
+        id="feedback-analytics-panel"
+        aria-label="Laporan Umpan Balik Like dan Dislike"
+        className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+      >
+        <div className="flex flex-col md:flex-row md:items-start justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <BarChart3 className="w-4 h-4 text-sky-700 shrink-0" aria-hidden="true" />
+              <h2 className="text-sm font-bold text-slate-900">
+                Laporan Umpan Balik & Analisis (Like / Dislike)
+              </h2>
+            </div>
+            <p className="text-xs text-slate-600 max-w-2xl leading-relaxed">
+              Setiap klik Like, Dislike, evaluasi ulang, dan kondisi menyerah 3× disimpan otomatis beserta konteks soal & snapshot DOM. Ekspor atau salin JSON ini—atau impor berkas{' '}
+              <span className="font-mono text-slate-800">juniors-hints-feedback-analysis.json</span>{' '}
+              dari ekstensi Chrome/Brave—untuk dianalisis pada pengembangan selanjutnya.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onExportFeedbackReport}
+              disabled={feedbackLogs.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-sky-700 hover:bg-sky-800 disabled:bg-slate-300 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Ekspor Laporan Analisis</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onCopyFeedbackReport();
+                setCopiedReport(true);
+                window.setTimeout(() => setCopiedReport(false), 1800);
+              }}
+              disabled={feedbackLogs.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-sky-900 bg-sky-50 hover:bg-sky-100 border border-sky-200 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              {copiedReport ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
+                  <span>JSON Tersalin</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Salin Laporan JSON</span>
+                </>
+              )}
+            </button>
+            {feedbackLogs.length > 0 && (
+              <button
+                type="button"
+                onClick={onClearFeedbackLogs}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 border border-rose-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Bersihkan</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* KPI Tiles */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="p-3 bg-emerald-50/60 border border-emerald-200/80 rounded-lg">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-800">
+              <ThumbsUp className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Total Like</span>
+            </div>
+            <p
+              data-testid="stat-likes"
+              className="text-xl font-bold font-mono tabular-nums text-emerald-900 mt-1"
+            >
+              {feedbackReport.summary.totalLikes}
+            </p>
+          </div>
+
+          <div className="p-3 bg-rose-50/60 border border-rose-200/80 rounded-lg">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-rose-800">
+              <ThumbsDown className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Total Dislike</span>
+            </div>
+            <p
+              data-testid="stat-dislikes"
+              className="text-xl font-bold font-mono tabular-nums text-rose-900 mt-1"
+            >
+              {feedbackReport.summary.totalDislikes}
+            </p>
+          </div>
+
+          <div className="p-3 bg-amber-50/70 border border-amber-200/80 rounded-lg">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-amber-800">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Menyerah 3×</span>
+            </div>
+            <p
+              data-testid="stat-gaveups"
+              className="text-xl font-bold font-mono tabular-nums text-amber-900 mt-1"
+            >
+              {feedbackReport.summary.totalGaveUp}
+            </p>
+          </div>
+
+          <div className="p-3 bg-sky-50/70 border border-sky-200/80 rounded-lg">
+            <div className="text-xs font-medium text-sky-800">Tingkat Akurasi</div>
+            <p
+              data-testid="stat-accuracy"
+              className="text-xl font-bold font-mono tabular-nums text-sky-900 mt-1"
+            >
+              {feedbackReport.summary.likeRatePercent === null
+                ? '—'
+                : `${feedbackReport.summary.likeRatePercent}%`}
+            </p>
+          </div>
+        </div>
+
+        {/* Breakdown by Challenge Type */}
+        {feedbackReport.summary.byChallengeType.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <span className="text-xs font-semibold text-slate-500">Per jenis soal:</span>
+            {feedbackReport.summary.byChallengeType.map((row) => (
+              <span
+                key={row.challengeType}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-md text-xs text-slate-700"
+              >
+                <span className="font-mono font-semibold text-slate-900">
+                  {row.challengeType}
+                </span>
+                <span className="text-emerald-700 font-mono">+{row.likes}</span>
+                <span className="text-rose-700 font-mono">-{row.dislikes}</span>
+                {row.gaveUps > 0 && (
+                  <span className="text-amber-700 font-semibold">
+                    ({row.gaveUps}× menyerah)
+                  </span>
+                )}
+              </span>
+            ))}
+          </div>
+        )}
+
+        {/* Recent Feedback Logs */}
+        {feedbackLogs.length === 0 ? (
+          <div className="px-4 py-4 bg-slate-50 border border-dashed border-slate-200 rounded-lg text-xs text-slate-500">
+            Belum ada catatan umpan balik. Klik tombol <span className="font-semibold text-slate-700">Like</span> atau{' '}
+            <span className="font-semibold text-slate-700">Dislike</span> di popup saran jawaban pada Simulator atau ekstensi Duolingo untuk mulai merekam data evaluasi.
+          </div>
+        ) : (
+          <div className="border-t border-slate-100 pt-3 space-y-2 max-h-64 overflow-y-auto">
+            {feedbackLogs.slice(0, 12).map((log) => (
+              <div
+                key={log.id}
+                className="px-3 py-2 bg-slate-50 border border-slate-200/80 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span
+                      className={`px-1.5 py-0.5 rounded font-bold text-[10px] uppercase tracking-wide ${
+                        log.gaveUp
+                          ? 'bg-amber-100 text-amber-900'
+                          : log.vote === 'like'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-rose-100 text-rose-800'
+                      }`}
+                    >
+                      {log.gaveUp
+                        ? 'Menyerah 3×'
+                        : log.vote === 'like'
+                        ? 'Like'
+                        : `Dislike #${log.attemptNumber}`}
+                    </span>
+                    <span className="font-mono text-[11px] text-slate-500">
+                      {log.challengeType} · {log.resolvedDirection}
+                    </span>
+                    <span className="text-slate-400" aria-hidden="true">·</span>
+                    <span className="text-slate-500 truncate">{log.source}</span>
+                  </div>
+                  <p className="text-slate-800 truncate">
+                    <span className="font-medium">{log.promptText || '(tanpa prompt)'}</span>
+                    <span className="text-slate-400 mx-1.5">→</span>
+                    <span className="font-semibold text-sky-900">
+                      {log.suggestedAnswer || '(kosong)'}
+                    </span>
+                  </p>
+                  {log.domSnapshot?.challengeTestAttr && (
+                    <p className="font-mono text-[11px] text-slate-500 truncate">
+                      DOM: {log.domSnapshot.challengeTestAttr}
+                      {log.domSnapshot.headerText ? ` · "${log.domSnapshot.headerText}"` : ''}
+                    </p>
+                  )}
+                </div>
+                <span className="font-mono text-[11px] text-slate-400 shrink-0 tabular-nums">
+                  {new Date(log.timestamp).toLocaleTimeString('id-ID', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Add Custom Entry Panel */}

@@ -131,6 +131,15 @@ async function startServer() {
     const leftColumn = sanitizeStringList(body?.leftColumn, 12);
     const rightColumn = sanitizeStringList(body?.rightColumn, 12);
     const storyContext = sanitizeStringList(body?.storyContext, 16, 220);
+    const rejectedAnswers = sanitizeStringList(body?.rejectedAnswers, 8, 220);
+    const retryAttempt =
+      typeof body?.retryAttempt === 'number' && Number.isFinite(body.retryAttempt)
+        ? Math.max(0, Math.min(3, Math.floor(body.retryAttempt)))
+        : 0;
+    const domSummary =
+      typeof body?.domSummary === 'string' && body.domSummary.trim()
+        ? body.domSummary.trim().slice(0, 320)
+        : undefined;
     const blankTemplate =
       typeof body?.blankTemplate === 'string' && /___+/.test(body.blankTemplate)
         ? body.blankTemplate.trim().slice(0, 400)
@@ -175,12 +184,26 @@ async function startServer() {
         `Match pairs right column: ${JSON.stringify(rightColumn)}`,
         'MANDATORY: Match every item in leftColumn to its unique exact translation in rightColumn (1-to-1). Return matchedPairs using exact strings from leftColumn and rightColumn.'
       );
+    } else if (challengeType === 'listen_match' && leftColumn?.length) {
+      userMessageLines.push(
+        `Audio match text column (${sourceLang} words shown on screen): ${JSON.stringify(leftColumn)}`,
+        `MANDATORY: This is a Duolingo Audio Match exercise where the other column is spoken audio in ${targetLang}. Translate every item in leftColumn accurately into natural Duolingo ${targetLang} (single word or short phrase). Return matchedPairs with exact left strings from leftColumn and their ${targetLang} translations in right.`
+      );
     }
     if (blankTemplate) {
       userMessageLines.push(
         `Blank template shown in Duolingo input box: "${blankTemplate}"`,
         'MANDATORY: This is a fill-in-the-blank exercise. Return ONLY the exact missing word(s) needed to fill the "___" blank in primaryAnswer (DO NOT return the entire sentence in primaryAnswer). Also return blankParts (array with each blank word in order) and fullSentence (the complete sentence with the blank filled).'
       );
+    }
+    if (rejectedAnswers?.length) {
+      userMessageLines.push(
+        `USER FEEDBACK RE-EVALUATION (Attempt ${retryAttempt + 1}/3): The user explicitly marked these previous suggestion(s) as WRONG: ${JSON.stringify(rejectedAnswers)}.`,
+        'MANDATORY: DO NOT repeat any answer from the rejected list above! Re-evaluate the prompt, direction, choices, tiles, or grammar carefully and propose a DIFFERENT, genuinely correct alternative.'
+      );
+    }
+    if (domSummary) {
+      userMessageLines.push(`Page DOM summary: ${domSummary}`);
     }
 
     try {
@@ -295,8 +318,12 @@ async function startServer() {
         resolvedAnswer = resolvedWordOrder.join(' ');
       }
 
-      // Server-side guardrail: format match_pairs cleanly
-      if (leftColumn?.length && rightColumn?.length && resolvedMatchedPairs?.length) {
+      // Server-side guardrail: format match_pairs and listen_match cleanly
+      if (
+        leftColumn?.length &&
+        (rightColumn?.length || challengeType === 'listen_match') &&
+        resolvedMatchedPairs?.length
+      ) {
         resolvedAnswer = resolvedMatchedPairs
           .map((p) => `${p.left} -> ${p.right}`)
           .join('\n');

@@ -14,6 +14,17 @@ import {
   validateCustomEntry,
 } from './customDictionary';
 import {
+  MAX_DISLIKES_BEFORE_GIVE_UP,
+  addRejectedAnswer,
+  buildFeedbackAnalysisReport,
+  createFeedbackRecord,
+  getRejectedAnswersForKey,
+  isAnswerRejected,
+  makeFeedbackChallengeKey,
+  mergeDislikedAnswersMaps,
+  mergeFeedbackLogs,
+} from './feedbackStore';
+import {
   detectCourseDirection,
   extractQuotedPromptFromInstruction,
 } from './languageDetector';
@@ -580,7 +591,108 @@ test('v1.7.1 Story Mode solver handles IDF, bilingual synonyms, and negation (Ju
   assert.ok(screenshotCase.score >= 35);
 });
 
-test('generates valid v1.7.1 Manifest V3 extension with resilient Story Mode DOM detection, IDF/negation scoring, neural fallback, and translated Story hint summary', () => {
+test('feedbackStore records Like/Dislike, tracks rejected answers, builds AI-ready analysis reports, and round-trips via backup/import JSON', () => {
+  const key = makeFeedbackChallengeKey('multiple_choice', 'en-it', 'treatment');
+  assert.equal(key, 'multiple_choice|en-it|treatment');
+
+  let dislikedMap = addRejectedAnswer({}, key, 'dipendente');
+  dislikedMap = addRejectedAnswer(dislikedMap, key, 'DIPENDENTE.'); // normalized duplicate skipped
+  dislikedMap = addRejectedAnswer(dislikedMap, key, 'ingiustamente');
+  const rejected = getRejectedAnswersForKey(dislikedMap, key);
+  assert.deepEqual(rejected, ['dipendente', 'ingiustamente']);
+  assert.equal(isAnswerRejected('Dipendente!', rejected), true);
+  assert.equal(isAnswerRejected('cura', rejected), false);
+
+  const likeRec = createFeedbackRecord({
+    vote: 'like',
+    attemptNumber: 1,
+    gaveUp: false,
+    challengeType: 'translate_text',
+    directionMode: 'auto',
+    resolvedDirection: 'en-it',
+    promptText: 'I drink water',
+    suggestedAnswer: 'Io bevo acqua',
+    rejectedAnswers: [],
+    source: 'Kamus Lokal',
+  });
+  const dislikeRec1 = createFeedbackRecord({
+    vote: 'dislike',
+    attemptNumber: 1,
+    gaveUp: false,
+    challengeType: 'multiple_choice',
+    directionMode: 'auto',
+    resolvedDirection: 'en-it',
+    promptText: 'treatment',
+    suggestedAnswer: 'dipendente',
+    rejectedAnswers: ['dipendente'],
+    source: 'Kamus Lokal',
+  });
+  const giveUpRec = createFeedbackRecord({
+    vote: 'dislike',
+    attemptNumber: MAX_DISLIKES_BEFORE_GIVE_UP,
+    gaveUp: true,
+    challengeType: 'listen_match',
+    directionMode: 'auto',
+    resolvedDirection: 'en-it',
+    promptText: 'to grow, center',
+    suggestedAnswer: 'to grow -> cloudy',
+    rejectedAnswers: ['to grow -> cloudy', 'to grow -> centro', 'to grow -> bevanda'],
+    source: 'Evaluasi Ulang',
+    domSnapshot: {
+      urlPath: '/lesson',
+      challengeTestAttr: 'challenge challenge-listenMatch',
+      headerText: 'Tap the matching pairs',
+      inputKinds: ['audio-tokens', 'text-tokens'],
+      elementCounts: { choices: 0, textTokens: 4, audioTokens: 4, textInputs: 0, storyLines: 0 },
+      sampleDataTests: ['challenge-listenMatch', 'challenge-tap-token'],
+    },
+  });
+
+  const logs = mergeFeedbackLogs([likeRec], [giveUpRec, dislikeRec1]);
+  assert.equal(logs.length, 3);
+
+  const report = buildFeedbackAnalysisReport(logs, dislikedMap);
+  assert.equal(report.reportType, 'feedback-analysis');
+  assert.equal(report.summary.totalVotes, 3);
+  assert.equal(report.summary.totalLikes, 1);
+  assert.equal(report.summary.totalDislikes, 2);
+  assert.equal(report.summary.totalGaveUp, 1);
+  assert.equal(report.summary.likeRatePercent, 33);
+  assert.equal(report.recentGaveUpCases.length, 1);
+  assert.equal(report.recentGaveUpCases[0].domSnapshot?.challengeTestAttr, 'challenge challenge-listenMatch');
+
+  // Standalone feedback-analysis JSON can be imported directly via parseAndValidateBackupJson
+  const importedStandalone = parseAndValidateBackupJson(JSON.stringify(report));
+  assert.equal(importedStandalone.valid, true);
+  assert.equal(importedStandalone.feedbackLogs?.length, 3);
+  assert.deepEqual(importedStandalone.dislikedAnswers?.[key], ['dipendente', 'ingiustamente']);
+
+  // Merging disliked maps combines keys safely without duplicates
+  const mergedMap = mergeDislikedAnswersMaps(dislikedMap, { [key]: ['dipendente', 'trattamento'] });
+  assert.deepEqual(mergedMap[key], ['dipendente', 'ingiustamente', 'trattamento']);
+
+  // Full backup payload includes feedbackLogs & dislikedAnswers
+  const fullBackup = buildBackupPayload({
+    preferences: {
+      autoSuggest: true,
+      showGrammar: true,
+      compactMode: false,
+      aiFallback: true,
+      autoLearn: true,
+      direction: 'auto',
+    },
+    customEntries: [],
+    learnedEntries: [],
+    feedbackLogs: logs,
+    dislikedAnswers: dislikedMap,
+  });
+  assert.equal(fullBackup.version, '1.8.0');
+  const parsedFull = parseAndValidateBackupJson(JSON.stringify(fullBackup));
+  assert.equal(parsedFull.valid, true);
+  assert.equal(parsedFull.feedbackLogs?.length, 3);
+});
+
+test('generates valid v1.8.0 Manifest V3 extension with Like/Dislike, 3-strike re-evaluation, DOM diagnostics, Word Bank lock, Audio Match, and Story Mode', () => {
   const testOrigin = 'https://juniors-hints.run.app';
   const files = getExtensionSourceFiles(testOrigin);
   const manifestFile = files.find((f) => f.path === 'manifest.json');
@@ -607,8 +719,17 @@ test('generates valid v1.7.1 Manifest V3 extension with resilient Story Mode DOM
     assert.doesNotThrow(() => new Function(jsFile.content), `Syntax error in ${jsFile.path}`);
   }
 
-  // Execute generated dictionary.js in a sandboxed window object and verify screenshot case offline!
-  const fakeWindow: { JuniorsHintsDict?: { scoreStoryChoiceAgainstContext: (...args: unknown[]) => { index: number; text: string; score: number } | null } } = {};
+  // Execute generated dictionary.js in a sandboxed window object and verify Story, Word Bank healing, Audio Match, and Rejected Answer Filtering!
+  const fakeWindow: {
+    JuniorsHintsDict?: {
+      isRejectedAnswer: (answer: string, rejectedList?: string[]) => boolean;
+      lookup: (...args: unknown[]) => { answer: string; source: string } | null;
+      matchChoiceLocally: (...args: unknown[]) => { index: number; text: string } | null;
+      scoreStoryChoiceAgainstContext: (...args: unknown[]) => { index: number; text: string; score: number } | null;
+      matchWordBankLocally: (...args: unknown[]) => { answer: string; note: string; fullyMatched: boolean } | null;
+      translateWordListLocally: (...args: unknown[]) => { pairs: Array<{ left: string; right: string }>; matchedCount: number; allMatched: boolean };
+    };
+  } = {};
   new Function('window', dictionaryFile.content)(fakeWindow);
   assert.ok(fakeWindow.JuniorsHintsDict);
   const extDictScore = fakeWindow.JuniorsHintsDict.scoreStoryChoiceAgainstContext(
@@ -625,9 +746,75 @@ test('generates valid v1.7.1 Manifest V3 extension with resilient Story Mode DOM
   assert.equal(extDictScore.text, 'parlare con suo padre');
   assert.ok(extDictScore.score >= 35);
 
+  // Rejected answer filtering in generated dictionary.js
+  assert.equal(fakeWindow.JuniorsHintsDict.isRejectedAnswer('Pera!', ['pera']), true);
+  assert.equal(fakeWindow.JuniorsHintsDict.isRejectedAnswer('mela', ['pera']), false);
+  const mcSkipRejected = fakeWindow.JuniorsHintsDict.matchChoiceLocally(
+    'treatment',
+    'en-it',
+    ['trattamento', 'cura', 'pera'],
+    [],
+    [
+      { en: 'treatment', it: 'trattamento' },
+      { en: 'treatment', it: 'cura' },
+    ],
+    ['trattamento']
+  );
+  assert.ok(mcSkipRejected);
+  assert.equal(mcSkipRejected.text, 'cura');
+  // When all local matches are rejected, returns null so extension re-evaluates via AI/online
+  const mcAllRejected = fakeWindow.JuniorsHintsDict.matchChoiceLocally(
+    'treatment',
+    'en-it',
+    ['trattamento', 'cura', 'pera'],
+    [],
+    [
+      { en: 'treatment', it: 'trattamento' },
+      { en: 'treatment', it: 'cura' },
+    ],
+    ['trattamento', 'cura']
+  );
+  assert.equal(mcAllRejected, null);
+
+  // Word Bank Auto-Learn healing: even if an older partial entry ("Le crescono velocemente con la luce")
+  // appears first in learnedEntries, matchWordBankLocally picks the complete 8-word sentence!
+  const wbHealed = fakeWindow.JuniorsHintsDict.matchWordBankLocally(
+    'Plants grow faster with light.',
+    'en-it',
+    ['luce', 'più', 'con', 'piante', 'la', 'sceglie', 'velocemente', 'crescono', 'per favore', 'inviate', 'Le'],
+    [],
+    [
+      {
+        en: 'Plants grow faster with light.',
+        it: 'Le crescono velocemente con la luce',
+        note: 'Disusun dari kepingan kata layar terdekat (arti umum: Le piante crescono più velocemente con la luce.).',
+      },
+      {
+        en: 'Plants grow faster with light.',
+        it: 'Le piante crescono più velocemente con la luce',
+        note: 'Disusun langsung dari kepingan kata yang tersedia di layar.',
+      },
+    ]
+  );
+  assert.ok(wbHealed);
+  assert.equal(wbHealed.answer, 'Le piante crescono più velocemente con la luce');
+
+  // Audio Match (listen_match) translates each text-column word individually instead of pairing them with each other!
+  const audioList = fakeWindow.JuniorsHintsDict.translateWordListLocally(
+    ['to grow', 'center', 'cloudy', 'beverage'],
+    'en-it',
+    [{ en: 'to grow', it: 'crescere' }, { en: 'center', it: 'centro' }],
+    []
+  );
+  assert.equal(audioList.pairs.length, 4);
+  assert.deepEqual(audioList.pairs[0], { left: 'to grow', right: 'crescere' });
+  assert.deepEqual(audioList.pairs[1], { left: 'center', right: 'centro' });
+  assert.equal(audioList.pairs[2].left, 'cloudy');
+  assert.equal(audioList.pairs[3].left, 'beverage');
+
   const parsed = JSON.parse(manifestFile.content);
   assert.equal(parsed.manifest_version, 3);
-  assert.equal(parsed.version, '1.7.1');
+  assert.equal(parsed.version, '1.8.0');
   assert.equal(parsed.name, "Junior's Hints — Study Helper for Duolingo");
   assert.equal(parsed.background?.service_worker, 'background.js');
   assert.equal(parsed.options_ui?.page, 'options.html');
@@ -642,22 +829,29 @@ test('generates valid v1.7.1 Manifest V3 extension with resilient Story Mode DOM
   assert.ok(parsed.description.includes('Mode Story'));
 
   assert.ok(dictionaryFile.content.includes('detectDirection'));
+  assert.ok(dictionaryFile.content.includes('isRejectedAnswer'));
   assert.ok(dictionaryFile.content.includes('extractQuotedPromptFromInstruction'));
   assert.ok(dictionaryFile.content.includes('extractMissingBlankParts'));
   assert.ok(dictionaryFile.content.includes('matchChoiceLocally'));
   assert.ok(dictionaryFile.content.includes('matchWordBankLocally'));
   assert.ok(dictionaryFile.content.includes('matchPairsLocally'));
+  assert.ok(dictionaryFile.content.includes('translateWordListLocally'));
   assert.ok(dictionaryFile.content.includes('scoreStoryChoiceAgainstContext'));
   assert.ok(dictionaryFile.content.includes('STORY_SYNONYM_GROUPS'));
   assert.ok(dictionaryFile.content.includes('STORY_NEGATION_WORDS'));
   assert.ok(dictionaryFile.content.includes('cleanChoiceText'));
   assert.ok(backgroundFile.content.includes('https://juniors-hints.run.app/api/solve'));
   assert.ok(backgroundFile.content.includes('https://translate.googleapis.com/translate_a/single'));
+  assert.ok(backgroundFile.content.includes('isRejectedAnswer'));
+  assert.ok(backgroundFile.content.includes('rejectedAnswers'));
+  assert.ok(backgroundFile.content.includes('retryAttempt'));
+  assert.ok(backgroundFile.content.includes('domSummary'));
   assert.ok(backgroundFile.content.includes('fetchGoogleTranslateCandidates'));
   assert.ok(backgroundFile.content.includes('fetchFilteredMyMemoryCandidates'));
   assert.ok(backgroundFile.content.includes('extractMissingBlankParts'));
   assert.ok(backgroundFile.content.includes('alignWordBankToTiles'));
   assert.ok(backgroundFile.content.includes('matchPairsBipartite'));
+  assert.ok(backgroundFile.content.includes("challengeType === 'listen_match'"));
   assert.ok(backgroundFile.content.includes('scoreStoryChoiceAgainstContext'));
   assert.ok(backgroundFile.content.includes('storyHintSummary'));
   assert.ok(backgroundFile.content.includes('storyContextHint'));
@@ -668,7 +862,20 @@ test('generates valid v1.7.1 Manifest V3 extension with resilient Story Mode DOM
   assert.ok(backgroundFile.content.includes("message.type === 'OPEN_OPTIONS'"));
   assert.ok(backgroundFile.content.includes("message.type !== 'AI_SOLVE'"));
   assert.ok(contentFile.content.includes('juniors-hints-shadow-host'));
+  assert.ok(contentFile.content.includes('MAX_DISLIKES = 3'));
+  assert.ok(contentFile.content.includes('handleLikeFeedback'));
+  assert.ok(contentFile.content.includes('handleDislikeFeedback'));
+  assert.ok(contentFile.content.includes('captureDomDiagnosticSnapshot'));
+  assert.ok(contentFile.content.includes('answer-giveup'));
+  assert.ok(contentFile.content.includes('pd-like'));
+  assert.ok(contentFile.content.includes('pd-dislike'));
   assert.ok(contentFile.content.includes("direction: 'auto'"));
+  assert.ok(contentFile.content.includes('resolveStableWordBank'));
+  assert.ok(contentFile.content.includes('wordBankSnapshot'));
+  assert.ok(contentFile.content.includes('getTapTokenButtonsClassified'));
+  assert.ok(contentFile.content.includes('buildListenMatchResult'));
+  assert.ok(contentFile.content.includes("type: 'listen_match'"));
+  assert.ok(contentFile.content.includes('choiceMatched !== false'));
   assert.ok(contentFile.content.includes('detectStoryMode'));
   assert.ok(contentFile.content.includes('findActiveStoryChoiceGroup'));
   assert.ok(contentFile.content.includes('extractStoryOptionText'));
@@ -700,8 +907,11 @@ test('generates valid v1.7.1 Manifest V3 extension with resilient Story Mode DOM
   assert.ok(popupJsFile.content.includes('juniors-hints-backup.json'));
   assert.ok(popupJsFile.content.includes('openOptionsPage'));
   assert.ok(optionsHtmlFile.content.includes('id="opt-dir-auto"'));
+  assert.ok(optionsHtmlFile.content.includes('id="opt-fb-export"'));
+  assert.ok(optionsHtmlFile.content.includes('id="opt-fb-copy"'));
   assert.ok(optionsHtmlFile.content.includes('Pengaturan Junior'));
   assert.ok(optionsJsFile.content.includes('juniors-hints-backup.json'));
+  assert.ok(optionsJsFile.content.includes('juniors-hints-feedback-analysis.json'));
   assert.ok(popupCssFile.content.includes('#ea580c'));
 
   const autoBackup = parseAndValidateBackupJson(
