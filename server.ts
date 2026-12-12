@@ -3,7 +3,7 @@ import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
-import { extractMissingBlankParts } from './src/core/solverEngine';
+import { alignWordBankToTiles, extractMissingBlankParts } from './src/core/solverEngine';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -85,6 +85,7 @@ async function startServer() {
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
+      version: '2.1.0',
       aiReady: Boolean(createGeminiClient()),
     });
   });
@@ -313,9 +314,29 @@ async function startServer() {
             .map((w) => w.trim())
         : undefined;
 
-      // Server-side guardrail: snap word_bank output to wordOrder when valid tiles are returned
-      if (wordBank?.length && resolvedWordOrder?.length) {
-        resolvedAnswer = resolvedWordOrder.join(' ');
+      const rawCandidates = [
+        parsed.primaryAnswer.trim(),
+        ...(Array.isArray(parsed.alternatives)
+          ? parsed.alternatives.filter((a): a is string => typeof a === 'string' && a.trim().length > 0).map((a) => a.trim())
+          : []),
+      ].slice(0, 4);
+      let confidenceLevel: 'high' | 'medium' | 'low' = 'high';
+
+      // Server-side guardrail: strictly verify word_bank tiles exist in wordBank without hallucinated words
+      if (wordBank?.length) {
+        const candidateSentence = resolvedWordOrder?.length
+          ? resolvedWordOrder.join(' ')
+          : resolvedAnswer;
+        const aligned = alignWordBankToTiles(candidateSentence, wordBank, prompt);
+        if (aligned.wordOrder.length > 0) {
+          resolvedWordOrder = aligned.wordOrder;
+          resolvedAnswer = aligned.wordOrder.join(' ');
+          if (!aligned.fullyMatched) {
+            confidenceLevel = 'low';
+          }
+        } else {
+          confidenceLevel = 'low';
+        }
       }
 
       // Server-side guardrail: format match_pairs and listen_match cleanly
@@ -327,6 +348,9 @@ async function startServer() {
         resolvedAnswer = resolvedMatchedPairs
           .map((p) => `${p.left} -> ${p.right}`)
           .join('\n');
+        if (resolvedMatchedPairs.length < leftColumn.length) {
+          confidenceLevel = 'low';
+        }
       }
 
       // Server-side guardrail: snap multiple-choice output strictly to the provided choices
@@ -351,6 +375,7 @@ async function startServer() {
           resolvedAnswer = choices[resolvedChoiceIndex];
         } else {
           resolvedChoiceIndex = undefined;
+          confidenceLevel = 'low';
         }
       }
 
@@ -384,6 +409,8 @@ async function startServer() {
         blankParts: resolvedBlankParts,
         fullSentence: resolvedFullSentence,
         matchedPairs: resolvedMatchedPairs,
+        confidenceLevel,
+        rawCandidates,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';

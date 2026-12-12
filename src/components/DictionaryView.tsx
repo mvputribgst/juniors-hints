@@ -6,9 +6,11 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Cpu,
   Download,
   Plus,
   Search,
+  ShieldCheck,
   ThumbsDown,
   ThumbsUp,
   Trash2,
@@ -27,6 +29,7 @@ import {
   FeedbackRecord,
   buildFeedbackAnalysisReport,
 } from '../core/feedbackStore';
+import { runReplayBenchmark } from '../core/replayBenchmark';
 import { copyTextToClipboard } from './AutoSuggestPopup';
 
 interface DictionaryViewProps {
@@ -38,6 +41,7 @@ interface DictionaryViewProps {
   onRemoveCustomEntry: (id: string) => void;
   onRemoveLearnedEntry: (id: string) => void;
   onClearLearnedEntries: () => void;
+  onExportCompactFeedbackReport?: () => void;
   onExportFeedbackReport: () => void;
   onCopyFeedbackReport: () => void;
   onClearFeedbackLogs: () => void;
@@ -69,6 +73,7 @@ export function DictionaryView({
   onRemoveCustomEntry,
   onRemoveLearnedEntry,
   onClearLearnedEntries,
+  onExportCompactFeedbackReport,
   onExportFeedbackReport,
   onCopyFeedbackReport,
   onClearFeedbackLogs,
@@ -87,6 +92,8 @@ export function DictionaryView({
     () => buildFeedbackAnalysisReport(feedbackLogs, dislikedAnswers),
     [feedbackLogs, dislikedAnswers]
   );
+
+  const replaySummary = useMemo(() => runReplayBenchmark(), []);
 
   // Add Custom Entry form state
   const [enInput, setEnInput] = useState('');
@@ -209,28 +216,53 @@ export function DictionaryView({
       >
         <div className="flex flex-col md:flex-row md:items-start justify-between gap-3">
           <div className="space-y-1">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <BarChart3 className="w-4 h-4 text-sky-700 shrink-0" aria-hidden="true" />
               <h2 className="text-sm font-bold text-slate-900">
-                Laporan Umpan Balik & Analisis (Like / Dislike)
+                Laporan Umpan Balik, Decision Trace & Replay Benchmark
               </h2>
+              <span
+                data-testid="replay-benchmark-badge"
+                className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-md border ${
+                  replaySummary.failed === 0
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-amber-50 border-amber-200 text-amber-800'
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  Benchmark Regresi Nyata: {replaySummary.passed}/{replaySummary.total} lulus ({replaySummary.accuracyPercent}%)
+                </span>
+              </span>
             </div>
             <p className="text-xs text-slate-600 max-w-2xl leading-relaxed">
-              Setiap klik Like, Dislike, evaluasi ulang, dan kondisi menyerah 3× disimpan otomatis beserta konteks soal & snapshot DOM. Ekspor atau salin JSON ini—atau impor berkas{' '}
-              <span className="font-mono text-slate-800">juniors-hints-feedback-analysis.json</span>{' '}
-              dari ekstensi Chrome/Brave—untuk dianalisis pada pengembangan selanjutnya.
+              Setiap Like, Dislike, status AI, dan solusi resmi Duolingo yang tertangkap otomatis disimpan terstruktur. Gunakan{' '}
+              <strong className="font-semibold text-slate-800">Ekspor Ringkas (Cepat)</strong>{' '}
+              tanpa base64 gambar untuk mengirim laporan analisis ringan ke chat, atau ekspor lengkap beserta screenshot.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onExportCompactFeedbackReport && (
+              <button
+                type="button"
+                data-testid="export-compact-report-btn"
+                onClick={onExportCompactFeedbackReport}
+                disabled={feedbackLogs.length === 0}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-sky-700 hover:bg-sky-800 disabled:bg-slate-300 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Ekspor Ringkas (Cepat)</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onExportFeedbackReport}
               disabled={feedbackLogs.length === 0}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-sky-700 hover:bg-sky-800 disabled:bg-slate-300 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-sky-900 bg-sky-50 hover:bg-sky-100 border border-sky-200 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
             >
               <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>Ekspor Laporan Analisis</span>
+              <span>Ekspor Lengkap (+Screenshot)</span>
             </button>
             <button
               type="button"
@@ -240,7 +272,7 @@ export function DictionaryView({
                 window.setTimeout(() => setCopiedReport(false), 1800);
               }}
               disabled={feedbackLogs.length === 0}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-sky-900 bg-sky-50 hover:bg-sky-100 border border-sky-200 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
             >
               {copiedReport ? (
                 <>
@@ -250,7 +282,7 @@ export function DictionaryView({
               ) : (
                 <>
                   <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>Salin Laporan JSON</span>
+                  <span>Salin JSON Ringkas</span>
                 </>
               )}
             </button>
@@ -268,7 +300,7 @@ export function DictionaryView({
         </div>
 
         {/* KPI Tiles */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div className="p-3 bg-emerald-50/60 border border-emerald-200/80 rounded-lg">
             <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-800">
               <ThumbsUp className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -308,6 +340,44 @@ export function DictionaryView({
             </p>
           </div>
 
+          <div className="p-3 bg-sky-50/70 border border-sky-200/80 rounded-lg">
+            <div className="text-xs font-medium text-sky-800">Tingkat Akurasi</div>
+            <p
+              data-testid="stat-accuracy"
+              className="text-xl font-bold font-mono tabular-nums text-sky-900 mt-1"
+            >
+              {feedbackReport.summary.likeRatePercent === null
+                ? '—'
+                : `${feedbackReport.summary.likeRatePercent}%`}
+            </p>
+          </div>
+
+          <div className="p-3 bg-emerald-50/70 border border-emerald-200/80 rounded-lg">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-800">
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Solusi Resmi</span>
+            </div>
+            <p
+              data-testid="stat-official"
+              className="text-xl font-bold font-mono tabular-nums text-emerald-900 mt-1"
+            >
+              {feedbackReport.summary.totalOfficialCaptured}
+            </p>
+          </div>
+
+          <div className="p-3 bg-cyan-50/70 border border-cyan-200/80 rounded-lg">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-cyan-800">
+              <Cpu className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Server AI</span>
+            </div>
+            <p
+              data-testid="stat-aihits"
+              className="text-xl font-bold font-mono tabular-nums text-cyan-900 mt-1"
+            >
+              {feedbackReport.summary.totalAiServerHits}
+            </p>
+          </div>
+
           <div className="p-3 bg-teal-50/70 border border-teal-200/80 rounded-lg">
             <div className="flex items-center gap-1.5 text-xs font-medium text-teal-800">
               <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -331,18 +401,6 @@ export function DictionaryView({
               className="text-xl font-bold font-mono tabular-nums text-indigo-900 mt-1"
             >
               {feedbackReport.summary.totalWithScreenshot}
-            </p>
-          </div>
-
-          <div className="p-3 bg-sky-50/70 border border-sky-200/80 rounded-lg">
-            <div className="text-xs font-medium text-sky-800">Tingkat Akurasi</div>
-            <p
-              data-testid="stat-accuracy"
-              className="text-xl font-bold font-mono tabular-nums text-sky-900 mt-1"
-            >
-              {feedbackReport.summary.likeRatePercent === null
-                ? '—'
-                : `${feedbackReport.summary.likeRatePercent}%`}
             </p>
           </div>
         </div>
@@ -371,11 +429,46 @@ export function DictionaryView({
           </div>
         )}
 
+        {/* Decision Trace Breakdowns: Failure Categories & AI Status */}
+        {(feedbackReport.summary.byFailureCategory.length > 0 ||
+          feedbackReport.summary.byAiStatus.length > 0) && (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-0.5">
+            {feedbackReport.summary.byFailureCategory.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs font-semibold text-slate-500">Akar masalah:</span>
+                {feedbackReport.summary.byFailureCategory.map((row) => (
+                  <span
+                    key={row.category}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 bg-rose-50 border border-rose-200 rounded text-[11px] font-mono text-rose-800"
+                  >
+                    <span>{row.category}</span>
+                    <span className="font-bold">×{row.count}</span>
+                  </span>
+                ))}
+              </div>
+            )}
+            {feedbackReport.summary.byAiStatus.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs font-semibold text-slate-500">Status AI:</span>
+                {feedbackReport.summary.byAiStatus.map((row) => (
+                  <span
+                    key={row.status}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 bg-slate-100 border border-slate-200 rounded text-[11px] font-mono text-slate-700"
+                  >
+                    <span>{row.status}</span>
+                    <span className="font-bold">×{row.count}</span>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Recent Feedback Logs */}
         {feedbackLogs.length === 0 ? (
           <div className="px-4 py-4 bg-slate-50 border border-dashed border-slate-200 rounded-lg text-xs text-slate-500">
             Belum ada catatan umpan balik. Klik tombol <span className="font-semibold text-slate-700">Like</span> atau{' '}
-            <span className="font-semibold text-slate-700">Dislike</span> di popup saran jawaban pada Simulator atau ekstensi Duolingo untuk mulai merekam data evaluasi.
+            <span className="font-semibold text-slate-700">Dislike</span> di popup saran jawaban, atau klik <span className="font-semibold text-slate-700">Periksa</span> pada Simulator untuk mulai merekam data evaluasi & solusi resmi Duolingo.
           </div>
         ) : (
           <div className="border-t border-slate-100 pt-3 space-y-2 max-h-72 overflow-y-auto">
@@ -406,6 +499,16 @@ export function DictionaryView({
                     </span>
                     <span className="text-slate-400" aria-hidden="true">·</span>
                     <span className="text-slate-500 truncate">{log.source}</span>
+                    {log.aiStatus && (
+                      <span className="px-1.5 py-0.5 rounded bg-slate-200/70 text-slate-700 font-mono text-[10px]">
+                        AI: {log.aiStatus}
+                      </span>
+                    )}
+                    {log.failureCategory && (
+                      <span className="px-1.5 py-0.5 rounded bg-rose-100/80 text-rose-800 font-mono text-[10px]">
+                        {log.failureCategory}
+                      </span>
+                    )}
                   </div>
                   <p className="text-slate-800 truncate">
                     <span className="font-medium">{log.promptText || '(tanpa prompt)'}</span>
@@ -414,6 +517,17 @@ export function DictionaryView({
                       {log.suggestedAnswer || '(kosong)'}
                     </span>
                   </p>
+                  {log.duolingoOfficialAnswer && (
+                    <p
+                      data-testid="log-official-answer"
+                      className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-sky-50 border border-sky-200 text-sky-900 font-medium max-w-full mr-1.5"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5 text-sky-700 shrink-0" aria-hidden="true" />
+                      <span className="truncate">
+                        Solusi resmi Duolingo: <strong>{log.duolingoOfficialAnswer}</strong>
+                      </span>
+                    </p>
+                  )}
                   {log.userCorrectAnswer && (
                     <p
                       data-testid="log-user-correction"

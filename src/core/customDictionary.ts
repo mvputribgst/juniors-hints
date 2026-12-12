@@ -40,7 +40,7 @@ export interface BackupPreferences {
 
 export interface JuniorsHintsBackupPayload {
   app: "Junior's Hints";
-  version: '1.3.0' | '1.8.0' | '1.9.0' | '2.0.0';
+  version: '1.3.0' | '1.8.0' | '1.9.0' | '2.0.0' | '2.1.0';
   exportedAt: string;
   preferences: BackupPreferences;
   customEntries: Array<{ en: string; it: string; note: string }>;
@@ -270,7 +270,7 @@ export function buildBackupPayload(params: {
 }): JuniorsHintsBackupPayload {
   return {
     app: "Junior's Hints",
-    version: '2.0.0',
+    version: '2.1.0',
     exportedAt: new Date().toISOString(),
     preferences: {
       autoSuggest: Boolean(params.preferences.autoSuggest),

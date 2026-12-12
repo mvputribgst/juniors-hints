@@ -16,8 +16,10 @@ import {
 import {
   MAX_DISLIKES_BEFORE_GIVE_UP,
   addRejectedAnswer,
+  applyOfficialDuolingoVerdictToLogs,
   applyUserCorrectionToLogs,
   buildFeedbackAnalysisReport,
+  classifyFailureCategory,
   createFeedbackRecord,
   getRejectedAnswersForKey,
   isAnswerRejected,
@@ -27,6 +29,11 @@ import {
   mergeFeedbackLogs,
   pruneOldScreenshots,
 } from './feedbackStore';
+import {
+  GOLDEN_REPLAY_CASES,
+  buildReplayCasesFromFeedbackLogs,
+  runReplayBenchmark,
+} from './replayBenchmark';
 import {
   detectCourseDirection,
   extractQuotedPromptFromInstruction,
@@ -703,7 +710,7 @@ test('feedbackStore records Like/Dislike, tracks rejected answers, builds AI-rea
     feedbackLogs: logs,
     dislikedAnswers: dislikedMap,
   });
-  assert.equal(fullBackup.version, '2.0.0');
+  assert.equal(fullBackup.version, '2.1.0');
   const parsedFull = parseAndValidateBackupJson(JSON.stringify(fullBackup));
   assert.equal(parsedFull.valid, true);
   assert.equal(parsedFull.feedbackLogs?.length, 3);
@@ -807,7 +814,7 @@ test('popupLayout detects Duolingo dark/light theme accurately and computes safe
   assert.ok(fallbackCoords.top >= 16);
 });
 
-test('generates valid v2.0.0 Manifest V3 extension with bug fixes, user corrections, dislike screenshot capture, movable/dynamic popup, and Story Mode', () => {
+test('generates valid v2.1.0 Manifest V3 extension with Decision Trace, Official Ground-Truth Capture, Verified-Only Auto-Learn, Confidence Gate, and Server Health Tester', () => {
   const testOrigin = 'https://juniors-hints.run.app';
   const files = getExtensionSourceFiles(testOrigin);
   const manifestFile = files.find((f) => f.path === 'manifest.json');
@@ -929,7 +936,7 @@ test('generates valid v2.0.0 Manifest V3 extension with bug fixes, user correcti
 
   const parsed = JSON.parse(manifestFile.content);
   assert.equal(parsed.manifest_version, 3);
-  assert.equal(parsed.version, '2.0.0');
+  assert.equal(parsed.version, '2.1.0');
   assert.ok(Array.isArray(parsed.permissions) && parsed.permissions.includes('tabs'));
   assert.equal(parsed.name, "Junior's Hints — Study Helper for Duolingo");
   assert.equal(parsed.background?.service_worker, 'background.js');
@@ -943,6 +950,7 @@ test('generates valid v2.0.0 Manifest V3 extension with bug fixes, user correcti
   ]);
   assert.ok(parsed.description.includes("Don't tell Duo"));
   assert.ok(parsed.description.includes('Mode Story'));
+  assert.ok(parsed.description.includes('Confidence Gate'));
 
   assert.ok(dictionaryFile.content.includes('detectDirection'));
   assert.ok(dictionaryFile.content.includes('isRejectedAnswer'));
@@ -1052,13 +1060,24 @@ test('generates valid v2.0.0 Manifest V3 extension with bug fixes, user correcti
   assert.deepEqual(Array.from(png.slice(0, 8)), [137, 80, 78, 71, 13, 10, 26, 10]);
 
   assert.ok(backgroundFile.content.includes('CAPTURE_TAB_SCREENSHOT'));
+  assert.ok(backgroundFile.content.includes('TEST_AI_SERVER'));
+  assert.ok(backgroundFile.content.includes('testAiServerHealth'));
   assert.ok(backgroundFile.content.includes('detectMatchPairsDirectionBg'));
   assert.ok(dictionaryFile.content.includes('detectMatchPairsDirection'));
   assert.ok(contentFile.content.includes('handleUserCorrectionSubmit'));
   assert.ok(contentFile.content.includes('captureDownscaledScreenshot'));
+  assert.ok(contentFile.content.includes('scanDuolingoCheckBanner'));
+  assert.ok(contentFile.content.includes('extractOfficialAnswerFromBlame'));
+  assert.ok(contentFile.content.includes('isVerifiedAiHit'));
   assert.ok(contentFile.content.includes('pd-correct-box'));
   assert.ok(optionsHtmlFile.content.includes('opt-screenshot'));
+  assert.ok(optionsHtmlFile.content.includes('opt-endpoint-test'));
+  assert.ok(optionsHtmlFile.content.includes('opt-fb-export-compact'));
   assert.ok(popupHtmlFile.content.includes('toggle-screenshot'));
+
+  // Strictly enforce no API key input UI anywhere in extension HTML
+  assert.equal(/api[-_\s]?key/i.test(optionsHtmlFile.content), false);
+  assert.equal(/api[-_\s]?key/i.test(popupHtmlFile.content), false);
 
   const zip = createExtensionZipBytes(testOrigin);
   assert.deepEqual(Array.from(zip.slice(0, 4)), [0x50, 0x4b, 0x03, 0x04]);
@@ -1185,4 +1204,142 @@ test('v2.0.0 fixes real-world word_bank alignment, match_pairs direction, story_
   assert.equal(Boolean(pruned[0].screenshotDataUrl), true);
   assert.equal(Boolean(pruned[14].screenshotDataUrl), true);
   assert.equal(Boolean(pruned[15].screenshotDataUrl), false);
+});
+
+test('v2.1.0 Golden Replay Benchmark passes 100%, classifies failures, captures official Duolingo verdicts, and builds compact reports', () => {
+  // 1) Golden Replay Benchmark must pass 100% across all real-world regression cases
+  assert.ok(GOLDEN_REPLAY_CASES.length >= 11);
+  const bench = runReplayBenchmark();
+  assert.equal(bench.total, GOLDEN_REPLAY_CASES.length);
+  assert.equal(bench.failed, 0, `Failed replay cases: ${JSON.stringify(bench.results.filter((r) => !r.passed))}`);
+  assert.equal(bench.accuracyPercent, 100);
+
+  // 2) Failure classification accurately categorizes root causes
+  assert.equal(
+    classifyFailureCategory({
+      vote: 'dislike',
+      challengeType: 'translate_text',
+      resolvedDirection: 'en-it',
+      promptText: 'Ciao',
+      suggestedAnswer: 'Ciao',
+      domSnapshot: {
+        urlPath: '/lesson',
+        challengeTestAttr: 'challenge-translate',
+        headerText: 'Write this in English',
+        inputKinds: ['textarea'],
+        elementCounts: { choices: 0, textTokens: 0, audioTokens: 0, textInputs: 1, storyLines: 0 },
+        sampleDataTests: [],
+      },
+    }),
+    'direction_bug'
+  );
+  assert.equal(
+    classifyFailureCategory({
+      vote: 'dislike',
+      challengeType: 'multiple_choice',
+      resolvedDirection: 'en-it',
+      promptText: 'astonished',
+      suggestedAnswer: 'stupito',
+      choices: ['stupefatto', 'arrabbiato', 'stanco'],
+      choiceIndex: undefined,
+    }),
+    'choice_unmatched'
+  );
+  assert.equal(
+    classifyFailureCategory({
+      vote: 'dislike',
+      challengeType: 'word_bank',
+      resolvedDirection: 'it-en',
+      promptText: 'Sviluppano nuovi dispositivi.',
+      suggestedAnswer: 'They new devices',
+      wordBank: ['They', 'are', 'developing', 'new', 'devices'],
+      confidenceLevel: 'low',
+    }),
+    'tile_alignment_miss'
+  );
+  assert.equal(
+    classifyFailureCategory({
+      vote: 'dislike',
+      challengeType: 'translate_text',
+      resolvedDirection: 'en-it',
+      promptText: 'A brand new phrase',
+      suggestedAnswer: 'Una frase',
+      aiStatus: 'auth_redirect',
+      source: 'Terjemahan Daring',
+    }),
+    'ai_unreachable'
+  );
+  assert.equal(
+    classifyFailureCategory({
+      vote: 'dislike',
+      challengeType: 'translate_text',
+      resolvedDirection: 'en-it',
+      promptText: 'A brand new phrase',
+      suggestedAnswer: 'Una frase',
+      aiStatus: 'local_only',
+      source: 'Terjemahan Daring',
+    }),
+    'translator_miss'
+  );
+
+  // 3) Passive official Duolingo verdict capture updates existing log or creates new passive record on incorrect
+  const dummyShot = 'data:image/jpeg;base64,' + 'B'.repeat(120);
+  const withOfficial = applyOfficialDuolingoVerdictToLogs([], {
+    challengeType: 'word_bank',
+    directionMode: 'auto',
+    resolvedDirection: 'it-en',
+    promptText: 'Sviluppano nuovi dispositivi.',
+    suggestedAnswer: 'They develop new devices',
+    source: 'Terjemahan Daring',
+    verdict: 'incorrect',
+    officialAnswer: 'They are developing new devices',
+    wordBank: ['are', 'developing', 'new', 'devices', 'They', 'very'],
+    aiStatus: 'auth_redirect',
+    rawCandidates: ['They develop new devices.'],
+    confidenceLevel: 'low',
+  });
+  assert.equal(withOfficial.length, 1);
+  assert.equal(withOfficial[0].duolingoVerdict, 'incorrect');
+  assert.equal(withOfficial[0].duolingoOfficialAnswer, 'They are developing new devices');
+  assert.equal(withOfficial[0].aiStatus, 'auth_redirect');
+  assert.equal(withOfficial[0].failureCategory, 'tile_alignment_miss');
+
+  // 4) Feedback logs with official answers convert directly into runnable Replay Benchmark cases
+  const dynamicCases = buildReplayCasesFromFeedbackLogs(withOfficial);
+  assert.equal(dynamicCases.length, 1);
+  const dynamicBench = runReplayBenchmark(dynamicCases);
+  assert.equal(dynamicBench.passed, 1);
+  assert.equal(dynamicBench.accuracyPercent, 100);
+
+  // 5) Compact feedback export strips screenshotDataUrl while preserving screenshotMeta & Decision Trace stats
+  const logWithShot = createFeedbackRecord({
+    vote: 'dislike',
+    attemptNumber: 1,
+    challengeType: 'translate_text',
+    directionMode: 'auto',
+    resolvedDirection: 'en-it',
+    promptText: 'Test sentence',
+    suggestedAnswer: 'Wrong output',
+    rejectedAnswers: ['Wrong output'],
+    source: 'Fallback AI (Gemini)',
+    aiStatus: 'ok',
+    duolingoVerdict: 'incorrect',
+    duolingoOfficialAnswer: 'Frase di prova',
+    screenshotDataUrl: dummyShot,
+    screenshotMeta: { width: 720, height: 405, sizeKB: 18, capturedAt: new Date().toISOString() },
+  });
+
+  const compactReport = buildFeedbackAnalysisReport([logWithShot], {}, { includeScreenshots: false });
+  assert.equal(compactReport.schemaVersion, '1.1.0');
+  assert.equal(compactReport.compactExport, true);
+  assert.equal(compactReport.summary.totalOfficialCaptured, 1);
+  assert.equal(compactReport.summary.totalAiServerHits, 1);
+  assert.equal(compactReport.summary.totalWithScreenshot, 1);
+  assert.equal(compactReport.recentOfficialCaptureCases.length, 1);
+  assert.equal(compactReport.feedbackLogs[0].screenshotDataUrl, undefined);
+  assert.equal(compactReport.feedbackLogs[0].screenshotMeta?.sizeKB, 18);
+
+  const fullReport = buildFeedbackAnalysisReport([logWithShot], {}, { includeScreenshots: true });
+  assert.equal(fullReport.compactExport, undefined);
+  assert.equal(fullReport.feedbackLogs[0].screenshotDataUrl, dummyShot);
 });

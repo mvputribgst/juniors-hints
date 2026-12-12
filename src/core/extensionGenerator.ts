@@ -54,9 +54,9 @@ function buildManifestJson(apiOrigin: string): string {
     {
       manifest_version: 3,
       name: "Junior's Hints — Study Helper for Duolingo",
-      version: '2.0.0',
+      version: '2.1.0',
       description:
-        "Don't tell Duo. Membantu belajar bahasa Italia ↔ Inggris di Duolingo (termasuk Mode Story & Pasangkan Audio) dengan posisi popup fleksibel, Dark Mode otomatis, tombol Like/Dislike adaptif, input koreksi jawaban benar, & screenshot otomatis saat Dislike.",
+        "Don't tell Duo. Membantu belajar bahasa Italia ↔ Inggris di Duolingo (termasuk Mode Story) dengan deteksi otomatis, tangkapan solusi resmi Duolingo, Auto-Learn terverifikasi, Confidence Gate, Dark Mode, & log analisis lengkap.",
       permissions: ['storage', 'tabs', 'activeTab', 'clipboardWrite'],
       host_permissions: hostPermissions,
       background: {
@@ -94,8 +94,8 @@ function buildManifestJson(apiOrigin: string): string {
 }
 
 function buildBackgroundJs(defaultApiEndpoint: string): string {
-  return `// Junior's Hints MV3 Background Service Worker v2.0.0 (Don't tell Duo)
-// 1) Mencoba server Gemini Fallback AI (/api/solve) dengan konteks Mode Story tanpa memicu error redirect CORS.
+  return `// Junior's Hints MV3 Background Service Worker v2.1.0 (Don't tell Duo)
+// 1) Mencoba server Gemini Fallback AI (/api/solve) dengan konteks Mode Story & melacak aiStatus secara transparan.
 // 2) Jika server preview belum dipublikasikan/butuh login, otomatis beralih ke cadangan terjemahan neural
 //    (Google Translate + sinonim bilingual, lalu MyMemory tersaring sebagai cadangan kedua) untuk
 //    Mode Story (terjemahan dialog, pilih kata, pemahaman ber-IDF/sinonim/negasi, & ringkasan opsi),
@@ -1600,8 +1600,10 @@ async function queryPublicTranslationFallback(payload) {
                 : [],
             grammarNote: chosenAlign.fullyMatched
               ? 'Disusun langsung dari kepingan kata yang tersedia di layar.'
-              : 'Disusun dari kepingan kata layar terdekat (arti umum: ' + chosenSourceText + ').',
+              : 'Keyakinan rendah — hanya sebagian kepingan cocok (arti umum: ' + chosenSourceText + ').',
             choiceMatched: chosenAlign.fullyMatched,
+            confidenceLevel: chosenAlign.fullyMatched ? 'high' : 'low',
+            rawCandidates: forwardCandidates.slice(0, 5),
             source: 'Terjemahan Daring',
           },
         };
@@ -1703,6 +1705,8 @@ async function queryPublicTranslationFallback(payload) {
         grammarNote,
         choiceIndex: matchedChoice ? matchedChoice.index : undefined,
         choiceMatched: hasChoices ? choiceMatched : true,
+        confidenceLevel: hasChoices && !choiceMatched ? 'low' : 'medium',
+        rawCandidates: forwardCandidates.slice(0, 5),
         source: matchedViaReverse ? 'Terjemahan Daring (Arti Balik)' : 'Terjemahan Daring',
       },
     };
@@ -1772,17 +1776,17 @@ async function queryGeminiServer(endpoint, payload) {
 
     // Hindari error CORS saat URL preview AI Studio mengarahkan ke halaman login (302)
     if (resp.type === 'opaqueredirect' || (resp.status >= 300 && resp.status < 400)) {
-      return null;
+      return { result: null, aiStatus: 'auth_redirect', httpStatus: resp.status || 302 };
     }
 
     const contentType = (resp.headers.get('content-type') || '').toLowerCase();
     if (!resp.ok || !contentType.includes('application/json')) {
-      return null;
+      return { result: null, aiStatus: 'http_error', httpStatus: resp.status || 500 };
     }
 
     const json = await resp.json();
     if (!json || typeof json.primaryAnswer !== 'string' || !json.primaryAnswer.trim()) {
-      return null;
+      return { result: null, aiStatus: 'http_error', httpStatus: resp.status || 502 };
     }
 
     let primaryAnswer = json.primaryAnswer.trim();
@@ -1826,29 +1830,130 @@ async function queryGeminiServer(endpoint, payload) {
 
     // Jika Gemini masih mengulang jawaban yang ditolak pada evaluasi ulang, jatuh ke cadangan alternatif
     if (cleanRejected.length > 0 && isRejectedAnswer(primaryAnswer, cleanRejected)) {
-      return null;
+      return { result: null, aiStatus: 'ok', httpStatus: 200 };
     }
 
+    const serverConfidence =
+      json.confidenceLevel === 'low' || json.confidenceLevel === 'medium' || json.confidenceLevel === 'high'
+        ? json.confidenceLevel
+        : cleanChoices.length > 0 && !choiceMatched
+        ? 'low'
+        : 'high';
+
     return {
-      ok: true,
-      data: {
-        primaryAnswer,
-        alternatives: Array.isArray(json.alternatives) ? json.alternatives.slice(0, 2) : [],
-        grammarNote:
-          typeof json.grammarNote === 'string' && json.grammarNote.trim()
-            ? json.grammarNote.trim()
-            : 'Diselesaikan otomatis oleh Fallback AI.',
-        choiceIndex,
-        choiceMatched,
-        wordOrder: Array.isArray(json.wordOrder) ? json.wordOrder : undefined,
-        blankParts,
-        fullSentence,
-        matchedPairs: Array.isArray(json.matchedPairs) ? json.matchedPairs : undefined,
-        source: 'Fallback AI',
+      aiStatus: 'ok',
+      httpStatus: 200,
+      result: {
+        ok: true,
+        data: {
+          primaryAnswer,
+          alternatives: Array.isArray(json.alternatives) ? json.alternatives.slice(0, 2) : [],
+          grammarNote:
+            typeof json.grammarNote === 'string' && json.grammarNote.trim()
+              ? json.grammarNote.trim()
+              : 'Diselesaikan otomatis oleh Fallback AI.',
+          choiceIndex,
+          choiceMatched,
+          wordOrder: Array.isArray(json.wordOrder) ? json.wordOrder : undefined,
+          blankParts,
+          fullSentence,
+          matchedPairs: Array.isArray(json.matchedPairs) ? json.matchedPairs : undefined,
+          confidenceLevel: serverConfidence,
+          rawCandidates: Array.isArray(json.rawCandidates)
+            ? json.rawCandidates.slice(0, 5)
+            : [primaryAnswer],
+          aiStatus: 'ok',
+          source: 'Fallback AI',
+        },
       },
     };
+  } catch (err) {
+    const isAbort = err && err.name === 'AbortError';
+    return { result: null, aiStatus: isAbort ? 'timeout' : 'network_error', httpStatus: 0 };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function testAiServerHealth(overrideEndpoint) {
+  const endpoint = await resolveEndpoint(overrideEndpoint);
+  if (!isValidEndpointUrl(endpoint)) {
+    return {
+      ok: false,
+      aiReady: false,
+      status: 'network_error',
+      message: 'URL server tidak valid. Harus diawali https:// atau http://localhost.',
+    };
+  }
+  let healthUrl = '';
+  try {
+    const parsed = new URL(endpoint);
+    healthUrl = parsed.origin + '/api/health';
   } catch {
-    return null;
+    return {
+      ok: false,
+      aiReady: false,
+      status: 'network_error',
+      message: 'Format URL server tidak valid.',
+    };
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 7000);
+  try {
+    const resp = await fetch(healthUrl, {
+      method: 'GET',
+      credentials: 'include',
+      redirect: 'manual',
+      signal: controller.signal,
+    });
+    if (resp.type === 'opaqueredirect' || (resp.status >= 300 && resp.status < 400)) {
+      return {
+        ok: false,
+        aiReady: false,
+        status: 'auth_redirect',
+        httpStatus: resp.status || 302,
+        message:
+          'Server terhalang halaman login (302). Gunakan Shared/Published App URL agar Gemini AI aktif langsung di ekstensi.',
+      };
+    }
+    const ct = (resp.headers.get('content-type') || '').toLowerCase();
+    if (!resp.ok || !ct.includes('application/json')) {
+      return {
+        ok: false,
+        aiReady: false,
+        status: 'http_error',
+        httpStatus: resp.status || 500,
+        message: 'Server merespons HTTP ' + (resp.status || 500) + ' (bukan JSON /api/health).',
+      };
+    }
+    const json = await resp.json();
+    if (json && json.ok && json.aiReady) {
+      return {
+        ok: true,
+        aiReady: true,
+        status: 'ok',
+        httpStatus: 200,
+        message: 'Terhubung! Server Gemini AI aktif dan siap melayani soal Duolingo.',
+      };
+    }
+    return {
+      ok: true,
+      aiReady: false,
+      status: 'http_error',
+      httpStatus: 200,
+      message: 'Server terjangkau, tetapi layanan Gemini AI belum aktif di sisi server.',
+    };
+  } catch (err) {
+    const isAbort = err && err.name === 'AbortError';
+    return {
+      ok: false,
+      aiReady: false,
+      status: isAbort ? 'timeout' : 'network_error',
+      message: isAbort
+        ? 'Koneksi ke server AI timeout (7 detik).'
+        : 'Server tidak terjangkau dari browser ini.',
+    };
   } finally {
     clearTimeout(timeoutId);
   }
@@ -1858,19 +1963,25 @@ async function handleAiSolve(payload, overrideEndpoint) {
   const endpoint = await resolveEndpoint(overrideEndpoint);
 
   // 1. Prioritas pertama: Server Gemini AI (/api/solve)
-  const geminiResult = await queryGeminiServer(endpoint, payload);
-  if (geminiResult) {
-    return geminiResult;
+  const geminiAttempt = await queryGeminiServer(endpoint, payload);
+  if (geminiAttempt && geminiAttempt.result) {
+    return geminiAttempt.result;
   }
 
-  // 2. Cadangan otomatis tanpa login/API key (Google Translate neural + sinonim, lalu MyMemory tersaring)
+  // 2. Cadangan otomatis (Google Translate neural + sinonim, lalu MyMemory tersaring)
   const publicResult = await queryPublicTranslationFallback(payload);
-  if (publicResult) {
+  if (publicResult && publicResult.ok && publicResult.data) {
+    publicResult.data.aiStatus = (geminiAttempt && geminiAttempt.aiStatus) || 'network_error';
+    if (!publicResult.data.confidenceLevel) {
+      publicResult.data.confidenceLevel =
+        publicResult.data.choiceMatched === false ? 'low' : 'medium';
+    }
     return publicResult;
   }
 
   return {
     ok: false,
+    aiStatus: (geminiAttempt && geminiAttempt.aiStatus) || 'network_error',
     error: 'Tidak dapat menghubungi layanan Fallback AI maupun cadangan daring. Kamus lokal & Kamus Kustom tetap aktif.',
   };
 }
@@ -1884,6 +1995,10 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage)
       }
       sendResponse({ ok: true });
       return false;
+    }
+    if (message.type === 'TEST_AI_SERVER') {
+      testAiServerHealth(message.apiEndpoint).then(sendResponse);
+      return true;
     }
     if (message.type === 'CAPTURE_TAB_SCREENSHOT') {
       const winId = sender && sender.tab ? sender.tab.windowId : undefined;
@@ -2902,7 +3017,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
 (() => {
   const HOST_ID = 'juniors-hints-shadow-host';
   const DEFAULT_API_ENDPOINT = ${JSON.stringify(defaultApiEndpoint)};
-  const EXTENSION_VERSION = '2.0.0';
+  const EXTENSION_VERSION = '2.1.0';
   const MAX_LEARNED_ENTRIES = 5000;
   const MAX_FEEDBACK_LOGS = 500;
   const MAX_SCREENSHOTS_STORED = 15;
@@ -2949,6 +3064,8 @@ function buildContentJs(defaultApiEndpoint: string): string {
     feedbackLogs: [],
     dislikedAnswers: {},
     lastSignature: '',
+    lastRenderedData: null,
+    lastCapturedBannerSig: '',
     isDragging: false,
     wordBankSnapshot: { key: '', tiles: [] },
     challengeSession: {
@@ -2959,6 +3076,8 @@ function buildContentJs(defaultApiEndpoint: string): string {
       gaveUp: false,
       reevaluating: false,
       userCorrectAnswer: '',
+      duolingoOfficialAnswer: '',
+      duolingoVerdict: '',
       showCorrectionBox: false,
     },
   };
@@ -3283,6 +3402,60 @@ function buildContentJs(defaultApiEndpoint: string): string {
     if (typeof extraInfo.userCorrectAnswer === 'string' && extraInfo.userCorrectAnswer.trim()) {
       record.userCorrectAnswer = extraInfo.userCorrectAnswer.trim().slice(0, 400);
     }
+    if (typeof extraInfo.duolingoOfficialAnswer === 'string' && extraInfo.duolingoOfficialAnswer.trim()) {
+      record.duolingoOfficialAnswer = extraInfo.duolingoOfficialAnswer.trim().slice(0, 400);
+    }
+    if (extraInfo.duolingoVerdict === 'correct' || extraInfo.duolingoVerdict === 'incorrect') {
+      record.duolingoVerdict = extraInfo.duolingoVerdict;
+    }
+    const aiStatusVal =
+      (extraInfo && extraInfo.aiStatus) || (detected && detected.aiStatus) || '';
+    if (aiStatusVal) {
+      record.aiStatus = String(aiStatusVal).slice(0, 32);
+    }
+    const rawCands =
+      (extraInfo && Array.isArray(extraInfo.rawCandidates) && extraInfo.rawCandidates) ||
+      (detected && Array.isArray(detected.rawCandidates) && detected.rawCandidates) ||
+      null;
+    if (rawCands && rawCands.length > 0) {
+      record.rawCandidates = rawCands.map((x) => String(x || '').trim().slice(0, 260)).filter(Boolean).slice(0, 5);
+    }
+    const confLevel =
+      (extraInfo && extraInfo.confidenceLevel) || (detected && detected.confidenceLevel) || '';
+    if (confLevel === 'high' || confLevel === 'medium' || confLevel === 'low') {
+      record.confidenceLevel = confLevel;
+    }
+    if (record.vote === 'dislike') {
+      const hdr = (domSnapshot && domSnapshot.headerText ? domSnapshot.headerText : '').toLowerCase();
+      if (!record.promptText) {
+        record.failureCategory = 'scraper_or_unknown';
+      } else if (
+        (/write this in english|translate.*english|traduci in inglese/.test(hdr) &&
+          record.resolvedDirection !== 'it-en') ||
+        (/write this in italian|translate.*italian|traduci in italiano/.test(hdr) &&
+          record.resolvedDirection !== 'en-it')
+      ) {
+        record.failureCategory = 'direction_bug';
+      } else if (
+        (record.challengeType === 'multiple_choice' || record.challengeType === 'story_mode') &&
+        Array.isArray(record.choices) &&
+        record.choices.length > 0 &&
+        typeof record.choiceIndex !== 'number'
+      ) {
+        record.failureCategory = 'choice_unmatched';
+      } else if (record.challengeType === 'word_bank' && record.confidenceLevel === 'low') {
+        record.failureCategory = 'tile_alignment_miss';
+      } else if (
+        record.aiStatus === 'auth_redirect' ||
+        record.aiStatus === 'http_error' ||
+        record.aiStatus === 'network_error' ||
+        record.aiStatus === 'timeout'
+      ) {
+        record.failureCategory = 'ai_unreachable';
+      } else {
+        record.failureCategory = 'translator_miss';
+      }
+    }
     if (typeof extraInfo.screenshotDataUrl === 'string' && extraInfo.screenshotDataUrl.startsWith('data:image/')) {
       record.screenshotDataUrl = extraInfo.screenshotDataUrl;
       if (extraInfo.screenshotMeta) {
@@ -3301,6 +3474,153 @@ function buildContentJs(defaultApiEndpoint: string): string {
       });
     }
     return { record, domSnapshot };
+  }
+
+  // Penangkap pasif solusi resmi dari banner Duolingo setelah pengguna menekan tombol CHECK
+  function extractOfficialAnswerFromBlame(blameEl) {
+    if (!blameEl) return '';
+    const heading = blameEl.querySelector('h2, h3');
+    const headingText = heading ? String(heading.textContent || '').trim() : '';
+    const rawText = String(blameEl.innerText || blameEl.textContent || '').trim();
+    const lines = rawText
+      .split(/\\n+/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .filter(
+        (l) =>
+          !/^(report|segnala|discuss|continue|continua|got it|ok|capito|correct solution:?|another correct solution:?|soluzione corretta:?|meaning:?|significato:?|nicely done!?|great job!?|excellent!?|good job!?|ottimo!?|bravo!?|esatto!?)$/i.test(
+            l
+          )
+      );
+    for (let i = 0; i < lines.length; i++) {
+      const m = lines[i].match(
+        /^(?:correct solution|another correct solution|soluzione corretta|meaning|significato)\\s*:\\s*(.+)$/i
+      );
+      if (m && m[1] && m[1].trim().length >= 2) {
+        return m[1].trim().slice(0, 320);
+      }
+    }
+    if (/correct solution|soluzione corretta|meaning|significato/i.test(headingText) && heading && heading.nextElementSibling) {
+      const sibText = String(heading.nextElementSibling.textContent || '').trim();
+      if (sibText && sibText.length >= 2 && sibText.length <= 320) {
+        return sibText;
+      }
+    }
+    if (lines.length >= 1) {
+      const candidate = lines[0];
+      if (candidate && candidate.length >= 2 && candidate.length <= 320 && !/^you have a typo/i.test(candidate)) {
+        return candidate;
+      }
+    }
+    return '';
+  }
+
+  function scanDuolingoCheckBanner() {
+    const activeData = state.lastRenderedData;
+    if (!activeData || !activeData.promptText) return;
+
+    const correctEl = document.querySelector(
+      '[data-test="blame blame-correct"], [data-test*="blame-correct"]'
+    );
+    const incorrectEl = document.querySelector(
+      '[data-test="blame blame-incorrect"], [data-test*="blame-incorrect"]'
+    );
+    if (!correctEl && !incorrectEl) return;
+
+    const verdict = incorrectEl ? 'incorrect' : 'correct';
+    const officialAnswer = incorrectEl ? extractOfficialAnswerFromBlame(incorrectEl) : '';
+    const fbKey = makeFeedbackKey(activeData);
+    const bannerSig = fbKey + '|' + verdict + '|' + officialAnswer;
+    if (bannerSig === state.lastCapturedBannerSig) return;
+    state.lastCapturedBannerSig = bannerSig;
+
+    const session = ensureChallengeSession(fbKey);
+    session.duolingoVerdict = verdict;
+
+    if (verdict === 'correct') {
+      // Auto-Learn Verified-Only: promosikan hint yang baru saja terbukti benar oleh Duolingo!
+      if (
+        state.autoLearn &&
+        activeData.answer &&
+        activeData.confidenceLevel !== 'low' &&
+        activeData.type !== 'story_mode' &&
+        activeData.type !== 'speaking_hint' &&
+        activeData.type !== 'match_pairs' &&
+        activeData.type !== 'listen_match'
+      ) {
+        const answerToLearn =
+          activeData.type === 'fill_blank' && activeData.fullSentence
+            ? activeData.fullSentence
+            : activeData.answer;
+        if (answerToLearn && !isAnswerTooShortForPrompt(activeData.promptText, answerToLearn)) {
+          persistLearnedEntry(
+            activeData.promptText,
+            answerToLearn,
+            'Terverifikasi benar oleh Duolingo (Auto-Learn).',
+            activeData.resolvedDirection
+          );
+        }
+      }
+      return;
+    }
+
+    if (verdict === 'incorrect' && officialAnswer) {
+      session.duolingoOfficialAnswer = officialAnswer;
+      const wrongAnswer = String(activeData.answer || '').trim();
+      if (wrongAnswer) {
+        removeLearnedEntry(activeData.promptText, wrongAnswer, activeData.resolvedDirection);
+      }
+      if (
+        state.autoLearn &&
+        activeData.type !== 'match_pairs' &&
+        activeData.type !== 'listen_match' &&
+        activeData.type !== 'story_mode' &&
+        activeData.type !== 'speaking_hint'
+      ) {
+        persistLearnedEntry(
+          activeData.promptText,
+          officialAnswer,
+          'Solusi resmi Duolingo tertangkap otomatis.',
+          activeData.resolvedDirection
+        );
+      }
+
+      const matchIdx = state.feedbackLogs.findIndex((rec) => {
+        const recKey = makeFeedbackKey({
+          type: rec.challengeType,
+          promptText: rec.promptText,
+          leftColumn: rec.leftColumn,
+        });
+        return recKey === fbKey;
+      });
+      if (matchIdx !== -1) {
+        const updated = Object.assign({}, state.feedbackLogs[matchIdx], {
+          duolingoVerdict: 'incorrect',
+          duolingoOfficialAnswer: officialAnswer,
+        });
+        state.feedbackLogs = [
+          ...state.feedbackLogs.slice(0, matchIdx),
+          updated,
+          ...state.feedbackLogs.slice(matchIdx + 1),
+        ];
+        if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+          chrome.storage.local.set({ feedbackLogs: state.feedbackLogs });
+        }
+      } else if (
+        wrongAnswer &&
+        window.JuniorsHintsDict.normalize(wrongAnswer) !==
+          window.JuniorsHintsDict.normalize(officialAnswer)
+      ) {
+        persistFeedbackData(activeData, 'dislike', 1, false, [wrongAnswer], {
+          duolingoVerdict: 'incorrect',
+          duolingoOfficialAnswer: officialAnswer,
+        });
+      }
+
+      renderPopup(activeData, {
+        feedbackMsg: 'Solusi resmi Duolingo tertangkap otomatis & disimpan.',
+      });
+    }
   }
 
   function handleUserCorrectionSubmit(data, rawCorrectAnswer) {
@@ -5346,6 +5666,28 @@ function buildContentJs(defaultApiEndpoint: string): string {
     const session = ensureChallengeSession(fbKey);
     if (session.gaveUp || session.reevaluating) return;
     session.vote = 'like';
+
+    // Auto-Learn Verified-Only: saat pengguna klik Like, simpan jawaban terverifikasi ke Auto-Learn
+    if (
+      state.autoLearn &&
+      data.answer &&
+      data.type !== 'story_mode' &&
+      data.type !== 'speaking_hint' &&
+      data.type !== 'match_pairs' &&
+      data.type !== 'listen_match'
+    ) {
+      const answerToLearn =
+        data.type === 'fill_blank' && data.fullSentence ? data.fullSentence : data.answer;
+      if (answerToLearn && !isAnswerTooShortForPrompt(data.promptText, answerToLearn)) {
+        persistLearnedEntry(
+          data.promptText,
+          answerToLearn,
+          'Terverifikasi benar via tombol Like (Auto-Learn).',
+          data.resolvedDirection
+        );
+      }
+    }
+
     persistFeedbackData(
       data,
       'like',
@@ -5356,7 +5698,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
     renderPopup(data, {
       vote: 'like',
       dislikeCount: session.dislikeCount,
-      feedbackMsg: 'Terima kasih! Jawaban ditandai benar & disimpan.',
+      feedbackMsg: 'Terima kasih! Jawaban ditandai benar & disimpan ke Auto-Learn.',
     });
   }
 
@@ -5438,6 +5780,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
       removeOverlay();
       return;
     }
+    state.lastRenderedData = data;
 
     const fbKey = makeFeedbackKey(data);
     const session = ensureChallengeSession(fbKey);
@@ -6010,7 +6353,16 @@ function buildContentJs(defaultApiEndpoint: string): string {
       answerEl.textContent = data.answer || 'Menunggu saran...';
     }
 
-    if (data.type === 'fill_blank' && data.fullSentence) {
+    if (data.confidenceLevel === 'low' && !opts.loadingAi) {
+      answerEl.style.borderColor = effectiveTheme === 'dark' ? '#d97706' : '#f59e0b';
+      answerEl.style.background = effectiveTheme === 'dark' ? '#2c2212' : '#fffbeb';
+    }
+
+    if (session.duolingoOfficialAnswer) {
+      contextEl.textContent = 'Solusi resmi Duolingo: ' + session.duolingoOfficialAnswer;
+      contextEl.style.borderLeftColor = '#10b981';
+      contextEl.style.color = effectiveTheme === 'dark' ? '#6ee7b7' : '#065f46';
+    } else if (data.type === 'fill_blank' && data.fullSentence) {
       contextEl.textContent = 'Kalimat lengkap: ' + data.fullSentence;
     } else if (data.type === 'story_line' && data.originalLine) {
       contextEl.textContent = 'Dialog asli: ' + data.originalLine;
@@ -6042,6 +6394,10 @@ function buildContentJs(defaultApiEndpoint: string): string {
     } else if (opts.aiError) {
       noteEl.className = 'note note-err';
       noteEl.textContent = opts.aiError;
+    } else if (data.confidenceLevel === 'low') {
+      noteEl.className = 'note note-err';
+      noteEl.textContent =
+        'Keyakinan rendah — periksa sebelum klik Check. ' + (data.note || '');
     } else if (state.showGrammar && data.note) {
       noteEl.textContent = data.note;
     } else {
@@ -6277,8 +6633,14 @@ function buildContentJs(defaultApiEndpoint: string): string {
         resp.data.primaryAnswer,
         rejectedAnswers
       );
+      // Auto-Learn Verified-Only: hanya simpan langsung jika berasal dari Gemini AI berkeyakinan tinggi.
+      // Hasil Google Translate ("Terjemahan Daring") tidak langsung disimpan sampai terverifikasi via
+      // banner Check Duolingo, tombol Like, atau koreksi pengguna agar tidak meracuni kamus.
+      const isVerifiedAiHit =
+        resp.data.source === 'Fallback AI' && resp.data.confidenceLevel !== 'low';
       if (
         state.autoLearn &&
+        isVerifiedAiHit &&
         !isRejectedFinal &&
         detected.type !== 'speaking_hint' &&
         detected.type !== 'story_mode'
@@ -6294,7 +6656,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
                 persistLearnedEntry(
                   pair.left,
                   pair.right,
-                  'Pasangan kata tersimpan otomatis (Auto-Learn).',
+                  'Pasangan kata terverifikasi AI (Auto-Learn).',
                   detected.resolvedDirection
                 )
               ) {
@@ -6303,7 +6665,6 @@ function buildContentJs(defaultApiEndpoint: string): string {
             }
           }
         } else if (detected.type === 'fill_blank' && detected.blankTemplate) {
-          // Simpan KALIMAT LENGKAP ke Auto-Learn, bukan potongan 1 kata
           const fullToSave =
             resp.data.fullSentence ||
             (Array.isArray(resp.data.blankParts) && resp.data.blankParts.length > 0
@@ -6321,7 +6682,6 @@ function buildContentJs(defaultApiEndpoint: string): string {
             );
           }
         } else if (detected.type === 'word_bank') {
-          // Jangan pernah mencemari Auto-Learn dengan hasil susun kata parsial yang kehilangan kata!
           if (
             resp.data.choiceMatched !== false &&
             !isAnswerTooShortForPrompt(detected.promptText, resp.data.primaryAnswer)
@@ -6361,6 +6721,10 @@ function buildContentJs(defaultApiEndpoint: string): string {
           typeof resp.data.storyContextHint === 'string'
             ? resp.data.storyContextHint
             : detected.storyContextHint,
+        aiStatus: resp.data.aiStatus || (baseSource === 'Fallback AI' ? 'ok' : 'network_error'),
+        rawCandidates: Array.isArray(resp.data.rawCandidates) ? resp.data.rawCandidates : undefined,
+        confidenceLevel:
+          resp.data.confidenceLevel || (resp.data.choiceMatched === false ? 'low' : 'medium'),
         note:
           retryAttempt > 0 && isRejectedFinal
             ? 'Belum ditemukan alternatif berbeda dari jawaban sebelumnya. Klik Dislike lagi jika masih belum tepat.'
@@ -6389,6 +6753,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
       removeOverlay();
       return;
     }
+    scanDuolingoCheckBanner();
     const detected = detectChallenge();
     const fbKey = makeFeedbackKey(detected);
     if (detected && fbKey) {
@@ -7408,8 +7773,10 @@ function buildOptionsHtml(): string {
             <input id="opt-endpoint" type="url" placeholder="https://.../api/solve" />
             <div class="btn-row">
               <button type="button" id="opt-endpoint-save" class="btn-primary">Simpan URL</button>
+              <button type="button" id="opt-endpoint-test" class="btn-secondary">Tes Koneksi AI</button>
               <button type="button" id="opt-endpoint-reset" class="btn-secondary">Reset Bawaan</button>
             </div>
+            <p id="opt-endpoint-status" class="hint" role="status"></p>
           </div>
         </section>
 
@@ -7440,19 +7807,22 @@ function buildOptionsHtml(): string {
         <div class="card-head">
           <h2>Laporan Umpan Balik & Analisis (<span id="opt-fb-total">0</span>)</h2>
           <div class="btn-row">
-            <button type="button" id="opt-fb-export" class="btn-primary">Ekspor Laporan Analisis</button>
-            <button type="button" id="opt-fb-copy" class="btn-secondary">Salin JSON</button>
+            <button type="button" id="opt-fb-export-compact" class="btn-primary">Ekspor Ringkas (Cepat)</button>
+            <button type="button" id="opt-fb-export" class="btn-secondary">Ekspor Lengkap (+Screenshot)</button>
+            <button type="button" id="opt-fb-copy" class="btn-secondary">Salin JSON Ringkas</button>
             <button type="button" id="opt-fb-clear" class="link-btn hidden">Bersihkan</button>
           </div>
         </div>
         <p class="hint">
-          Setiap klik <strong>Like</strong> atau <strong>Dislike</strong> di Duolingo disimpan beserta jenis latihan, jawaban yang ditolak, dan struktur DOM halaman agar mudah dianalisis untuk perbaikan versi berikutnya.
+          Setiap klik <strong>Like</strong>, <strong>Dislike</strong>, dan <strong>solusi resmi Duolingo</strong> direkam bersama status server AI, kandidat mentah, dan kategori akar masalah. Gunakan <strong>Ekspor Ringkas</strong> untuk analisis cepat tanpa file besar.
         </p>
         <div class="stats-grid" id="opt-fb-stats">
           <div class="stat-box"><span class="stat-label">Like (Benar)</span><strong id="opt-fb-likes">0</strong></div>
           <div class="stat-box"><span class="stat-label">Dislike (Salah)</span><strong id="opt-fb-dislikes">0</strong></div>
           <div class="stat-box"><span class="stat-label">Menyerah (3x)</span><strong id="opt-fb-gaveup">0</strong></div>
+          <div class="stat-box"><span class="stat-label">Solusi Resmi</span><strong id="opt-fb-official">0</strong></div>
           <div class="stat-box"><span class="stat-label">Koreksi Benar</span><strong id="opt-fb-corrections">0</strong></div>
+          <div class="stat-box"><span class="stat-label">Server AI</span><strong id="opt-fb-aihits">0</strong></div>
           <div class="stat-box"><span class="stat-label">Screenshot</span><strong id="opt-fb-shots">0</strong></div>
           <div class="stat-box"><span class="stat-label">Akurasi</span><strong id="opt-fb-rate">-</strong></div>
         </div>
@@ -7778,7 +8148,9 @@ document.addEventListener('DOMContentLoaded', () => {
   const optThemeDark = document.getElementById('opt-theme-dark');
   const optEndpoint = document.getElementById('opt-endpoint');
   const optEndpointSave = document.getElementById('opt-endpoint-save');
+  const optEndpointTest = document.getElementById('opt-endpoint-test');
   const optEndpointReset = document.getElementById('opt-endpoint-reset');
+  const optEndpointStatus = document.getElementById('opt-endpoint-status');
   const optCustomEn = document.getElementById('opt-custom-en');
   const optCustomIt = document.getElementById('opt-custom-it');
   const optCustomNote = document.getElementById('opt-custom-note');
@@ -7796,10 +8168,13 @@ document.addEventListener('DOMContentLoaded', () => {
   const optFbLikes = document.getElementById('opt-fb-likes');
   const optFbDislikes = document.getElementById('opt-fb-dislikes');
   const optFbGaveUp = document.getElementById('opt-fb-gaveup');
+  const optFbOfficial = document.getElementById('opt-fb-official');
   const optFbCorrections = document.getElementById('opt-fb-corrections');
+  const optFbAiHits = document.getElementById('opt-fb-aihits');
   const optFbShots = document.getElementById('opt-fb-shots');
   const optFbRate = document.getElementById('opt-fb-rate');
   const optFbList = document.getElementById('opt-fb-list');
+  const optFbExportCompact = document.getElementById('opt-fb-export-compact');
   const optFbExport = document.getElementById('opt-fb-export');
   const optFbCopy = document.getElementById('opt-fb-copy');
   const optFbClear = document.getElementById('opt-fb-clear');
@@ -7861,19 +8236,26 @@ document.addEventListener('DOMContentLoaded', () => {
     if (optThemeDark) optThemeDark.classList.toggle('active', themeMode === 'dark');
   }
 
-  function buildAnalysisReport() {
+  function buildAnalysisReport(options) {
+    const includeScreenshots = !options || options.includeScreenshots !== false;
     let totalLikes = 0;
     let totalDislikes = 0;
     let totalGaveUp = 0;
     let totalWithCorrection = 0;
+    let totalOfficialCaptured = 0;
+    let totalAiServerHits = 0;
     let totalWithScreenshot = 0;
     const byType = {};
     const bySource = {};
+    const byAiStatus = {};
+    const byFailureCategory = {};
     for (const log of feedbackLogs) {
       if (log.vote === 'like') totalLikes += 1;
       else totalDislikes += 1;
       if (log.gaveUp) totalGaveUp += 1;
       if (log.userCorrectAnswer && String(log.userCorrectAnswer).trim()) totalWithCorrection += 1;
+      if (log.duolingoOfficialAnswer && String(log.duolingoOfficialAnswer).trim()) totalOfficialCaptured += 1;
+      if (log.aiStatus === 'ok' || /fallback ai/i.test(log.source || '')) totalAiServerHits += 1;
       if (log.screenshotDataUrl) totalWithScreenshot += 1;
       const t = log.challengeType || 'unknown';
       if (!byType[t]) byType[t] = { challengeType: t, likes: 0, dislikes: 0, gaveUps: 0 };
@@ -7884,42 +8266,64 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!bySource[s]) bySource[s] = { source: s, likes: 0, dislikes: 0 };
       if (log.vote === 'like') bySource[s].likes += 1;
       else bySource[s].dislikes += 1;
+      const st = log.aiStatus || (/fallback ai/i.test(s) ? 'ok' : 'local_only');
+      byAiStatus[st] = (byAiStatus[st] || 0) + 1;
+      if (log.vote === 'dislike') {
+        const fc = log.failureCategory || 'translator_miss';
+        byFailureCategory[fc] = (byFailureCategory[fc] || 0) + 1;
+      }
     }
+    const outputLogs = feedbackLogs.slice(0, 500).map((rec) => {
+      if (includeScreenshots || !rec.screenshotDataUrl) return rec;
+      const copy = Object.assign({}, rec);
+      delete copy.screenshotDataUrl;
+      return copy;
+    });
     const totalVotes = totalLikes + totalDislikes;
     return {
       app: "Junior's Hints",
       reportType: 'feedback-analysis',
-      schemaVersion: '1.0.0',
-      extensionVersion: '2.0.0',
+      schemaVersion: '1.1.0',
+      extensionVersion: '2.1.0',
       exportedAt: new Date().toISOString(),
+      ...(!includeScreenshots ? { compactExport: true } : {}),
       summary: {
         totalVotes,
         totalLikes,
         totalDislikes,
         totalGaveUp,
         totalWithCorrection,
+        totalOfficialCaptured,
+        totalAiServerHits,
         totalWithScreenshot,
         likeRatePercent: totalVotes > 0 ? Math.round((totalLikes / totalVotes) * 100) : null,
         uniqueDislikedChallenges: Object.keys(dislikedAnswers || {}).length,
         byChallengeType: Object.values(byType).sort((a, b) => b.dislikes - a.dislikes),
         bySource: Object.values(bySource).sort((a, b) => b.dislikes - a.dislikes),
+        byAiStatus: Object.entries(byAiStatus).map(([status, count]) => ({ status, count })),
+        byFailureCategory: Object.entries(byFailureCategory).map(([category, count]) => ({ category, count })),
       },
       dislikedAnswers,
-      recentGaveUpCases: feedbackLogs.filter((l) => l.gaveUp).slice(0, 50),
-      recentCorrectionCases: feedbackLogs
+      recentGaveUpCases: outputLogs.filter((l) => l.gaveUp).slice(0, 50),
+      recentCorrectionCases: outputLogs
         .filter((l) => Boolean(l.userCorrectAnswer && String(l.userCorrectAnswer).trim()))
         .slice(0, 50),
-      feedbackLogs: feedbackLogs.slice(0, 500),
+      recentOfficialCaptureCases: outputLogs
+        .filter((l) => Boolean(l.duolingoOfficialAnswer && String(l.duolingoOfficialAnswer).trim()))
+        .slice(0, 50),
+      feedbackLogs: outputLogs,
     };
   }
 
   function renderFeedbackSection() {
-    const report = buildAnalysisReport();
+    const report = buildAnalysisReport({ includeScreenshots: true });
     if (optFbTotal) optFbTotal.textContent = String(report.summary.totalVotes);
     if (optFbLikes) optFbLikes.textContent = String(report.summary.totalLikes);
     if (optFbDislikes) optFbDislikes.textContent = String(report.summary.totalDislikes);
     if (optFbGaveUp) optFbGaveUp.textContent = String(report.summary.totalGaveUp);
+    if (optFbOfficial) optFbOfficial.textContent = String(report.summary.totalOfficialCaptured);
     if (optFbCorrections) optFbCorrections.textContent = String(report.summary.totalWithCorrection);
+    if (optFbAiHits) optFbAiHits.textContent = String(report.summary.totalAiServerHits);
     if (optFbShots) optFbShots.textContent = String(report.summary.totalWithScreenshot);
     if (optFbRate) {
       optFbRate.textContent =
@@ -7969,6 +8373,13 @@ document.addEventListener('DOMContentLoaded', () => {
       main.appendChild(ansSpan);
       body.appendChild(main);
 
+      if (item.duolingoOfficialAnswer) {
+        const offEl = document.createElement('div');
+        offEl.className = 'fb-correction';
+        offEl.textContent = 'Solusi resmi Duolingo: ' + item.duolingoOfficialAnswer;
+        body.appendChild(offEl);
+      }
+
       if (item.userCorrectAnswer) {
         const corrEl = document.createElement('div');
         corrEl.className = 'fb-correction';
@@ -7978,17 +8389,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
       const meta = document.createElement('div');
       meta.className = 'entry-note';
-      const domHint =
-        item.domSnapshot && item.domSnapshot.challengeTestAttr
-          ? ' · DOM: ' + item.domSnapshot.challengeTestAttr
-          : '';
-      meta.textContent =
-        (item.challengeType || 'unknown') +
-        ' · ' +
-        (item.resolvedDirection || 'en-it') +
-        ' · ' +
-        (item.source || '') +
-        domHint;
+      const traceParts = [
+        item.challengeType || 'unknown',
+        item.resolvedDirection || 'en-it',
+        item.source || '',
+      ];
+      if (item.aiStatus) traceParts.push('AI: ' + item.aiStatus);
+      if (item.failureCategory) traceParts.push('Kategori: ' + item.failureCategory);
+      if (item.domSnapshot && item.domSnapshot.challengeTestAttr) {
+        traceParts.push('DOM: ' + item.domSnapshot.challengeTestAttr);
+      }
+      meta.textContent = traceParts.filter(Boolean).join(' · ');
       body.appendChild(meta);
 
       li.appendChild(body);
@@ -8237,6 +8648,32 @@ document.addEventListener('DOMContentLoaded', () => {
     setStatus('URL server dikembalikan ke bawaan.');
   });
 
+  if (optEndpointTest) {
+    optEndpointTest.addEventListener('click', () => {
+      const candidate = optEndpoint.value.trim() || currentEndpoint;
+      if (optEndpointStatus) {
+        optEndpointStatus.textContent = 'Menguji koneksi ke server AI…';
+      }
+      if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+        chrome.runtime.sendMessage(
+          { type: 'TEST_AI_SERVER', apiEndpoint: candidate },
+          (resp) => {
+            if (chrome.runtime.lastError || !resp) {
+              if (optEndpointStatus) {
+                optEndpointStatus.textContent = 'Gagal menguji server AI dari service worker.';
+              }
+              return;
+            }
+            if (optEndpointStatus) {
+              optEndpointStatus.textContent = resp.message || 'Status: ' + resp.status;
+              optEndpointStatus.style.color = resp.aiReady ? '#047857' : '#b45309';
+            }
+          }
+        );
+      }
+    });
+  }
+
   optCustomAdd.addEventListener('click', () => {
     const en = optCustomEn.value.trim().slice(0, 300);
     const it = optCustomIt.value.trim().slice(0, 300);
@@ -8261,34 +8698,43 @@ document.addEventListener('DOMContentLoaded', () => {
     setStatus('Semua entri Auto-Learn dibersihkan.');
   });
 
+  function downloadAnalysisFile(includeScreenshots) {
+    const report = buildAnalysisReport({ includeScreenshots });
+    const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = includeScreenshots
+      ? 'juniors-hints-feedback-full.json'
+      : 'juniors-hints-feedback-analysis.json';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setStatus(
+      (includeScreenshots ? 'Laporan lengkap (+screenshot)' : 'Laporan ringkas (cepat)') +
+        ' diekspor (' +
+        report.summary.totalVotes +
+        ' catatan).'
+    );
+  }
+
+  if (optFbExportCompact) {
+    optFbExportCompact.addEventListener('click', () => downloadAnalysisFile(false));
+  }
+
   if (optFbExport) {
-    optFbExport.addEventListener('click', () => {
-      const report = buildAnalysisReport();
-      const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = 'juniors-hints-feedback-analysis.json';
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      setStatus(
-        'Laporan juniors-hints-feedback-analysis.json diekspor (' +
-          report.summary.totalVotes +
-          ' catatan).'
-      );
-    });
+    optFbExport.addEventListener('click', () => downloadAnalysisFile(true));
   }
 
   if (optFbCopy) {
     optFbCopy.addEventListener('click', async () => {
       try {
-        const report = buildAnalysisReport();
+        const report = buildAnalysisReport({ includeScreenshots: false });
         await navigator.clipboard.writeText(JSON.stringify(report, null, 2));
-        setStatus('JSON laporan analisis tersalin ke papan klip — siap ditempel untuk dianalisis.');
+        setStatus('JSON laporan ringkas tersalin ke papan klip — siap ditempel untuk dianalisis.');
       } catch {
-        setStatus('Gagal menyalin JSON. Gunakan tombol Ekspor Laporan Analisis.');
+        setStatus('Gagal menyalin JSON. Gunakan tombol Ekspor Ringkas.');
       }
     });
   }
@@ -8306,7 +8752,7 @@ document.addEventListener('DOMContentLoaded', () => {
   optExport.addEventListener('click', () => {
     const payload = {
       app: "Junior's Hints",
-      version: '2.0.0',
+      version: '2.1.0',
       exportedAt: new Date().toISOString(),
       preferences: {
         autoSuggest: optEnabled.checked,

@@ -18,7 +18,10 @@ import {
   LexiconEntry,
 } from '../core/bilingualData';
 import {
+  AiTraceStatus,
+  ConfidenceLevel,
   DislikedAnswersMap,
+  DuolingoVerdict,
   FeedbackScreenshotMeta,
   FeedbackVote,
   MAX_DISLIKES_BEFORE_GIVE_UP,
@@ -51,6 +54,9 @@ export interface SimulatorFeedbackEvent {
   rejectedAnswers: string[];
   source: string;
   choiceIndex?: number;
+  aiStatus?: AiTraceStatus;
+  rawCandidates?: string[];
+  confidenceLevel?: ConfidenceLevel;
   screenshotDataUrl?: string;
   screenshotMeta?: FeedbackScreenshotMeta;
 }
@@ -66,6 +72,16 @@ interface DuolingoSimulatorProps {
   onAutoLearnEntry: (en: string, it: string, note?: string) => void;
   onRemoveLearnedPair: (prompt: string, answer: string, direction: CourseDirection) => void;
   onRecordFeedback: (event: SimulatorFeedbackEvent) => void;
+  onDuolingoVerdict?: (params: {
+    challenge: LessonChallenge;
+    verdict: DuolingoVerdict;
+    officialAnswer?: string;
+    suggestedAnswer: string;
+    source: string;
+    aiStatus?: AiTraceStatus;
+    rawCandidates?: string[];
+    confidenceLevel?: ConfidenceLevel;
+  }) => void;
   onSubmitUserCorrection?: (params: {
     challenge: LessonChallenge;
     suggestedAnswer: string;
@@ -185,7 +201,7 @@ function captureSimulatorSnapshot(
 
     ctx.fillStyle = isDark ? '#7dd3fc' : '#0369a1';
     ctx.font = 'bold 16px system-ui, -apple-system, sans-serif';
-    ctx.fillText("Junior's Hints v2.0.0 · Dislike Snapshot", 38, 50);
+    ctx.fillText("Junior's Hints v2.1.0 · Dislike Snapshot", 38, 50);
 
     ctx.fillStyle = isDark ? '#94a3b8' : '#64748b';
     ctx.font = '12px monospace';
@@ -276,6 +292,7 @@ export function DuolingoSimulator({
   onAutoLearnEntry,
   onRemoveLearnedPair,
   onRecordFeedback,
+  onDuolingoVerdict,
   onSubmitUserCorrection,
   onOpenFeedbackReport,
   onOpenSettings,
@@ -350,6 +367,7 @@ export function DuolingoSimulator({
   );
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [aiTraceStatus, setAiTraceStatus] = useState<AiTraceStatus>('not_needed');
 
   const runAiFallback = useCallback(
     async (targetChallenge: LessonChallenge, signal?: AbortSignal) => {
@@ -359,8 +377,12 @@ export function DuolingoSimulator({
         const result = await fetchAiFallbackSuggestion(targetChallenge, signal);
         if (!signal?.aborted) {
           setAiSuggestion(result);
+          setAiTraceStatus('ok');
+          // Verified-Only Auto-Learn: only persist server Gemini AI hits with non-low confidence
           if (
             settings.autoLearn &&
+            result.confidence === 'ai' &&
+            result.confidenceLevel !== 'low' &&
             result.primaryAnswer.trim() &&
             (targetChallenge.type === 'translate_text' ||
               targetChallenge.type === 'unknown_or_custom' ||
@@ -381,6 +403,7 @@ export function DuolingoSimulator({
         }
       } catch (err) {
         if (signal?.aborted) return;
+        setAiTraceStatus('http_error');
         setAiError(
           err instanceof Error
             ? err.message
@@ -400,7 +423,14 @@ export function DuolingoSimulator({
     setAiSuggestion(null);
     setAiError(null);
 
-    if (!settings.autoSuggest || !settings.aiFallback || !localSuggestion.needsAiFallback) {
+    if (!settings.autoSuggest || !localSuggestion.needsAiFallback) {
+      setAiTraceStatus('not_needed');
+      setAiLoading(false);
+      return;
+    }
+
+    if (!settings.aiFallback) {
+      setAiTraceStatus('disabled');
       setAiLoading(false);
       return;
     }
@@ -436,6 +466,7 @@ export function DuolingoSimulator({
     null
   );
   const [userCorrectAnswer, setUserCorrectAnswer] = useState('');
+  const [capturedOfficialAnswer, setCapturedOfficialAnswer] = useState('');
 
   useEffect(() => {
     reevalAbortRef.current?.abort();
@@ -453,6 +484,7 @@ export function DuolingoSimulator({
     setReevaluating(false);
     setReevalSuggestion(null);
     setUserCorrectAnswer('');
+    setCapturedOfficialAnswer('');
   }, [challenge.id, challenge.type, challenge.direction, challenge.prompt, settings.direction]);
 
   useEffect(() => {
@@ -467,6 +499,36 @@ export function DuolingoSimulator({
 
   const activeSuggestion = reevalSuggestion ?? baseActiveSuggestion;
 
+  const effectiveConfidenceLevel: ConfidenceLevel = useMemo(() => {
+    if (activeSuggestion.confidenceLevel) {
+      return activeSuggestion.confidenceLevel;
+    }
+    if (
+      (challenge.type === 'multiple_choice' || challenge.type === 'story_mode') &&
+      activeSuggestion.choiceIndex === undefined
+    ) {
+      return 'low';
+    }
+    if (activeSuggestion.needsAiFallback) {
+      return 'low';
+    }
+    if (
+      activeSuggestion.confidence === 'exact' ||
+      activeSuggestion.confidence === 'custom' ||
+      activeSuggestion.confidence === 'learned' ||
+      activeSuggestion.confidence === 'ai'
+    ) {
+      return 'high';
+    }
+    return 'medium';
+  }, [activeSuggestion, challenge.type]);
+
+  const effectiveAiStatus: AiTraceStatus = useMemo(() => {
+    if (activeSuggestion.confidence === 'ai') return 'ok';
+    if (aiTraceStatus !== 'not_needed') return aiTraceStatus;
+    return 'local_only';
+  }, [activeSuggestion.confidence, aiTraceStatus]);
+
   const handleLikeFeedback = useCallback(() => {
     if (gaveUp || reevaluating || !activeSuggestion.primaryAnswer.trim()) return;
     setFeedbackVote('like');
@@ -480,6 +542,9 @@ export function DuolingoSimulator({
       rejectedAnswers: sessionRejected,
       source: activeSuggestion.sourceLabel,
       choiceIndex: activeSuggestion.choiceIndex,
+      aiStatus: effectiveAiStatus,
+      rawCandidates: activeSuggestion.rawCandidates,
+      confidenceLevel: effectiveConfidenceLevel,
     });
   }, [
     gaveUp,
@@ -489,6 +554,8 @@ export function DuolingoSimulator({
     challenge,
     settings.direction,
     sessionRejected,
+    effectiveAiStatus,
+    effectiveConfidenceLevel,
     onRecordFeedback,
   ]);
 
@@ -526,6 +593,9 @@ export function DuolingoSimulator({
         rejectedAnswers: nextRejected,
         source: activeSuggestion.sourceLabel,
         choiceIndex: activeSuggestion.choiceIndex,
+        aiStatus: effectiveAiStatus,
+        rawCandidates: activeSuggestion.rawCandidates,
+        confidenceLevel: effectiveConfidenceLevel,
         screenshotDataUrl: snapshot?.dataUrl,
         screenshotMeta: snapshot?.meta,
       });
@@ -542,6 +612,9 @@ export function DuolingoSimulator({
       rejectedAnswers: nextRejected,
       source: activeSuggestion.sourceLabel,
       choiceIndex: activeSuggestion.choiceIndex,
+      aiStatus: effectiveAiStatus,
+      rawCandidates: activeSuggestion.rawCandidates,
+      confidenceLevel: effectiveConfidenceLevel,
       screenshotDataUrl: snapshot?.dataUrl,
       screenshotMeta: snapshot?.meta,
     });
@@ -617,6 +690,8 @@ export function DuolingoSimulator({
     settings.captureScreenshotOnDislike,
     isStageDark,
     localSuggestion,
+    effectiveAiStatus,
+    effectiveConfidenceLevel,
     onRemoveLearnedPair,
     onRecordFeedback,
   ]);
@@ -779,8 +854,35 @@ export function DuolingoSimulator({
       activeSuggestion
     );
     setCheckResult(result);
-    if (result.isCorrect && !completedIds.includes(baseChallenge.id)) {
-      setCompletedIds((prev) => [...prev, baseChallenge.id]);
+    if (result.isCorrect) {
+      if (!completedIds.includes(baseChallenge.id)) {
+        setCompletedIds((prev) => [...prev, baseChallenge.id]);
+      }
+      onDuolingoVerdict?.({
+        challenge,
+        verdict: 'correct',
+        officialAnswer: result.expected,
+        suggestedAnswer: activeSuggestion.primaryAnswer,
+        source: activeSuggestion.sourceLabel,
+        aiStatus: effectiveAiStatus,
+        rawCandidates: activeSuggestion.rawCandidates,
+        confidenceLevel: effectiveConfidenceLevel,
+      });
+    } else {
+      const official = (result.expected || '').trim();
+      if (official) {
+        setCapturedOfficialAnswer(official);
+      }
+      onDuolingoVerdict?.({
+        challenge,
+        verdict: 'incorrect',
+        officialAnswer: official || undefined,
+        suggestedAnswer: activeSuggestion.primaryAnswer,
+        source: activeSuggestion.sourceLabel,
+        aiStatus: effectiveAiStatus,
+        rawCandidates: activeSuggestion.rawCandidates,
+        confidenceLevel: effectiveConfidenceLevel,
+      });
     }
   };
 
@@ -826,6 +928,8 @@ export function DuolingoSimulator({
       reevaluating={reevaluating}
       onLike={handleLikeFeedback}
       onDislike={handleDislikeFeedback}
+      confidenceLevel={effectiveConfidenceLevel}
+      duolingoOfficialAnswer={capturedOfficialAnswer || undefined}
       userCorrectAnswer={userCorrectAnswer || undefined}
       onSubmitCorrectAnswer={handleSubmitCorrectAnswer}
       onOpenFeedbackReport={onOpenFeedbackReport}

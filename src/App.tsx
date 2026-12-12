@@ -17,10 +17,14 @@ import {
   upsertLearnedEntry,
 } from './core/customDictionary';
 import {
+  AiTraceStatus,
+  ConfidenceLevel,
   DislikedAnswersMap,
+  DuolingoVerdict,
   FeedbackRecord,
   MAX_FEEDBACK_LOGS,
   addRejectedAnswer,
+  applyOfficialDuolingoVerdictToLogs,
   applyUserCorrectionToLogs,
   buildFeedbackAnalysisReport,
   createFeedbackRecord,
@@ -231,6 +235,9 @@ export default function App() {
         leftColumn: challenge.leftColumn,
         rightColumn: challenge.rightColumn,
         storyContext: challenge.storyLines?.map((l) => `${l.speaker}: ${l.text}`),
+        aiStatus: event.aiStatus,
+        rawCandidates: event.rawCandidates,
+        confidenceLevel: event.confidenceLevel,
         screenshotDataUrl: event.screenshotDataUrl,
         screenshotMeta: event.screenshotMeta,
       });
@@ -251,6 +258,23 @@ export default function App() {
       }
 
       if (event.vote === 'like') {
+        if (
+          settings.autoLearn &&
+          event.suggestedAnswer.trim() &&
+          challenge.prompt.trim() &&
+          challenge.type !== 'match_pairs' &&
+          challenge.type !== 'story_mode'
+        ) {
+          const en =
+            challenge.direction === 'en-it'
+              ? challenge.prompt
+              : event.suggestedAnswer;
+          const it =
+            challenge.direction === 'en-it'
+              ? event.suggestedAnswer
+              : challenge.prompt;
+          handleAutoLearnEntry(en, it, 'Terverifikasi oleh klik Like pengguna');
+        }
         showToast('Terima kasih! Jawaban ditandai benar (Like) & disimpan.');
       } else if (event.gaveUp) {
         showToast(
@@ -258,7 +282,85 @@ export default function App() {
         );
       }
     },
-    [showToast]
+    [settings.autoLearn, handleAutoLearnEntry, showToast]
+  );
+
+  const handleDuolingoVerdict = useCallback(
+    (params: {
+      challenge: LessonChallenge;
+      verdict: DuolingoVerdict;
+      officialAnswer?: string;
+      suggestedAnswer: string;
+      source: string;
+      aiStatus?: AiTraceStatus;
+      rawCandidates?: string[];
+      confidenceLevel?: ConfidenceLevel;
+    }) => {
+      const { challenge, verdict, officialAnswer, suggestedAnswer, source } = params;
+      const cleanOfficial = (officialAnswer || '').trim();
+      const canLearn =
+        settings.autoLearn &&
+        challenge.type !== 'match_pairs' &&
+        challenge.type !== 'story_mode' &&
+        challenge.prompt.trim().length > 0;
+
+      setFeedbackLogs((prev) =>
+        applyOfficialDuolingoVerdictToLogs(prev, {
+          challengeType: challenge.type,
+          directionMode: settings.direction,
+          resolvedDirection: challenge.direction,
+          promptText: challenge.prompt,
+          suggestedAnswer,
+          source,
+          verdict,
+          officialAnswer: cleanOfficial || undefined,
+          choices: challenge.choices,
+          wordBank: challenge.wordBank,
+          aiStatus: params.aiStatus,
+          rawCandidates: params.rawCandidates,
+          confidenceLevel: params.confidenceLevel,
+        })
+      );
+
+      if (verdict === 'correct') {
+        if (canLearn && params.confidenceLevel !== 'low' && suggestedAnswer.trim()) {
+          const en =
+            challenge.direction === 'en-it' ? challenge.prompt : suggestedAnswer;
+          const it =
+            challenge.direction === 'en-it' ? suggestedAnswer : challenge.prompt;
+          handleAutoLearnEntry(en, it, 'Terverifikasi benar oleh Duolingo Check');
+        }
+        return;
+      }
+
+      if (verdict === 'incorrect' && cleanOfficial) {
+        if (
+          suggestedAnswer.trim() &&
+          normalizeFeedbackText(suggestedAnswer) !== normalizeFeedbackText(cleanOfficial)
+        ) {
+          handleRemoveLearnedPair(
+            challenge.prompt,
+            suggestedAnswer,
+            challenge.direction
+          );
+        }
+        if (canLearn) {
+          const en =
+            challenge.direction === 'en-it' ? challenge.prompt : cleanOfficial;
+          const it =
+            challenge.direction === 'en-it' ? cleanOfficial : challenge.prompt;
+          handleAutoLearnEntry(en, it, 'Solusi resmi dari banner Duolingo');
+        }
+        showToast(`Solusi resmi Duolingo tertangkap otomatis: "${cleanOfficial}"`);
+      }
+    },
+    [
+      settings.autoLearn,
+      settings.direction,
+      handleAutoLearnEntry,
+      handleRemoveLearnedPair,
+      showToast,
+    ]
   );
 
   const handleSubmitUserCorrection = useCallback(
@@ -319,8 +421,10 @@ export default function App() {
     ]
   );
 
-  const handleExportFeedbackReport = useCallback(() => {
-    const report = buildFeedbackAnalysisReport(feedbackLogs, dislikedAnswers);
+  const handleExportCompactFeedbackReport = useCallback(() => {
+    const report = buildFeedbackAnalysisReport(feedbackLogs, dislikedAnswers, {
+      includeScreenshots: false,
+    });
     const blob = new Blob([JSON.stringify(report, null, 2)], {
       type: 'application/json',
     });
@@ -333,14 +437,36 @@ export default function App() {
     document.body.removeChild(link);
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     showToast(
-      `Laporan analisis diekspor (${feedbackLogs.length} catatan umpan balik).`
+      `Laporan ringkas (tanpa base64 gambar) diekspor (${feedbackLogs.length} catatan).`
+    );
+  }, [feedbackLogs, dislikedAnswers, showToast]);
+
+  const handleExportFeedbackReport = useCallback(() => {
+    const report = buildFeedbackAnalysisReport(feedbackLogs, dislikedAnswers, {
+      includeScreenshots: true,
+    });
+    const blob = new Blob([JSON.stringify(report, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'juniors-hints-feedback-full.json';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(
+      `Laporan lengkap (+screenshot) diekspor (${feedbackLogs.length} catatan).`
     );
   }, [feedbackLogs, dislikedAnswers, showToast]);
 
   const handleCopyFeedbackReport = useCallback(async () => {
-    const report = buildFeedbackAnalysisReport(feedbackLogs, dislikedAnswers);
+    const report = buildFeedbackAnalysisReport(feedbackLogs, dislikedAnswers, {
+      includeScreenshots: false,
+    });
     await copyTextToClipboard(JSON.stringify(report, null, 2));
-    showToast('Laporan JSON disalin — tempel ke chat agar bisa dianalisis.');
+    showToast('Laporan JSON ringkas disalin — tempel ke chat agar bisa dianalisis cepat.');
   }, [feedbackLogs, dislikedAnswers, showToast]);
 
   const handleClearFeedbackLogs = useCallback(() => {
@@ -515,6 +641,7 @@ export default function App() {
                   onAutoLearnEntry={handleAutoLearnEntry}
                   onRemoveLearnedPair={handleRemoveLearnedPair}
                   onRecordFeedback={handleRecordFeedback}
+                  onDuolingoVerdict={handleDuolingoVerdict}
                   onSubmitUserCorrection={handleSubmitUserCorrection}
                   onOpenFeedbackReport={handleOpenFeedbackReport}
                   onOpenSettings={handleScrollToSettingsPanel}
@@ -553,6 +680,7 @@ export default function App() {
             onRemoveCustomEntry={handleRemoveCustomEntry}
             onRemoveLearnedEntry={handleRemoveLearnedEntry}
             onClearLearnedEntries={handleClearLearnedEntries}
+            onExportCompactFeedbackReport={handleExportCompactFeedbackReport}
             onExportFeedbackReport={handleExportFeedbackReport}
             onCopyFeedbackReport={handleCopyFeedbackReport}
             onClearFeedbackLogs={handleClearFeedbackLogs}

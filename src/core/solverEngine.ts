@@ -30,6 +30,10 @@ export interface SolverSuggestion {
   grammarNote: string;
   sourceLabel: string;
   confidence: 'custom' | 'learned' | 'exact' | 'composed' | 'ai';
+  /** Granular confidence level from Confidence Gate */
+  confidenceLevel?: 'high' | 'medium' | 'low';
+  /** Raw candidate strings before word-bank/choice alignment */
+  rawCandidates?: string[];
   /** True when local, custom, & auto-learn dictionaries had no exact phrase match and AI fallback is recommended */
   needsAiFallback: boolean;
 }
@@ -1690,6 +1694,8 @@ export interface AiSolveResponse {
   choiceIndex?: number;
   blankParts?: string[];
   fullSentence?: string;
+  confidenceLevel?: 'high' | 'medium' | 'low';
+  rawCandidates?: string[];
 }
 
 export async function fetchAiFallbackSuggestion(
@@ -1768,6 +1774,13 @@ export async function fetchAiFallbackSuggestion(
       'Diselesaikan otomatis oleh Fallback AI untuk kalimat di luar kamus lokal.',
     sourceLabel: 'Fallback AI (Gemini)',
     confidence: 'ai',
+    confidenceLevel:
+      data.confidenceLevel === 'high' ||
+      data.confidenceLevel === 'medium' ||
+      data.confidenceLevel === 'low'
+        ? data.confidenceLevel
+        : 'high',
+    rawCandidates: Array.isArray(data.rawCandidates) ? data.rawCandidates : undefined,
     needsAiFallback: false,
   };
 }

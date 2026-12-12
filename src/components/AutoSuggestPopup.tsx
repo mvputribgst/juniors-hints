@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { CourseDirection, LessonChallenge } from '../core/bilingualData';
 import {
+  ConfidenceLevel,
   FeedbackVote,
   MAX_DISLIKES_BEFORE_GIVE_UP,
 } from '../core/feedbackStore';
@@ -48,6 +49,8 @@ interface AutoSuggestPopupProps {
   reevaluating?: boolean;
   onLike?: () => void;
   onDislike?: () => void;
+  confidenceLevel?: ConfidenceLevel;
+  duolingoOfficialAnswer?: string;
   userCorrectAnswer?: string;
   onSubmitCorrectAnswer?: (answer: string) => void;
   onOpenFeedbackReport?: () => void;
@@ -101,6 +104,8 @@ export function AutoSuggestPopup({
   reevaluating = false,
   onLike,
   onDislike,
+  confidenceLevel,
+  duolingoOfficialAnswer,
   userCorrectAnswer,
   onSubmitCorrectAnswer,
   onOpenFeedbackReport,
@@ -656,6 +661,51 @@ export function AutoSuggestPopup({
                           Alternatif diterima: {suggestion.alternatives.join(' / ')}
                         </p>
                       )}
+                    </div>
+                  )}
+
+                  {confidenceLevel === 'low' && !isBusy && !gaveUp && (
+                    <div
+                      role="status"
+                      data-testid="low-confidence-banner"
+                      className={`flex items-start gap-2 text-xs border rounded-lg px-3 py-2 ${
+                        isDark
+                          ? 'text-amber-200 bg-[#2d2415] border-amber-500/50'
+                          : 'text-amber-900 bg-amber-50 border-amber-300'
+                      }`}
+                    >
+                      <AlertTriangle
+                        className={`w-4 h-4 shrink-0 mt-0.5 ${
+                          isDark ? 'text-amber-400' : 'text-amber-600'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span>
+                        Keyakinan rendah — periksa kecocokan jawaban sebelum klik Periksa (tidak disimpan ke Auto-Learn sebelum diverifikasi).
+                      </span>
+                    </div>
+                  )}
+
+                  {duolingoOfficialAnswer && !isBusy && (
+                    <div
+                      role="status"
+                      data-testid="official-answer-banner"
+                      className={`flex items-start gap-2 text-xs border rounded-lg px-3 py-2 ${
+                        isDark
+                          ? 'text-emerald-200 bg-emerald-950/60 border-emerald-500/50'
+                          : 'text-emerald-900 bg-emerald-50 border-emerald-300'
+                      }`}
+                    >
+                      <Check
+                        className={`w-4 h-4 shrink-0 mt-0.5 ${
+                          isDark ? 'text-emerald-400' : 'text-emerald-600'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span className="min-w-0 break-words">
+                        Solusi resmi Duolingo:{' '}
+                        <strong className="font-semibold">{duolingoOfficialAnswer}</strong>
+                      </span>
                     </div>
                   )}
 

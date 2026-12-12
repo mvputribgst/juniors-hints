@@ -7,9 +7,27 @@ export const MAX_FEEDBACK_LOGS = 500;
 export const MAX_DISLIKED_KEYS = 400;
 export const MAX_SCREENSHOTS_STORED = 15;
 export const MAX_SCREENSHOT_DATA_URL_LEN = 260_000;
-export const EXTENSION_VERSION = '2.0.0';
+export const EXTENSION_VERSION = '2.1.0';
 
 export type FeedbackVote = 'like' | 'dislike';
+export type AiTraceStatus =
+  | 'ok'
+  | 'auth_redirect'
+  | 'http_error'
+  | 'network_error'
+  | 'timeout'
+  | 'disabled'
+  | 'local_only'
+  | 'not_needed';
+export type ConfidenceLevel = 'high' | 'medium' | 'low';
+export type DuolingoVerdict = 'correct' | 'incorrect';
+export type FailureCategory =
+  | 'ai_unreachable'
+  | 'direction_bug'
+  | 'tile_alignment_miss'
+  | 'choice_unmatched'
+  | 'translator_miss'
+  | 'scraper_or_unknown';
 
 export interface FeedbackScreenshotMeta {
   width: number;
@@ -56,6 +74,12 @@ export interface FeedbackRecord {
   storyContext?: string[];
   domSnapshot?: FeedbackDomSnapshot;
   userCorrectAnswer?: string;
+  duolingoOfficialAnswer?: string;
+  duolingoVerdict?: DuolingoVerdict;
+  aiStatus?: AiTraceStatus;
+  rawCandidates?: string[];
+  confidenceLevel?: ConfidenceLevel;
+  failureCategory?: FailureCategory;
   screenshotDataUrl?: string;
   screenshotMeta?: FeedbackScreenshotMeta;
 }
@@ -72,24 +96,30 @@ export interface ChallengeTypeStats {
 export interface FeedbackAnalysisReport {
   app: "Junior's Hints";
   reportType: 'feedback-analysis';
-  schemaVersion: '1.0.0';
+  schemaVersion: '1.1.0';
   extensionVersion: string;
   exportedAt: string;
+  compactExport?: boolean;
   summary: {
     totalVotes: number;
     totalLikes: number;
     totalDislikes: number;
     totalGaveUp: number;
     totalWithCorrection: number;
+    totalOfficialCaptured: number;
+    totalAiServerHits: number;
     totalWithScreenshot: number;
     likeRatePercent: number | null;
     uniqueDislikedChallenges: number;
     byChallengeType: ChallengeTypeStats[];
     bySource: Array<{ source: string; likes: number; dislikes: number }>;
+    byAiStatus: Array<{ status: string; count: number }>;
+    byFailureCategory: Array<{ category: string; count: number }>;
   };
   dislikedAnswers: DislikedAnswersMap;
   recentGaveUpCases: FeedbackRecord[];
   recentCorrectionCases: FeedbackRecord[];
+  recentOfficialCaptureCases: FeedbackRecord[];
   feedbackLogs: FeedbackRecord[];
 }
 
@@ -180,6 +210,104 @@ export function getRejectedAnswersForKey(
   return Array.isArray(list) ? list : [];
 }
 
+const VALID_AI_STATUSES = new Set<string>([
+  'ok',
+  'auth_redirect',
+  'http_error',
+  'network_error',
+  'timeout',
+  'disabled',
+  'local_only',
+  'not_needed',
+]);
+
+const VALID_CONFIDENCE_LEVELS = new Set<string>(['high', 'medium', 'low']);
+
+const VALID_FAILURE_CATEGORIES = new Set<string>([
+  'ai_unreachable',
+  'direction_bug',
+  'tile_alignment_miss',
+  'choice_unmatched',
+  'translator_miss',
+  'scraper_or_unknown',
+]);
+
+export function classifyFailureCategory(input: {
+  vote: FeedbackVote;
+  challengeType: string;
+  resolvedDirection: CourseDirection;
+  promptText: string;
+  suggestedAnswer: string;
+  source?: string;
+  aiStatus?: AiTraceStatus;
+  confidenceLevel?: ConfidenceLevel;
+  choices?: string[];
+  choiceIndex?: number;
+  wordBank?: string[];
+  rawCandidates?: string[];
+  domSnapshot?: FeedbackDomSnapshot;
+}): FailureCategory | undefined {
+  if (input.vote !== 'dislike') return undefined;
+
+  if (!input.promptText.trim()) {
+    return 'scraper_or_unknown';
+  }
+
+  const header = (input.domSnapshot?.headerText || '').toLowerCase();
+  if (
+    (/write this in english|translate.*english|traduci in inglese/.test(header) &&
+      input.resolvedDirection !== 'it-en') ||
+    (/write this in italian|translate.*italian|traduci in italiano/.test(header) &&
+      input.resolvedDirection !== 'en-it')
+  ) {
+    return 'direction_bug';
+  }
+
+  if (
+    (input.challengeType === 'multiple_choice' || input.challengeType === 'story_mode') &&
+    Array.isArray(input.choices) &&
+    input.choices.length > 0 &&
+    typeof input.choiceIndex !== 'number'
+  ) {
+    return 'choice_unmatched';
+  }
+
+  if (
+    input.challengeType === 'word_bank' &&
+    Array.isArray(input.wordBank) &&
+    input.wordBank.length > 0
+  ) {
+    if (input.confidenceLevel === 'low') {
+      return 'tile_alignment_miss';
+    }
+    if (Array.isArray(input.rawCandidates) && input.rawCandidates.length > 0) {
+      const rawNorm = normalizeFeedbackText(input.rawCandidates[0]);
+      const ansNorm = normalizeFeedbackText(input.suggestedAnswer);
+      if (rawNorm && ansNorm && rawNorm !== ansNorm) {
+        return 'tile_alignment_miss';
+      }
+    }
+  }
+
+  if (
+    input.aiStatus === 'auth_redirect' ||
+    input.aiStatus === 'http_error' ||
+    input.aiStatus === 'network_error' ||
+    input.aiStatus === 'timeout'
+  ) {
+    return 'ai_unreachable';
+  }
+
+  if (
+    input.source &&
+    /terjemahan daring|glosarium|kamus lokal|auto-learn/i.test(input.source)
+  ) {
+    return 'translator_miss';
+  }
+
+  return 'scraper_or_unknown';
+}
+
 export function createFeedbackRecord(input: {
   vote: FeedbackVote;
   attemptNumber: number;
@@ -200,6 +328,12 @@ export function createFeedbackRecord(input: {
   storyContext?: string[];
   domSnapshot?: FeedbackDomSnapshot;
   userCorrectAnswer?: string;
+  duolingoOfficialAnswer?: string;
+  duolingoVerdict?: DuolingoVerdict;
+  aiStatus?: AiTraceStatus;
+  rawCandidates?: string[];
+  confidenceLevel?: ConfidenceLevel;
+  failureCategory?: FailureCategory;
   screenshotDataUrl?: string;
   screenshotMeta?: FeedbackScreenshotMeta;
   extensionVersion?: string;
@@ -208,9 +342,43 @@ export function createFeedbackRecord(input: {
     typeof input.userCorrectAnswer === 'string' && input.userCorrectAnswer.trim()
       ? input.userCorrectAnswer.trim().slice(0, 400)
       : undefined;
+  const cleanOfficial =
+    typeof input.duolingoOfficialAnswer === 'string' && input.duolingoOfficialAnswer.trim()
+      ? input.duolingoOfficialAnswer.trim().slice(0, 400)
+      : undefined;
   const cleanScreenshot = isValidScreenshotDataUrl(input.screenshotDataUrl)
     ? input.screenshotDataUrl
     : undefined;
+  const cleanRawCandidates = Array.isArray(input.rawCandidates)
+    ? input.rawCandidates
+        .map((c) => String(c || '').trim().slice(0, 260))
+        .filter(Boolean)
+        .slice(0, 5)
+    : undefined;
+  const cleanAiStatus =
+    input.aiStatus && VALID_AI_STATUSES.has(input.aiStatus) ? input.aiStatus : undefined;
+  const cleanConfidence =
+    input.confidenceLevel && VALID_CONFIDENCE_LEVELS.has(input.confidenceLevel)
+      ? input.confidenceLevel
+      : undefined;
+  const resolvedCategory =
+    input.failureCategory && VALID_FAILURE_CATEGORIES.has(input.failureCategory)
+      ? input.failureCategory
+      : classifyFailureCategory({
+          vote: input.vote,
+          challengeType: input.challengeType,
+          resolvedDirection: input.resolvedDirection === 'it-en' ? 'it-en' : 'en-it',
+          promptText: input.promptText,
+          suggestedAnswer: input.suggestedAnswer,
+          source: input.source,
+          aiStatus: cleanAiStatus,
+          confidenceLevel: cleanConfidence,
+          choices: input.choices,
+          choiceIndex: input.choiceIndex,
+          wordBank: input.wordBank,
+          rawCandidates: cleanRawCandidates,
+          domSnapshot: input.domSnapshot,
+        });
 
   return {
     id: `fb-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -248,6 +416,16 @@ export function createFeedbackRecord(input: {
       : {}),
     ...(input.domSnapshot ? { domSnapshot: input.domSnapshot } : {}),
     ...(cleanCorrection ? { userCorrectAnswer: cleanCorrection } : {}),
+    ...(cleanOfficial ? { duolingoOfficialAnswer: cleanOfficial } : {}),
+    ...(input.duolingoVerdict === 'correct' || input.duolingoVerdict === 'incorrect'
+      ? { duolingoVerdict: input.duolingoVerdict }
+      : {}),
+    ...(cleanAiStatus ? { aiStatus: cleanAiStatus } : {}),
+    ...(cleanRawCandidates && cleanRawCandidates.length > 0
+      ? { rawCandidates: cleanRawCandidates }
+      : {}),
+    ...(cleanConfidence ? { confidenceLevel: cleanConfidence } : {}),
+    ...(resolvedCategory ? { failureCategory: resolvedCategory } : {}),
     ...(cleanScreenshot ? { screenshotDataUrl: cleanScreenshot } : {}),
     ...(cleanScreenshot && input.screenshotMeta ? { screenshotMeta: input.screenshotMeta } : {}),
   };
@@ -302,6 +480,81 @@ export function applyUserCorrectionToLogs(
     choices: params.choices,
     wordBank: params.wordBank,
     userCorrectAnswer: cleanCorrect,
+  });
+
+  return [created, ...logs].slice(0, MAX_FEEDBACK_LOGS);
+}
+
+export function applyOfficialDuolingoVerdictToLogs(
+  logs: FeedbackRecord[],
+  params: {
+    challengeType: string;
+    directionMode?: string;
+    resolvedDirection: CourseDirection;
+    promptText: string;
+    suggestedAnswer?: string;
+    source?: string;
+    verdict: DuolingoVerdict;
+    officialAnswer?: string;
+    choices?: string[];
+    wordBank?: string[];
+    aiStatus?: AiTraceStatus;
+    rawCandidates?: string[];
+    confidenceLevel?: ConfidenceLevel;
+  }
+): FeedbackRecord[] {
+  const cleanOfficial =
+    typeof params.officialAnswer === 'string' && params.officialAnswer.trim()
+      ? params.officialAnswer.trim().slice(0, 400)
+      : undefined;
+  const targetSessionKey = makeDirectionAgnosticSessionKey(
+    params.challengeType,
+    params.promptText
+  );
+  const idx = logs.findIndex(
+    (rec) =>
+      makeDirectionAgnosticSessionKey(rec.challengeType, rec.promptText) === targetSessionKey
+  );
+
+  if (idx !== -1) {
+    const next = [...logs];
+    next[idx] = {
+      ...next[idx],
+      duolingoVerdict: params.verdict,
+      ...(cleanOfficial ? { duolingoOfficialAnswer: cleanOfficial } : {}),
+    };
+    return next;
+  }
+
+  // Only create a new passive record automatically when Duolingo shows an official solution on incorrect verdict
+  if (params.verdict !== 'incorrect' || !cleanOfficial) {
+    return logs;
+  }
+
+  const cleanSuggested = (params.suggestedAnswer || '').trim();
+  const hintMatchedOfficial =
+    Boolean(cleanSuggested) &&
+    normalizeFeedbackText(cleanSuggested) === normalizeFeedbackText(cleanOfficial);
+
+  const created = createFeedbackRecord({
+    vote: hintMatchedOfficial ? 'like' : 'dislike',
+    attemptNumber: 1,
+    gaveUp: false,
+    challengeType: params.challengeType,
+    directionMode: params.directionMode || 'auto',
+    resolvedDirection: params.resolvedDirection,
+    promptText: params.promptText,
+    suggestedAnswer: cleanSuggested,
+    rejectedAnswers:
+      !hintMatchedOfficial && cleanSuggested ? [cleanSuggested] : [],
+    source: params.source || 'Banner Resmi Duolingo',
+    choices: params.choices,
+    wordBank: params.wordBank,
+    duolingoVerdict: 'incorrect',
+    duolingoOfficialAnswer: cleanOfficial,
+    aiStatus: params.aiStatus,
+    rawCandidates: params.rawCandidates,
+    confidenceLevel: params.confidenceLevel,
   });
 
   return [created, ...logs].slice(0, MAX_FEEDBACK_LOGS);
@@ -428,6 +681,33 @@ export function sanitizeFeedbackLogs(rawList: unknown): FeedbackRecord[] {
     if (typeof rec.userCorrectAnswer === 'string' && rec.userCorrectAnswer.trim()) {
       record.userCorrectAnswer = rec.userCorrectAnswer.trim().slice(0, 400);
     }
+    if (typeof rec.duolingoOfficialAnswer === 'string' && rec.duolingoOfficialAnswer.trim()) {
+      record.duolingoOfficialAnswer = rec.duolingoOfficialAnswer.trim().slice(0, 400);
+    }
+    if (rec.duolingoVerdict === 'correct' || rec.duolingoVerdict === 'incorrect') {
+      record.duolingoVerdict = rec.duolingoVerdict;
+    }
+    if (typeof rec.aiStatus === 'string' && VALID_AI_STATUSES.has(rec.aiStatus)) {
+      record.aiStatus = rec.aiStatus as AiTraceStatus;
+    }
+    if (Array.isArray(rec.rawCandidates)) {
+      const cleanRaw = rec.rawCandidates
+        .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+        .map((v) => v.trim().slice(0, 260))
+        .slice(0, 5);
+      if (cleanRaw.length > 0) {
+        record.rawCandidates = cleanRaw;
+      }
+    }
+    if (typeof rec.confidenceLevel === 'string' && VALID_CONFIDENCE_LEVELS.has(rec.confidenceLevel)) {
+      record.confidenceLevel = rec.confidenceLevel as ConfidenceLevel;
+    }
+    if (typeof rec.failureCategory === 'string' && VALID_FAILURE_CATEGORIES.has(rec.failureCategory)) {
+      record.failureCategory = rec.failureCategory as FailureCategory;
+    } else if (record.vote === 'dislike') {
+      const inferred = classifyFailureCategory(record);
+      if (inferred) record.failureCategory = inferred;
+    }
     if (isValidScreenshotDataUrl(rec.screenshotDataUrl)) {
       record.screenshotDataUrl = rec.screenshotDataUrl;
       if (rec.screenshotMeta && typeof rec.screenshotMeta === 'object' && !Array.isArray(rec.screenshotMeta)) {
@@ -494,24 +774,38 @@ export function mergeDislikedAnswersMaps(
   return merged;
 }
 
+function stripScreenshotFromRecord(rec: FeedbackRecord): FeedbackRecord {
+  if (!rec.screenshotDataUrl) return rec;
+  const { screenshotDataUrl: _drop, ...rest } = rec;
+  return rest;
+}
+
 export function buildFeedbackAnalysisReport(
   feedbackLogs: FeedbackRecord[],
-  dislikedAnswers: DislikedAnswersMap
+  dislikedAnswers: DislikedAnswersMap,
+  options?: { includeScreenshots?: boolean }
 ): FeedbackAnalysisReport {
+  const includeScreenshots = options?.includeScreenshots !== false;
   let totalLikes = 0;
   let totalDislikes = 0;
   let totalGaveUp = 0;
   let totalWithCorrection = 0;
+  let totalOfficialCaptured = 0;
+  let totalAiServerHits = 0;
   let totalWithScreenshot = 0;
 
   const byTypeMap = new Map<string, ChallengeTypeStats>();
   const bySourceMap = new Map<string, { source: string; likes: number; dislikes: number }>();
+  const byAiStatusMap = new Map<string, number>();
+  const byFailureCategoryMap = new Map<string, number>();
 
   for (const log of feedbackLogs) {
     if (log.vote === 'like') totalLikes += 1;
     else totalDislikes += 1;
     if (log.gaveUp) totalGaveUp += 1;
     if (log.userCorrectAnswer && log.userCorrectAnswer.trim()) totalWithCorrection += 1;
+    if (log.duolingoOfficialAnswer && log.duolingoOfficialAnswer.trim()) totalOfficialCaptured += 1;
+    if (log.aiStatus === 'ok' || /fallback ai/i.test(log.source || '')) totalAiServerHits += 1;
     if (log.screenshotDataUrl) totalWithScreenshot += 1;
 
     const typeKey = log.challengeType || 'unknown';
@@ -531,6 +825,14 @@ export function buildFeedbackAnalysisReport(
     if (log.vote === 'like') srcStat.likes += 1;
     else srcStat.dislikes += 1;
     bySourceMap.set(srcKey, srcStat);
+
+    const statusKey = log.aiStatus || (/fallback ai/i.test(srcKey) ? 'ok' : 'local_only');
+    byAiStatusMap.set(statusKey, (byAiStatusMap.get(statusKey) ?? 0) + 1);
+
+    if (log.vote === 'dislike') {
+      const cat = log.failureCategory || classifyFailureCategory(log) || 'scraper_or_unknown';
+      byFailureCategoryMap.set(cat, (byFailureCategoryMap.get(cat) ?? 0) + 1);
+    }
   }
 
   const totalVotes = totalLikes + totalDislikes;
@@ -543,31 +845,50 @@ export function buildFeedbackAnalysisReport(
   const bySource = Array.from(bySourceMap.values()).sort(
     (a, b) => b.dislikes - a.dislikes || b.likes - a.likes
   );
+  const byAiStatus = Array.from(byAiStatusMap.entries())
+    .map(([status, count]) => ({ status, count }))
+    .sort((a, b) => b.count - a.count);
+  const byFailureCategory = Array.from(byFailureCategoryMap.entries())
+    .map(([category, count]) => ({ category, count }))
+    .sort((a, b) => b.count - a.count);
+
+  const outputLogs = (includeScreenshots
+    ? feedbackLogs
+    : feedbackLogs.map(stripScreenshotFromRecord)
+  ).slice(0, MAX_FEEDBACK_LOGS);
 
   return {
     app: "Junior's Hints",
     reportType: 'feedback-analysis',
-    schemaVersion: '1.0.0',
+    schemaVersion: '1.1.0',
     extensionVersion: EXTENSION_VERSION,
     exportedAt: new Date().toISOString(),
+    ...(!includeScreenshots ? { compactExport: true } : {}),
     summary: {
       totalVotes,
       totalLikes,
       totalDislikes,
       totalGaveUp,
       totalWithCorrection,
+      totalOfficialCaptured,
+      totalAiServerHits,
       totalWithScreenshot,
       likeRatePercent,
       uniqueDislikedChallenges: Object.keys(dislikedAnswers).length,
       byChallengeType,
       bySource,
+      byAiStatus,
+      byFailureCategory,
     },
     dislikedAnswers,
-    recentGaveUpCases: feedbackLogs.filter((l) => l.gaveUp).slice(0, 50),
-    recentCorrectionCases: feedbackLogs
+    recentGaveUpCases: outputLogs.filter((l) => l.gaveUp).slice(0, 50),
+    recentCorrectionCases: outputLogs
       .filter((l) => Boolean(l.userCorrectAnswer && l.userCorrectAnswer.trim()))
       .slice(0, 50),
-    feedbackLogs: feedbackLogs.slice(0, MAX_FEEDBACK_LOGS),
+    recentOfficialCaptureCases: outputLogs
+      .filter((l) => Boolean(l.duolingoOfficialAnswer && l.duolingoOfficialAnswer.trim()))
+      .slice(0, 50),
+    feedbackLogs: outputLogs,
   };
 }
 
