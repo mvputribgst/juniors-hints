@@ -1,11 +1,11 @@
 import {
   BILINGUAL_LEXICON,
-  CourseDirection,
-  LessonChallenge,
-  LexiconEntry,
+  type CourseDirection,
+  type LessonChallenge,
+  type LexiconEntry,
   WORD_GLOSSARY_EN_TO_IT,
   WORD_GLOSSARY_IT_TO_EN,
-} from './bilingualData';
+} from './bilingualData.ts';
 
 export interface SuggestedPair {
   left: string;
