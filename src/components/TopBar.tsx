@@ -10,7 +10,7 @@ interface TopBarProps {
 
 const NAV_ITEMS: { id: AppView; label: string }[] = [
   { id: 'simulator', label: 'Simulator' },
-  { id: 'dictionary', label: 'Kamus EN–IT' },
+  { id: 'dictionary', label: 'Kamus' },
   { id: 'code', label: 'Kode Ekstensi' },
   { id: 'install', label: 'Cara Pasang' },
 ];

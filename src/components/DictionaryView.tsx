@@ -2,7 +2,9 @@ import { ChangeEvent, FormEvent, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
+  Camera,
   Check,
+  CheckCircle2,
   Copy,
   Download,
   Plus,
@@ -12,6 +14,7 @@ import {
   Trash2,
   Upload,
   Volume2,
+  X,
 } from 'lucide-react';
 import {
   BILINGUAL_LEXICON,
@@ -77,6 +80,7 @@ export function DictionaryView({
   const [category, setCategory] = useState<'Semua' | LexiconCategory>('Semua');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [copiedReport, setCopiedReport] = useState(false);
+  const [previewScreenshot, setPreviewScreenshot] = useState<FeedbackRecord | null>(null);
   const importRef = useRef<HTMLInputElement | null>(null);
 
   const feedbackReport = useMemo(
@@ -264,7 +268,7 @@ export function DictionaryView({
         </div>
 
         {/* KPI Tiles */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
           <div className="p-3 bg-emerald-50/60 border border-emerald-200/80 rounded-lg">
             <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-800">
               <ThumbsUp className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -301,6 +305,32 @@ export function DictionaryView({
               className="text-xl font-bold font-mono tabular-nums text-amber-900 mt-1"
             >
               {feedbackReport.summary.totalGaveUp}
+            </p>
+          </div>
+
+          <div className="p-3 bg-teal-50/70 border border-teal-200/80 rounded-lg">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-teal-800">
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Koreksi Benar</span>
+            </div>
+            <p
+              data-testid="stat-corrections"
+              className="text-xl font-bold font-mono tabular-nums text-teal-900 mt-1"
+            >
+              {feedbackReport.summary.totalWithCorrection}
+            </p>
+          </div>
+
+          <div className="p-3 bg-indigo-50/70 border border-indigo-200/80 rounded-lg">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-indigo-800">
+              <Camera className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Screenshot</span>
+            </div>
+            <p
+              data-testid="stat-screenshots"
+              className="text-xl font-bold font-mono tabular-nums text-indigo-900 mt-1"
+            >
+              {feedbackReport.summary.totalWithScreenshot}
             </p>
           </div>
 
@@ -348,13 +378,13 @@ export function DictionaryView({
             <span className="font-semibold text-slate-700">Dislike</span> di popup saran jawaban pada Simulator atau ekstensi Duolingo untuk mulai merekam data evaluasi.
           </div>
         ) : (
-          <div className="border-t border-slate-100 pt-3 space-y-2 max-h-64 overflow-y-auto">
-            {feedbackLogs.slice(0, 12).map((log) => (
+          <div className="border-t border-slate-100 pt-3 space-y-2 max-h-72 overflow-y-auto">
+            {feedbackLogs.slice(0, 15).map((log) => (
               <div
                 key={log.id}
-                className="px-3 py-2 bg-slate-50 border border-slate-200/80 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                className="px-3 py-2.5 bg-slate-50 border border-slate-200/80 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
               >
-                <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span
                       className={`px-1.5 py-0.5 rounded font-bold text-[10px] uppercase tracking-wide ${
@@ -384,6 +414,17 @@ export function DictionaryView({
                       {log.suggestedAnswer || '(kosong)'}
                     </span>
                   </p>
+                  {log.userCorrectAnswer && (
+                    <p
+                      data-testid="log-user-correction"
+                      className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-900 font-medium max-w-full"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
+                      <span className="truncate">
+                        Koreksi benar: <strong>{log.userCorrectAnswer}</strong>
+                      </span>
+                    </p>
+                  )}
                   {log.domSnapshot?.challengeTestAttr && (
                     <p className="font-mono text-[11px] text-slate-500 truncate">
                       DOM: {log.domSnapshot.challengeTestAttr}
@@ -391,12 +432,25 @@ export function DictionaryView({
                     </p>
                   )}
                 </div>
-                <span className="font-mono text-[11px] text-slate-400 shrink-0 tabular-nums">
-                  {new Date(log.timestamp).toLocaleTimeString('id-ID', {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}
-                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  {log.screenshotDataUrl && (
+                    <button
+                      type="button"
+                      data-testid="view-screenshot-btn"
+                      onClick={() => setPreviewScreenshot(log)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <Camera className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>Lihat Screenshot</span>
+                    </button>
+                  )}
+                  <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                    {new Date(log.timestamp).toLocaleTimeString('id-ID', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </span>
+                </div>
               </div>
             ))}
           </div>
@@ -674,6 +728,83 @@ export function DictionaryView({
           </div>
         )}
       </div>
+      {/* Screenshot Preview Modal */}
+      {previewScreenshot && previewScreenshot.screenshotDataUrl && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Pratinjau screenshot situasi soal"
+          data-testid="screenshot-preview-modal"
+          onClick={() => setPreviewScreenshot(null)}
+          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white border border-slate-200 rounded-xl shadow-2xl max-w-3xl w-full overflow-hidden"
+          >
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-3 bg-slate-50">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-900 truncate">
+                  Screenshot Situasi Soal · {previewScreenshot.challengeType} ({previewScreenshot.resolvedDirection})
+                </h3>
+                <p className="text-xs text-slate-500 truncate">
+                  {previewScreenshot.promptText}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={previewScreenshot.screenshotDataUrl}
+                  download={`juniors-hints-dislike-${previewScreenshot.id}.jpg`}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-sky-700 hover:bg-sky-800 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Unduh JPG</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setPreviewScreenshot(null)}
+                  aria-label="Tutup pratinjau screenshot"
+                  className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 rounded-lg transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-4 bg-slate-900/5 space-y-3">
+              <img
+                src={previewScreenshot.screenshotDataUrl}
+                alt={`Screenshot soal ${previewScreenshot.promptText}`}
+                className="w-full h-auto max-h-[62vh] object-contain rounded-lg border border-slate-200 bg-slate-950"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                <div className="space-y-0.5 min-w-0">
+                  <p className="truncate">
+                    Saran ditolak:{' '}
+                    <span className="font-semibold text-rose-700">
+                      {previewScreenshot.suggestedAnswer || '(kosong)'}
+                    </span>
+                  </p>
+                  {previewScreenshot.userCorrectAnswer && (
+                    <p className="truncate">
+                      Koreksi benar:{' '}
+                      <span className="font-semibold text-emerald-700">
+                        {previewScreenshot.userCorrectAnswer}
+                      </span>
+                    </p>
+                  )}
+                </div>
+                {previewScreenshot.screenshotMeta && (
+                  <span className="font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                    {previewScreenshot.screenshotMeta.width}×{previewScreenshot.screenshotMeta.height} ·{' '}
+                    {previewScreenshot.screenshotMeta.sizeKB} KB
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

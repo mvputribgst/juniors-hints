@@ -19,6 +19,7 @@ import {
 } from '../core/bilingualData';
 import {
   DislikedAnswersMap,
+  FeedbackScreenshotMeta,
   FeedbackVote,
   MAX_DISLIKES_BEFORE_GIVE_UP,
   getRejectedAnswersForKey,
@@ -50,6 +51,8 @@ export interface SimulatorFeedbackEvent {
   rejectedAnswers: string[];
   source: string;
   choiceIndex?: number;
+  screenshotDataUrl?: string;
+  screenshotMeta?: FeedbackScreenshotMeta;
 }
 
 interface DuolingoSimulatorProps {
@@ -63,6 +66,12 @@ interface DuolingoSimulatorProps {
   onAutoLearnEntry: (en: string, it: string, note?: string) => void;
   onRemoveLearnedPair: (prompt: string, answer: string, direction: CourseDirection) => void;
   onRecordFeedback: (event: SimulatorFeedbackEvent) => void;
+  onSubmitUserCorrection?: (params: {
+    challenge: LessonChallenge;
+    suggestedAnswer: string;
+    source: string;
+    correctAnswer: string;
+  }) => void;
   onOpenFeedbackReport: () => void;
   onOpenSettings: () => void;
   onUpdateSettings?: (patch: Partial<ExtensionSettings>) => void;
@@ -121,6 +130,141 @@ function buildLocalReevalFallback(
   return null;
 }
 
+function wrapCanvasText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  maxLines: number
+): string[] {
+  const words = String(text || '').split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [];
+  const lines: string[] = [];
+  let current = words[0];
+  for (let i = 1; i < words.length; i += 1) {
+    const candidate = `${current} ${words[i]}`;
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      current = candidate;
+    } else {
+      lines.push(current);
+      current = words[i];
+      if (lines.length >= maxLines - 1) break;
+    }
+  }
+  lines.push(current);
+  return lines.slice(0, maxLines);
+}
+
+function captureSimulatorSnapshot(
+  challenge: LessonChallenge,
+  wrongAnswer: string,
+  isDark: boolean
+): { dataUrl: string; meta: FeedbackScreenshotMeta } | null {
+  if (typeof document === 'undefined') return null;
+  try {
+    const width = 720;
+    const height = 405;
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    // Background & card frame
+    ctx.fillStyle = isDark ? '#131f24' : '#f8fafc';
+    ctx.fillRect(0, 0, width, height);
+
+    ctx.fillStyle = isDark ? '#1a2b34' : '#ffffff';
+    ctx.strokeStyle = isDark ? '#2e4754' : '#cbd5e1';
+    ctx.lineWidth = 2;
+    ctx.fillRect(20, 20, width - 40, height - 40);
+    ctx.strokeRect(20, 20, width - 40, height - 40);
+
+    // Header band
+    ctx.fillStyle = isDark ? '#142026' : '#f0f9ff';
+    ctx.fillRect(21, 21, width - 42, 48);
+
+    ctx.fillStyle = isDark ? '#7dd3fc' : '#0369a1';
+    ctx.font = 'bold 16px system-ui, -apple-system, sans-serif';
+    ctx.fillText("Junior's Hints v2.0.0 · Dislike Snapshot", 38, 50);
+
+    ctx.fillStyle = isDark ? '#94a3b8' : '#64748b';
+    ctx.font = '12px monospace';
+    const metaLabel = `${challenge.type} · ${challenge.direction}`;
+    ctx.fillText(metaLabel, width - 38 - ctx.measureText(metaLabel).width, 50);
+
+    // Instruction & Prompt
+    let y = 96;
+    ctx.fillStyle = isDark ? '#cbd5e1' : '#475569';
+    ctx.font = '600 13px system-ui, -apple-system, sans-serif';
+    ctx.fillText(challenge.instruction.slice(0, 88), 38, y);
+
+    y += 28;
+    ctx.fillStyle = isDark ? '#ffffff' : '#0f172a';
+    ctx.font = 'bold 19px system-ui, -apple-system, sans-serif';
+    const promptLines = wrapCanvasText(ctx, challenge.prompt || '(tanpa prompt)', width - 76, 3);
+    for (const line of promptLines) {
+      ctx.fillText(line, 38, y);
+      y += 25;
+    }
+
+    // Secondary context (choices / wordBank / pairs / story)
+    y += 8;
+    ctx.fillStyle = isDark ? '#94a3b8' : '#334155';
+    ctx.font = '13px system-ui, -apple-system, sans-serif';
+    const detailItems: string[] = [];
+    if (challenge.choices && challenge.choices.length > 0) {
+      detailItems.push(`Opsi: ${challenge.choices.map((c, i) => `${i + 1}) ${c}`).join('  |  ')}`);
+    } else if (challenge.wordBank && challenge.wordBank.length > 0) {
+      detailItems.push(`Bank kata: ${challenge.wordBank.join(' · ')}`);
+    } else if (challenge.leftColumn && challenge.rightColumn) {
+      detailItems.push(`Kiri: ${challenge.leftColumn.join(', ')}`);
+      detailItems.push(`Kanan: ${challenge.rightColumn.join(', ')}`);
+    } else if (challenge.storyLines && challenge.storyLines.length > 0) {
+      const last = challenge.storyLines[challenge.storyLines.length - 1];
+      detailItems.push(`Dialog terakhir: ${last.speaker}: ${last.text}`);
+    }
+    for (const item of detailItems) {
+      const wrapped = wrapCanvasText(ctx, item, width - 76, 2);
+      for (const line of wrapped) {
+        if (y > 286) break;
+        ctx.fillText(line, 38, y);
+        y += 20;
+      }
+    }
+
+    // Rejected suggestion footer box
+    const boxY = height - 96;
+    ctx.fillStyle = isDark ? '#3a1d24' : '#fff1f2';
+    ctx.strokeStyle = isDark ? '#be123c' : '#fda4af';
+    ctx.lineWidth = 1.5;
+    ctx.fillRect(38, boxY, width - 76, 56);
+    ctx.strokeRect(38, boxY, width - 76, 56);
+
+    ctx.fillStyle = isDark ? '#fda4af' : '#be123c';
+    ctx.font = 'bold 12px system-ui, -apple-system, sans-serif';
+    ctx.fillText('Saran ditolak (Dislike):', 52, boxY + 21);
+
+    ctx.fillStyle = isDark ? '#ffffff' : '#881337';
+    ctx.font = '600 14px system-ui, -apple-system, sans-serif';
+    const ansLine = wrapCanvasText(ctx, wrongAnswer || '(kosong)', width - 104, 1)[0] || '';
+    ctx.fillText(ansLine, 52, boxY + 42);
+
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+    const sizeKB = Math.max(1, Math.round((dataUrl.length * 0.75) / 1024));
+    return {
+      dataUrl,
+      meta: {
+        width,
+        height,
+        sizeKB,
+        capturedAt: new Date().toISOString(),
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function DuolingoSimulator({
   settings,
   customEntries,
@@ -132,6 +276,7 @@ export function DuolingoSimulator({
   onAutoLearnEntry,
   onRemoveLearnedPair,
   onRecordFeedback,
+  onSubmitUserCorrection,
   onOpenFeedbackReport,
   onOpenSettings,
   onUpdateSettings,
@@ -290,6 +435,7 @@ export function DuolingoSimulator({
   const [reevalSuggestion, setReevalSuggestion] = useState<SolverSuggestion | null>(
     null
   );
+  const [userCorrectAnswer, setUserCorrectAnswer] = useState('');
 
   useEffect(() => {
     reevalAbortRef.current?.abort();
@@ -306,6 +452,7 @@ export function DuolingoSimulator({
     setGaveUp(false);
     setReevaluating(false);
     setReevalSuggestion(null);
+    setUserCorrectAnswer('');
   }, [challenge.id, challenge.type, challenge.direction, challenge.prompt, settings.direction]);
 
   useEffect(() => {
@@ -361,6 +508,10 @@ export function DuolingoSimulator({
     setDislikeCount(nextDislikeCount);
     setFeedbackVote('dislike');
 
+    const snapshot = settings.captureScreenshotOnDislike
+      ? captureSimulatorSnapshot(challenge, currentAnswer, isStageDark)
+      : null;
+
     if (nextDislikeCount >= MAX_DISLIKES_BEFORE_GIVE_UP) {
       reevalAbortRef.current?.abort();
       setGaveUp(true);
@@ -375,6 +526,8 @@ export function DuolingoSimulator({
         rejectedAnswers: nextRejected,
         source: activeSuggestion.sourceLabel,
         choiceIndex: activeSuggestion.choiceIndex,
+        screenshotDataUrl: snapshot?.dataUrl,
+        screenshotMeta: snapshot?.meta,
       });
       return;
     }
@@ -389,6 +542,8 @@ export function DuolingoSimulator({
       rejectedAnswers: nextRejected,
       source: activeSuggestion.sourceLabel,
       choiceIndex: activeSuggestion.choiceIndex,
+      screenshotDataUrl: snapshot?.dataUrl,
+      screenshotMeta: snapshot?.meta,
     });
 
     // Re-evaluate challenge avoiding all rejected answers
@@ -459,10 +614,27 @@ export function DuolingoSimulator({
     challenge,
     settings.direction,
     settings.aiFallback,
+    settings.captureScreenshotOnDislike,
+    isStageDark,
     localSuggestion,
     onRemoveLearnedPair,
     onRecordFeedback,
   ]);
+
+  const handleSubmitCorrectAnswer = useCallback(
+    (correctAnswer: string) => {
+      const clean = correctAnswer.trim();
+      if (!clean) return;
+      setUserCorrectAnswer(clean);
+      onSubmitUserCorrection?.({
+        challenge,
+        suggestedAnswer: activeSuggestion.primaryAnswer,
+        source: activeSuggestion.sourceLabel,
+        correctAnswer: clean,
+      });
+    },
+    [challenge, activeSuggestion, onSubmitUserCorrection]
+  );
 
   // Interactive user answer states per challenge type
   const [textAnswer, setTextAnswer] = useState('');
@@ -654,6 +826,8 @@ export function DuolingoSimulator({
       reevaluating={reevaluating}
       onLike={handleLikeFeedback}
       onDislike={handleDislikeFeedback}
+      userCorrectAnswer={userCorrectAnswer || undefined}
+      onSubmitCorrectAnswer={handleSubmitCorrectAnswer}
       onOpenFeedbackReport={onOpenFeedbackReport}
       onTriggerAiFallback={() => runAiFallback(challenge)}
       onSaveToCustom={(en, it, note) => onAddCustomEntry(en, it, note)}

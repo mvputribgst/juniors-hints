@@ -15,7 +15,7 @@ import {
 
 export const CUSTOM_DICT_STORAGE_KEY = 'ponteduo_custom_lexicon_v1';
 export const LEARNED_DICT_STORAGE_KEY = 'juniors_hints_learned_lexicon_v1';
-const MAX_BACKUP_BYTES = 2_000_000;
+const MAX_BACKUP_BYTES = 8_000_000;
 const MAX_CUSTOM_ENTRIES = 2000;
 const MAX_LEARNED_ENTRIES = 5000;
 
@@ -34,12 +34,13 @@ export interface BackupPreferences {
   direction: DirectionMode;
   popupPosition?: PopupPositionMode;
   themeMode?: ThemeMode;
+  captureScreenshotOnDislike?: boolean;
   apiEndpoint?: string;
 }
 
 export interface JuniorsHintsBackupPayload {
   app: "Junior's Hints";
-  version: '1.3.0' | '1.8.0' | '1.9.0';
+  version: '1.3.0' | '1.8.0' | '1.9.0' | '2.0.0';
   exportedAt: string;
   preferences: BackupPreferences;
   customEntries: Array<{ en: string; it: string; note: string }>;
@@ -269,7 +270,7 @@ export function buildBackupPayload(params: {
 }): JuniorsHintsBackupPayload {
   return {
     app: "Junior's Hints",
-    version: '1.9.0',
+    version: '2.0.0',
     exportedAt: new Date().toISOString(),
     preferences: {
       autoSuggest: Boolean(params.preferences.autoSuggest),
@@ -288,6 +289,10 @@ export function buildBackupPayload(params: {
         'bottom-right'
       ),
       themeMode: sanitizeThemeMode(params.preferences.themeMode, 'auto'),
+      captureScreenshotOnDislike:
+        typeof params.preferences.captureScreenshotOnDislike === 'boolean'
+          ? params.preferences.captureScreenshotOnDislike
+          : true,
       ...(isSafeEndpointUrl(params.preferences.apiEndpoint)
         ? { apiEndpoint: params.preferences.apiEndpoint.trim() }
         : {}),
@@ -354,7 +359,7 @@ export function parseAndValidateBackupJson(rawText: string): ParsedBackupResult 
     return { valid: false, error: 'Berkas cadangan kosong.' };
   }
   if (rawText.length > MAX_BACKUP_BYTES) {
-    return { valid: false, error: 'Ukuran berkas cadangan melebihi batas 2 MB.' };
+    return { valid: false, error: 'Ukuran berkas cadangan melebihi batas 8 MB.' };
   }
 
   let parsed: unknown;
@@ -404,6 +409,9 @@ export function parseAndValidateBackupJson(rawText: string): ParsedBackupResult 
     }
     if (typeof p.themeMode === 'string') {
       preferences.themeMode = sanitizeThemeMode(p.themeMode);
+    }
+    if (typeof p.captureScreenshotOnDislike === 'boolean') {
+      preferences.captureScreenshotOnDislike = p.captureScreenshotOnDislike;
     }
     if (isSafeEndpointUrl(p.apiEndpoint)) {
       preferences.apiEndpoint = p.apiEndpoint.trim();

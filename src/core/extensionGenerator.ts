@@ -54,10 +54,10 @@ function buildManifestJson(apiOrigin: string): string {
     {
       manifest_version: 3,
       name: "Junior's Hints — Study Helper for Duolingo",
-      version: '1.9.0',
+      version: '2.0.0',
       description:
-        "Don't tell Duo. Membantu belajar bahasa Italia ↔ Inggris di Duolingo (termasuk Mode Story & Pasangkan Audio) dengan posisi popup fleksibel (pojok, geser, atau dinamis dekat soal), Dark Mode otomatis mengikuti web Duolingo, tombol Like/Dislike adaptif, Auto-Learn, & Fallback AI.",
-      permissions: ['storage', 'activeTab', 'clipboardWrite'],
+        "Don't tell Duo. Membantu belajar bahasa Italia ↔ Inggris di Duolingo (termasuk Mode Story & Pasangkan Audio) dengan posisi popup fleksibel, Dark Mode otomatis, tombol Like/Dislike adaptif, input koreksi jawaban benar, & screenshot otomatis saat Dislike.",
+      permissions: ['storage', 'tabs', 'activeTab', 'clipboardWrite'],
       host_permissions: hostPermissions,
       background: {
         service_worker: 'background.js',
@@ -94,7 +94,7 @@ function buildManifestJson(apiOrigin: string): string {
 }
 
 function buildBackgroundJs(defaultApiEndpoint: string): string {
-  return `// Junior's Hints MV3 Background Service Worker v1.8.0 (Don't tell Duo)
+  return `// Junior's Hints MV3 Background Service Worker v2.0.0 (Don't tell Duo)
 // 1) Mencoba server Gemini Fallback AI (/api/solve) dengan konteks Mode Story tanpa memicu error redirect CORS.
 // 2) Jika server preview belum dipublikasikan/butuh login, otomatis beralih ke cadangan terjemahan neural
 //    (Google Translate + sinonim bilingual, lalu MyMemory tersaring sebagai cadangan kedua) untuk
@@ -286,6 +286,12 @@ const STORY_SYNONYM_GROUPS = {
   __new: ['nuovo', 'nuova', 'nuovi', 'nuove', 'new'],
   __old: ['vecchio', 'vecchia', 'vecchi', 'old', 'broken', 'rotto', 'rotta'],
   __closed: ['chiuso', 'chiusa', 'closed', 'close'],
+  __device: ['tablet', 'telefono', 'cellulare', 'computer', 'dispositivo', 'oggetto', 'cosa', 'device', 'object', 'thing', 'phone'],
+  __use: ['usare', 'utilizzare', 'usa', 'uso', 'usato', 'use', 'using', 'used'],
+  __only: ['solo', 'soltanto', 'unicamente', 'only', 'just'],
+  __want: ['volere', 'voleva', 'voglio', 'vuole', 'pensare', 'pensavo', 'pensava', 'desiderare', 'want', 'wanted', 'wants', 'thought'],
+  __read: ['leggere', 'legge', 'letto', 'read', 'reading'],
+  __plan: ['piano', 'progetto', 'plan', 'project', 'pagine', 'pages', 'lungo', 'long'],
 };
 
 const STORY_WORD_TO_CONCEPTS = new Map();
@@ -358,11 +364,15 @@ function scoreStoryChoiceAgainstContext(question, choices, contextLines, extraCh
 
   const posContextWeights = new Map();
   const negContextWeights = new Map();
+  const lastLinePosFeatures = new Set();
   lines.forEach((line, idx) => {
-    const recencyWeight = idx >= lines.length - 2 ? 2 : 1;
+    const isLast = idx === lines.length - 1;
+    const isSecondLast = idx === lines.length - 2;
+    const recencyWeight = isLast ? 3.0 : isSecondLast ? 1.8 : 1.0;
     const feats = extractStoryFeaturesWithNegation(line);
     for (const feat of feats.positive) {
       posContextWeights.set(feat, Math.max(posContextWeights.get(feat) || 0, recencyWeight));
+      if (isLast) lastLinePosFeatures.add(feat);
     }
     for (const feat of feats.negated) {
       negContextWeights.set(feat, Math.max(negContextWeights.get(feat) || 0, recencyWeight));
@@ -418,11 +428,13 @@ function scoreStoryChoiceAgainstContext(question, choices, contextLines, extraCh
     }
 
     let score = 0;
+    let lastLineHits = 0;
+    const matchedLastConcepts = new Set();
     for (const feat of pos) {
       const df = featureDf.get(feat) || 1;
       const idfFactor = df >= 2 ? 0.35 : 1;
       const qFactor = questionFeatures.has(feat) ? 0.35 : 1;
-      const conceptBoost = feat.startsWith('__') ? 1.25 : 1;
+      const conceptBoost = feat.startsWith('__') ? 1.3 : 1;
       const posW = lookupFeatureWeight(feat, posContextWeights);
       const negW = lookupFeatureWeight(feat, negContextWeights);
 
@@ -430,7 +442,17 @@ function scoreStoryChoiceAgainstContext(question, choices, contextLines, extraCh
         score -= negW * 1.4 * idfFactor * conceptBoost;
       } else if (posW > 0) {
         score += posW * 1.5 * idfFactor * qFactor * conceptBoost;
+        if (lastLinePosFeatures.has(feat)) {
+          const baseKey = feat.startsWith('__') ? feat : 'w:' + feat;
+          if (!matchedLastConcepts.has(baseKey)) {
+            matchedLastConcepts.add(baseKey);
+            lastLineHits += 1;
+          }
+        }
       }
+    }
+    if (lastLineHits >= 2) {
+      score += 2.2 * (lastLineHits - 1);
     }
 
     for (const feat of neg) {
@@ -607,28 +629,83 @@ function extractMissingBlankParts(fullTranslation, blankTemplate) {
   };
 }
 
+function normalizeCognateSkeleton(word) {
+  return normalizeText(word)
+    .replace(/ph/g, 'f')
+    .replace(/^ex/, 'es')
+    .replace(/tion$/g, 'zion')
+    .replace(/th/g, 't')
+    .replace(/y/g, 'i')
+    .replace(/([a-z])\\1+/g, '$1');
+}
+
 function cognateSimilarityScore(a, b) {
   const na = normalizeText(a);
   const nb = normalizeText(b);
   if (!na || !nb) return 0;
   if (na === nb) return 55;
-  const minLen = Math.min(na.length, nb.length);
-  const maxLen = Math.max(na.length, nb.length);
-  if (minLen < 4 || maxLen - minLen > 3) return 0;
+  if (na.includes(' ') || nb.includes(' ')) return 0;
 
-  let prefix = 0;
-  while (prefix < minLen && na[prefix] === nb[prefix]) prefix += 1;
-  if (prefix >= 4 || (prefix >= 3 && prefix / maxLen >= 0.55)) {
-    return Math.round(35 + (prefix / maxLen) * 25);
+  const pairs = [
+    [na, nb],
+    [normalizeCognateSkeleton(na), normalizeCognateSkeleton(nb)],
+  ];
+  let best = 0;
+  for (const [sa, sb] of pairs) {
+    const minLen = Math.min(sa.length, sb.length);
+    const maxLen = Math.max(sa.length, sb.length);
+    if (minLen < 4 || maxLen - minLen > 4) continue;
+    let prefix = 0;
+    while (prefix < minLen && sa[prefix] === sb[prefix]) prefix += 1;
+    if (prefix >= 4 && prefix / maxLen >= 0.5) {
+      best = Math.max(best, Math.round(36 + (prefix / maxLen) * 24));
+    }
   }
-  return 0;
+  return best;
 }
 
-function matchPairsBipartite(leftColumn, rightColumn, forwardPerLeft, reversePerRight) {
+function scoreColumnLanguageBg(words) {
+  let en = 0;
+  let it = 0;
+  for (const raw of words || []) {
+    const clean = cleanChoiceText(raw);
+    if (!clean) continue;
+    const norm = normalizeText(clean);
+    if (!norm) continue;
+    if (/[àèéìòù]/.test(clean.toLowerCase())) it += 4;
+    if (/\\b(the|to|of|with|for|from|and|or|in|my|your|our|their)\\b/.test(norm)) en += 3;
+    if (/\\b(il|lo|la|i|gli|le|un|una|uno|di|del|della|per|con|che|non)\\b/.test(norm)) it += 3;
+    if (/[kwxyj]/.test(norm)) en += 2.5;
+    if (/(th|sh|wh|gh|ph|ck|ight|ough)/.test(norm)) en += 2.5;
+    if (/(gli|gn|zz|sc[ei]|cch|ggh)/.test(norm)) it += 2.5;
+    for (const tok of norm.split(/\\s+/)) {
+      if (tok.length < 3) continue;
+      if (/(zione|zioni|mente|aggio|ezza|ismo|ista|abile|ibile|erno|erna|orso|orsa|ale|ali|ica|ico|iche|ichi|ato|ata|ati|ate|uto|uta|ito|ita|ore|ori|are|ere|ire|esa|eso|esi)$/.test(tok)) {
+        it += 2.2;
+      }
+      if (/(ing|ed|tion|sion|ment|ness|less|ship|able|ible|ous|ful|ic|al|ex|st|nt|nd|er|or|ry|ly|se|ce)$/.test(tok)) {
+        en += 1.6;
+      }
+      if (tok.length >= 5 && /[aio]$/.test(tok)) it += 0.8;
+      else if (tok.length >= 5 && /[bcdfghklmnpqrstvwxyz]$/.test(tok)) en += 1.1;
+    }
+  }
+  return { en, it };
+}
+
+function detectMatchPairsDirectionBg(leftColumn, rightColumn) {
+  const left = scoreColumnLanguageBg(leftColumn);
+  const right = scoreColumnLanguageBg(rightColumn);
+  const enToItScore = left.en - left.it + (right.it - right.en);
+  const itToEnScore = left.it - left.en + (right.en - right.it);
+  return enToItScore >= itToEnScore ? 'en-it' : 'it-en';
+}
+
+function matchPairsBipartiteWithMeta(leftColumn, rightColumn, forwardPerLeft, reversePerRight) {
   const leftClean = (leftColumn || []).map(cleanChoiceText).filter(Boolean);
   const rightClean = (rightColumn || []).map(cleanChoiceText).filter(Boolean);
   const count = Math.min(leftClean.length, rightClean.length);
-  if (count === 0) return [];
+  if (count === 0) return { pairs: [], matchedEdgeCount: 0, totalScore: 0 };
 
   const edges = [];
   for (let i = 0; i < leftClean.length; i++) {
@@ -652,7 +729,9 @@ function matchPairsBipartite(leftColumn, rightColumn, forwardPerLeft, reversePer
       } else if (score === 0 && cog >= 40) {
         score = cog;
       }
-      edges.push({ i, j, score });
+      if (score > 0) {
+        edges.push({ i, j, score });
+      }
     }
   }
 
@@ -660,6 +739,8 @@ function matchPairsBipartite(leftColumn, rightColumn, forwardPerLeft, reversePer
   const usedLeft = new Set();
   const usedRight = new Set();
   const assignments = new Map();
+  let matchedEdgeCount = 0;
+  let totalScore = 0;
 
   for (const edge of edges) {
     if (edge.score <= 0) break;
@@ -667,20 +748,17 @@ function matchPairsBipartite(leftColumn, rightColumn, forwardPerLeft, reversePer
     usedLeft.add(edge.i);
     usedRight.add(edge.j);
     assignments.set(edge.i, edge.j);
+    matchedEdgeCount += 1;
+    totalScore += edge.score;
   }
 
-  // Eliminasi pasangan terakhir yang tersisa
+  // Hanya eliminasi jika tepat 1 pasangan tersisa; jangan pernah memasangkan 0->0, 1->1 secara membabi buta!
   const remLeft = [];
   const remRight = [];
   for (let i = 0; i < leftClean.length; i++) if (!usedLeft.has(i)) remLeft.push(i);
   for (let j = 0; j < rightClean.length; j++) if (!usedRight.has(j)) remRight.push(j);
   if (remLeft.length === 1 && remRight.length === 1) {
     assignments.set(remLeft[0], remRight[0]);
-  } else if (remLeft.length > 0 && remRight.length > 0) {
-    const remCount = Math.min(remLeft.length, remRight.length);
-    for (let k = 0; k < remCount; k++) {
-      assignments.set(remLeft[k], remRight[k]);
-    }
   }
 
   const pairs = [];
@@ -690,16 +768,111 @@ function matchPairsBipartite(leftColumn, rightColumn, forwardPerLeft, reversePer
       pairs.push({ left: leftClean[i], right: rightClean[j] });
     }
   }
-  return pairs;
+  return { pairs, matchedEdgeCount, totalScore };
+}
+
+function matchPairsBipartite(leftColumn, rightColumn, forwardPerLeft, reversePerRight) {
+  return matchPairsBipartiteWithMeta(leftColumn, rightColumn, forwardPerLeft, reversePerRight).pairs;
+}
+
+function isEnglishVerbInflectionOf(baseToken, tileToken) {
+  const base = normTokenKey(baseToken);
+  const tile = normTokenKey(tileToken);
+  if (base.length < 3 || tile.length < 4 || base === tile) return null;
+  const baseNoE = base.endsWith('e') ? base.slice(0, -1) : base;
+  const doubled = base + base[base.length - 1];
+  if (
+    tile === base + 'ing' ||
+    (baseNoE.length >= 3 && tile === baseNoE + 'ing') ||
+    tile === doubled + 'ing'
+  ) {
+    return 'ing';
+  }
+  if (
+    tile === base + 'ed' ||
+    tile === base + 'd' ||
+    (baseNoE.length >= 3 && tile === baseNoE + 'ed') ||
+    tile === doubled + 'ed' ||
+    (base.endsWith('y') && tile === base.slice(0, -1) + 'ied')
+  ) {
+    return 'ed';
+  }
+  if (tile === base + 's' || tile === base + 'es') {
+    return 's';
+  }
+  return null;
+}
+
+function chooseAuxiliaryForSubject(prevToken, kind) {
+  const p = normTokenKey(prevToken);
+  if (kind === 'be') {
+    if (p === 'i') return ['am'];
+    if (['he', 'she', 'it', 'this', 'that'].includes(p)) return ['is'];
+    if (['you', 'we', 'they', 'these', 'those'].includes(p)) return ['are'];
+    return ['are', 'is'];
+  }
+  if (['he', 'she', 'it', 'this', 'that'].includes(p)) return ['has'];
+  if (['i', 'you', 'we', 'they', 'these', 'those'].includes(p)) return ['have'];
+  return ['has', 'have'];
+}
+
+function preprocessWordBankCandidate(candidateSentence, cleanTiles, sourcePrompt) {
+  const tileKeys = new Set(cleanTiles.map((t) => normTokenKey(t)));
+  let working = String(candidateSentence || '').trim();
+  const promptStr = String(sourcePrompt || '');
+
+  const isSecondoTe =
+    /\\bsecondo\\s+te\\b/i.test(promptStr) || /^in\\s+your\\s+opinion\\b/i.test(working);
+  if (
+    isSecondoTe &&
+    !tileKeys.has('opinion') &&
+    tileKeys.has('do') &&
+    tileKeys.has('you') &&
+    tileKeys.has('think')
+  ) {
+    working = working.replace(/^in\\s+your\\s+opinion\\s*,?\\s*/i, 'Do you think ');
+    working = working.replace(
+      /^(Do you think)\\s+(are|is|am|was|were|can|will|should)\\s+((?:the|a|an|this|that|these|those|my|your|his|her|our|their)\\s+[A-Za-zÀ-ÿ'-]+|[A-Za-zÀ-ÿ'-]+)\\s+/i,
+      '$1 $3 $2 '
+    );
+  }
+
+  const isSecondoMe =
+    /\\bsecondo\\s+me\\b/i.test(promptStr) || /^in\\s+my\\s+opinion\\b/i.test(working);
+  if (
+    isSecondoMe &&
+    !tileKeys.has('opinion') &&
+    tileKeys.has('i') &&
+    tileKeys.has('think')
+  ) {
+    working = working.replace(/^in\\s+my\\s+opinion\\s*,?\\s*/i, 'I think ');
+  }
+
+  if (
+    /^\\s*did\\s+(i|you|we|they|he|she|it)\\b/i.test(working) &&
+    !tileKeys.has('did') &&
+    (tileKeys.has('have') || tileKeys.has('has'))
+  ) {
+    working = working.replace(/^\\s*did\\s+(he|she|it)\\b/i, 'Has $1');
+    working = working.replace(/^\\s*did\\s+(i|you|we|they)\\b/i, 'Have $1');
+  }
+
+  return working;
 }
 
 function alignWordBankToTiles(candidateSentence, wordBank, sourcePrompt, reversePerTile) {
   const cleanTiles = (wordBank || []).map((t) => String(t || '').trim()).filter(Boolean);
-  if (cleanTiles.length === 0 || !candidateSentence.trim()) {
+  if (cleanTiles.length === 0 || !String(candidateSentence || '').trim()) {
     return { wordOrder: [], fullyMatched: false, unmatchedCount: 1 };
   }
 
-  const rawTokens = candidateSentence
+  const preparedSentence = preprocessWordBankCandidate(
+    candidateSentence,
+    cleanTiles,
+    sourcePrompt
+  );
+
+  const rawTokens = preparedSentence
     .replace(/[’‘\`]/g, "'")
     .replace(/[.,!?;:"()]/g, ' ')
     .trim()
@@ -714,6 +887,7 @@ function alignWordBankToTiles(candidateSentence, wordBank, sourcePrompt, reverse
     let matchedIdx = cleanTiles.findIndex(
       (tile, idx) => !usedIndices.has(idx) && looseEqual(tile, tok)
     );
+    let inflectedAs = null;
 
     if (matchedIdx === -1 && t + 1 < rawTokens.length) {
       const merged = tok + "'" + rawTokens[t + 1];
@@ -739,11 +913,99 @@ function alignWordBankToTiles(candidateSentence, wordBank, sourcePrompt, reverse
       }
     }
 
+    if (matchedIdx === -1) {
+      for (let idx = 0; idx < cleanTiles.length; idx++) {
+        if (usedIndices.has(idx)) continue;
+        const kind = isEnglishVerbInflectionOf(tok, cleanTiles[idx]);
+        if (kind) {
+          matchedIdx = idx;
+          inflectedAs = kind;
+          break;
+        }
+      }
+    }
+
     if (matchedIdx !== -1) {
       usedIndices.add(matchedIdx);
-      slots.push({ tileIdx: matchedIdx, origToken: tok });
+      slots.push({ tileIdx: matchedIdx, origToken: tok, inflectedAs });
     } else {
       slots.push({ tileIdx: null, origToken: tok });
+    }
+  }
+
+  for (let i = 0; i < slots.length; i++) {
+    const slot = slots[i];
+    if (slot.inflectedAs === 'ing' && slot.tileIdx !== null && i > 0) {
+      const prev = slots[i - 1];
+      const prevWord = prev.tileIdx !== null ? cleanTiles[prev.tileIdx] : prev.origToken;
+      const prevNorm = normTokenKey(prevWord);
+      if (!['am', 'is', 'are', 'was', 'were', 'be', 'been'].includes(prevNorm)) {
+        const preferredAux = chooseAuxiliaryForSubject(prevWord, 'be');
+        let auxIdx = -1;
+        for (const aux of preferredAux) {
+          auxIdx = cleanTiles.findIndex(
+            (tile, idx) => !usedIndices.has(idx) && normTokenKey(tile) === aux
+          );
+          if (auxIdx !== -1) break;
+        }
+        if (auxIdx !== -1) {
+          usedIndices.add(auxIdx);
+          slots.splice(i, 0, { tileIdx: auxIdx, origToken: cleanTiles[auxIdx] });
+          i += 1;
+        }
+      }
+    }
+  }
+
+  const promptStr = String(sourcePrompt || '');
+  const promptHasPassatoProssimo =
+    /\\b(ho|hai|ha|abbiamo|avete|hanno)\\s+(?:gi[aà]\\s+)?[a-zà-ÿ]{3,}(to|ta|ti|te|so|sa|si|se|tto|sto|nto)\\b/i.test(
+      promptStr
+    );
+  const alreadyHasPerfectAux = slots.some(
+    (s) =>
+      s.tileIdx !== null &&
+      ['has', 'have', 'had', 'did'].includes(normTokenKey(cleanTiles[s.tileIdx]))
+  );
+  if (promptHasPassatoProssimo && !alreadyHasPerfectAux && slots.length >= 2) {
+    const subjSlot = slots[0];
+    const verbSlot = slots[1];
+    if (subjSlot.tileIdx !== null && verbSlot.tileIdx !== null) {
+      const subjWord = cleanTiles[subjSlot.tileIdx];
+      const verbNorm = normTokenKey(cleanTiles[verbSlot.tileIdx]);
+      const looksParticiple =
+        /(ed|en|wn|nt|pt|lt|de|id|ht|st)$/.test(verbNorm) ||
+        ['been', 'done', 'gone', 'seen', 'made', 'had', 'said', 'read', 'bought', 'found', 'given', 'taken', 'written', 'spoken', 'broken', 'chosen', 'built', 'sent', 'spent', 'left', 'kept', 'lost', 'met', 'paid', 'put', 'sold', 'told', 'thought', 'understood'].includes(
+          verbNorm
+        );
+      if (looksParticiple) {
+        const preferredAux = chooseAuxiliaryForSubject(subjWord, 'have');
+        let auxIdx = -1;
+        for (const aux of preferredAux) {
+          auxIdx = cleanTiles.findIndex(
+            (tile, idx) => !usedIndices.has(idx) && normTokenKey(tile) === aux
+          );
+          if (auxIdx !== -1) break;
+        }
+        if (auxIdx !== -1) {
+          usedIndices.add(auxIdx);
+          slots.splice(1, 0, { tileIdx: auxIdx, origToken: cleanTiles[auxIdx] });
+        }
+      }
+    }
+  }
+
+  const promptStartsWithItDefinite = /^\\s*(il|lo|la|i|gli|le|l')\\b/i.test(promptStr);
+  if (promptStartsWithItDefinite && slots.length > 0 && slots[0].tileIdx !== null) {
+    const firstNorm = normTokenKey(cleanTiles[slots[0].tileIdx]);
+    if (!['the', 'a', 'an', 'my', 'your', 'his', 'her', 'our', 'their', 'this', 'that', 'these', 'those'].includes(firstNorm)) {
+      const theIdx = cleanTiles.findIndex(
+        (tile, idx) => !usedIndices.has(idx) && normTokenKey(tile) === 'the'
+      );
+      if (theIdx !== -1) {
+        usedIndices.add(theIdx);
+        slots.unshift({ tileIdx: theIdx, origToken: cleanTiles[theIdx] });
+      }
     }
   }
 
@@ -861,7 +1123,7 @@ async function fetchGoogleTranslateCandidates(text, sl, tl, signal) {
     encodeURIComponent(sl) +
     '&tl=' +
     encodeURIComponent(tl) +
-    '&dt=t&dt=bd&q=' +
+    '&dt=t&dt=bd&dt=at&q=' +
     encodeURIComponent(clean);
 
   try {
@@ -878,11 +1140,38 @@ async function fetchGoogleTranslateCandidates(text, sl, tl, signal) {
       if (sentence) out.push(sentence);
     }
 
-    // Kamus bilingual (sinonim: mis. treatment -> trattamento, cura; radiator -> radiatore, termosifone)
+    // Alternatif kalimat penuh dari dt=at (json[5]): sangat membantu Susun Kata dengan tense/frasa berbeda
+    if (Array.isArray(json) && Array.isArray(json[5])) {
+      const altSegments = json[5]
+        .map((seg) =>
+          Array.isArray(seg) && Array.isArray(seg[2])
+            ? seg[2]
+                .map((opt) => (Array.isArray(opt) && typeof opt[0] === 'string' ? opt[0].trim() : ''))
+                .filter(Boolean)
+            : []
+        )
+        .filter((arr) => arr.length > 0);
+      if (altSegments.length === 1) {
+        for (const alt of altSegments[0].slice(0, 6)) {
+          if (alt) out.push(alt);
+        }
+      } else if (altSegments.length > 1) {
+        for (let altIdx = 1; altIdx <= 3; altIdx++) {
+          const joined = altSegments
+            .map((segAlts) => segAlts[Math.min(altIdx, segAlts.length - 1)] || segAlts[0] || '')
+            .join(' ')
+            .replace(/\\s+([.,!?;:])/g, '$1')
+            .trim();
+          if (joined) out.push(joined);
+        }
+      }
+    }
+
+    // Kamus bilingual (sinonim: mis. treatment -> trattamento, cura; astonished -> stupefatto, stupito)
     if (Array.isArray(json) && Array.isArray(json[1])) {
       for (const group of json[1]) {
         if (Array.isArray(group) && Array.isArray(group[1])) {
-          for (const syn of group[1].slice(0, 8)) {
+          for (const syn of group[1].slice(0, 10)) {
             if (typeof syn === 'string' && syn.trim()) {
               out.push(syn.trim());
             }
@@ -975,11 +1264,31 @@ async function queryPublicTranslationFallback(payload) {
     ) {
       const leftClean = payload.leftColumn.map(cleanChoiceText).filter(Boolean).slice(0, 10);
       const rightClean = payload.rightColumn.map(cleanChoiceText).filter(Boolean).slice(0, 10);
-      const [forwardLists, reverseLists] = await Promise.all([
-        Promise.all(leftClean.map((w) => fetchOnlineCandidates(w, direction, controller.signal))),
-        Promise.all(rightClean.map((w) => fetchOnlineCandidates(w, reverseDir, controller.signal))),
-      ]);
-      const matchedPairs = matchPairsBipartite(leftClean, rightClean, forwardLists, reverseLists);
+      const initialDir = detectMatchPairsDirectionBg(leftClean, rightClean);
+      const initialRevDir = initialDir === 'it-en' ? 'en-it' : 'it-en';
+
+      async function evaluatePairsForDir(dir, revDir) {
+        const [forwardLists, reverseLists] = await Promise.all([
+          Promise.all(leftClean.map((w) => fetchOnlineCandidates(w, dir, controller.signal))),
+          Promise.all(rightClean.map((w) => fetchOnlineCandidates(w, revDir, controller.signal))),
+        ]);
+        return matchPairsBipartiteWithMeta(leftClean, rightClean, forwardLists, reverseLists);
+      }
+
+      let bestMatch = await evaluatePairsForDir(initialDir, initialRevDir);
+      const minExpected = Math.max(1, Math.ceil(Math.min(leftClean.length, rightClean.length) / 2));
+      if (bestMatch.matchedEdgeCount < minExpected) {
+        const oppMatch = await evaluatePairsForDir(initialRevDir, initialDir);
+        if (
+          oppMatch.matchedEdgeCount > bestMatch.matchedEdgeCount ||
+          (oppMatch.matchedEdgeCount === bestMatch.matchedEdgeCount &&
+            oppMatch.totalScore > bestMatch.totalScore)
+        ) {
+          bestMatch = oppMatch;
+        }
+      }
+
+      const matchedPairs = bestMatch.pairs;
       if (matchedPairs.length === 0) return null;
       return {
         ok: true,
@@ -1233,41 +1542,48 @@ async function queryPublicTranslationFallback(payload) {
       }
     }
 
-    // 3. Susun Kata (word_bank): kunci jawaban agar hanya memakai kepingan kata di layar (hindari jawaban ditolak)
+    // 3. Susun Kata (word_bank): uji semua alternatif kalimat terhadap kepingan kata di layar & pilih cakupan tertinggi
     if (cleanWordBank.length > 0 && forwardCandidates.length > 0) {
       const candidatePool = nonRejectedForward.length > 0 ? nonRejectedForward : forwardCandidates;
       let chosenAlign = null;
       let chosenSourceText = mainText;
+      let chosenRank = -1;
+      let cachedReversePerTile = null;
 
-      for (const candText of candidatePool.slice(0, 4)) {
+      for (const candText of candidatePool.slice(0, 6)) {
         let bestAlign = alignWordBankToTiles(candText, cleanWordBank, prompt, []);
         if (!bestAlign.fullyMatched) {
-          const unusedIndices = [];
-          for (let i = 0; i < cleanWordBank.length; i++) {
-            if (!bestAlign.usedIndices || !bestAlign.usedIndices.has(i)) {
-              unusedIndices.push(i);
-            }
+          if (!cachedReversePerTile) {
+            cachedReversePerTile = new Array(cleanWordBank.length).fill(null).map(() => []);
+            await Promise.all(
+              cleanWordBank.slice(0, 14).map(async (tileText, tileIdx) => {
+                cachedReversePerTile[tileIdx] = await fetchOnlineCandidates(
+                  tileText,
+                  reverseDir,
+                  controller.signal
+                );
+              })
+            );
           }
-          const reversePerTile = new Array(cleanWordBank.length).fill(null).map(() => []);
-          await Promise.all(
-            unusedIndices.slice(0, 12).map(async (tileIdx) => {
-              reversePerTile[tileIdx] = await fetchOnlineCandidates(
-                cleanWordBank[tileIdx],
-                reverseDir,
-                controller.signal
-              );
-            })
-          );
-          bestAlign = alignWordBankToTiles(candText, cleanWordBank, prompt, reversePerTile);
+          bestAlign = alignWordBankToTiles(candText, cleanWordBank, prompt, cachedReversePerTile);
         }
         const orderedCandidate = bestAlign.wordOrder.join(' ');
         if (
           bestAlign.wordOrder.length > 0 &&
           !isRejectedAnswer(orderedCandidate, rejectedList)
         ) {
-          chosenAlign = bestAlign;
-          chosenSourceText = candText;
-          break;
+          const rank =
+            (bestAlign.fullyMatched ? 1000 : 0) +
+            bestAlign.wordOrder.length * 10 -
+            (bestAlign.unmatchedCount || 0) * 25;
+          if (rank > chosenRank) {
+            chosenRank = rank;
+            chosenAlign = bestAlign;
+            chosenSourceText = candText;
+          }
+          if (bestAlign.fullyMatched && bestAlign.wordOrder.length >= 2) {
+            break;
+          }
         }
       }
 
@@ -1313,14 +1629,30 @@ async function queryPublicTranslationFallback(payload) {
           }
         }
       }
+      // Jika pencocokan arti balik langsung belum tembus, bandingkan juga lewat stem/kognat terhadap kandidat forward
+      if (!bestReverse) {
+        for (let i = 0; i < cleanChoices.length; i++) {
+          if (isRejectedAnswer(cleanChoices[i], rejectedList)) continue;
+          let bestCog = 0;
+          for (const fc of forwardCandidates.slice(0, 10)) {
+            bestCog = Math.max(bestCog, cognateSimilarityScore(fc, cleanChoices[i]));
+          }
+          const revCandidates = reverseLists[i] || [];
+          for (const rev of revCandidates) {
+            bestCog = Math.max(bestCog, cognateSimilarityScore(rev, prompt));
+          }
+          if (bestCog >= 46 && (!bestReverse || bestCog > bestReverse.score)) {
+            bestReverse = { index: i, text: cleanChoices[i], score: bestCog, rev: '' };
+          }
+        }
+      }
       if (bestReverse) {
         matchedChoice = bestReverse;
         matchedViaReverse = true;
       }
     }
 
-    // Saat evaluasi ulang (Dislike) pada pilihan ganda, jika skor standar belum menangkap alternatif,
-    // pilih opsi tersisa yang belum ditolak dan memiliki kemiripan terbaik.
+    // Saat evaluasi ulang (Dislike) pada pilihan ganda, pilih opsi tersisa yang belum ditolak.
     if (!matchedChoice && retryAttempt > 0 && cleanChoices.length > 0) {
       const remainingIdx = cleanChoices.findIndex((c) => !isRejectedAnswer(c, rejectedList));
       if (remainingIdx >= 0) {
@@ -1544,13 +1876,36 @@ async function handleAiSolve(payload, overrideEndpoint) {
 }
 
 if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
-  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (!message) return false;
     if (message.type === 'OPEN_OPTIONS') {
       if (chrome.runtime.openOptionsPage) {
         chrome.runtime.openOptionsPage();
       }
       sendResponse({ ok: true });
+      return false;
+    }
+    if (message.type === 'CAPTURE_TAB_SCREENSHOT') {
+      const winId = sender && sender.tab ? sender.tab.windowId : undefined;
+      if (chrome.tabs && typeof chrome.tabs.captureVisibleTab === 'function') {
+        try {
+          chrome.tabs.captureVisibleTab(winId, { format: 'jpeg', quality: 55 }, (dataUrl) => {
+            if (chrome.runtime.lastError || !dataUrl) {
+              sendResponse({
+                ok: false,
+                error: chrome.runtime.lastError ? chrome.runtime.lastError.message : 'capture_failed',
+              });
+              return;
+            }
+            sendResponse({ ok: true, dataUrl });
+          });
+          return true;
+        } catch (err) {
+          sendResponse({ ok: false, error: String(err && err.message ? err.message : err) });
+          return false;
+        }
+      }
+      sendResponse({ ok: false, error: 'capture_unsupported' });
       return false;
     }
     if (message.type !== 'AI_SOLVE' || !message.payload) {
@@ -2287,6 +2642,12 @@ window.JuniorsHintsDict = (() => {
     __new: ['nuovo','nuova','nuovi','nuove','new'],
     __old: ['vecchio','vecchia','vecchi','old','broken','rotto','rotta'],
     __closed: ['chiuso','chiusa','closed','close'],
+    __device: ['tablet','telefono','cellulare','computer','dispositivo','oggetto','cosa','device','object','thing','phone'],
+    __use: ['usare','utilizzare','usa','uso','usato','use','using','used'],
+    __only: ['solo','soltanto','unicamente','only','just'],
+    __want: ['volere','voleva','voglio','vuole','pensare','pensavo','pensava','desiderare','want','wanted','wants','thought'],
+    __read: ['leggere','legge','letto','read','reading'],
+    __plan: ['piano','progetto','plan','project','pagine','pages','lungo','long'],
   };
 
   const STORY_WORD_TO_CONCEPTS = new Map();
@@ -2359,11 +2720,15 @@ window.JuniorsHintsDict = (() => {
 
     const posContextWeights = new Map();
     const negContextWeights = new Map();
+    const lastLinePosFeatures = new Set();
     lines.forEach((line, idx) => {
-      const recencyWeight = idx >= lines.length - 2 ? 2 : 1;
+      const isLast = idx === lines.length - 1;
+      const isSecondLast = idx === lines.length - 2;
+      const recencyWeight = isLast ? 3.0 : isSecondLast ? 1.8 : 1.0;
       const feats = extractStoryFeaturesWithNegation(line);
       for (const feat of feats.positive) {
         posContextWeights.set(feat, Math.max(posContextWeights.get(feat) || 0, recencyWeight));
+        if (isLast) lastLinePosFeatures.add(feat);
       }
       for (const feat of feats.negated) {
         negContextWeights.set(feat, Math.max(negContextWeights.get(feat) || 0, recencyWeight));
@@ -2419,11 +2784,13 @@ window.JuniorsHintsDict = (() => {
       }
 
       let score = 0;
+      let lastLineHits = 0;
+      const matchedLastConcepts = new Set();
       for (const feat of pos) {
         const df = featureDf.get(feat) || 1;
         const idfFactor = df >= 2 ? 0.35 : 1;
         const qFactor = questionFeatures.has(feat) ? 0.35 : 1;
-        const conceptBoost = feat.startsWith('__') ? 1.25 : 1;
+        const conceptBoost = feat.startsWith('__') ? 1.3 : 1;
         const posW = lookupFeatureWeight(feat, posContextWeights);
         const negW = lookupFeatureWeight(feat, negContextWeights);
 
@@ -2431,7 +2798,17 @@ window.JuniorsHintsDict = (() => {
           score -= negW * 1.4 * idfFactor * conceptBoost;
         } else if (posW > 0) {
           score += posW * 1.5 * idfFactor * qFactor * conceptBoost;
+          if (lastLinePosFeatures.has(feat)) {
+            const baseKey = feat.startsWith('__') ? feat : 'w:' + feat;
+            if (!matchedLastConcepts.has(baseKey)) {
+              matchedLastConcepts.add(baseKey);
+              lastLineHits += 1;
+            }
+          }
         }
+      }
+      if (lastLineHits >= 2) {
+        score += 2.2 * (lastLineHits - 1);
       }
 
       for (const feat of neg) {
@@ -2459,6 +2836,45 @@ window.JuniorsHintsDict = (() => {
     return top;
   }
 
+  function scoreColumnLangDict(words) {
+    let en = 0;
+    let it = 0;
+    for (const raw of words || []) {
+      const clean = cleanChoiceText(raw);
+      if (!clean) continue;
+      const norm = normalize(clean);
+      if (!norm) continue;
+      if (GLOSSARY_EN_IT[norm] && !GLOSSARY_IT_EN[norm]) en += 4;
+      if (GLOSSARY_IT_EN[norm] && !GLOSSARY_EN_IT[norm]) it += 4;
+      if (/[àèéìòù]/.test(clean.toLowerCase())) it += 4;
+      if (/\\b(the|to|of|with|for|from|and|or|in|my|your|our|their)\\b/.test(norm)) en += 3;
+      if (/\\b(il|lo|la|i|gli|le|un|una|uno|di|del|della|per|con|che|non)\\b/.test(norm)) it += 3;
+      if (/[kwxyj]/.test(norm)) en += 2.5;
+      if (/(th|sh|wh|gh|ph|ck|ight|ough)/.test(norm)) en += 2.5;
+      if (/(gli|gn|zz|sc[ei]|cch|ggh)/.test(norm)) it += 2.5;
+      for (const tok of norm.split(/\\s+/)) {
+        if (tok.length < 3) continue;
+        if (/(zione|zioni|mente|aggio|ezza|ismo|ista|abile|ibile|erno|erna|orso|orsa|ale|ali|ica|ico|iche|ichi|ato|ata|ati|ate|uto|uta|ito|ita|ore|ori|are|ere|ire|esa|eso|esi)$/.test(tok)) {
+          it += 2.2;
+        }
+        if (/(ing|ed|tion|sion|ment|ness|less|ship|able|ible|ous|ful|ic|al|ex|st|nt|nd|er|or|ry|ly|se|ce)$/.test(tok)) {
+          en += 1.6;
+        }
+        if (tok.length >= 5 && /[aio]$/.test(tok)) it += 0.8;
+        else if (tok.length >= 5 && /[bcdfghklmnpqrstvwxyz]$/.test(tok)) en += 1.1;
+      }
+    }
+    return { en, it };
+  }
+
+  function detectMatchPairsDirection(leftColumn, rightColumn) {
+    const left = scoreColumnLangDict(leftColumn);
+    const right = scoreColumnLangDict(rightColumn);
+    const enToItScore = left.en - left.it + (right.it - right.en);
+    const itToEnScore = left.it - left.en + (right.en - right.it);
+    return enToItScore >= itToEnScore ? 'en-it' : 'it-en';
+  }
+
   return {
     LEXICON,
     normalize,
@@ -2474,6 +2890,7 @@ window.JuniorsHintsDict = (() => {
     matchPairsLocally,
     translateWordListLocally,
     scoreStoryChoiceAgainstContext,
+    detectMatchPairsDirection,
     detectDirection,
   };
 })();
@@ -2481,13 +2898,14 @@ window.JuniorsHintsDict = (() => {
 }
 
 function buildContentJs(defaultApiEndpoint: string): string {
-  return `// Junior's Hints Content Script v1.9.0 (Don't tell Duo · Posisi Popup Dinamis/Geser, Dark Mode Otomatis Duolingo, Like/Dislike Adaptif, Mode Story & Audio Match)
+  return `// Junior's Hints Content Script v2.0.0 (Don't tell Duo · Koreksi Jawaban Benar, Screenshot Dislike Otomatis, Posisi Dinamis, Dark Mode Otomatis, & Like/Dislike 3x)
 (() => {
   const HOST_ID = 'juniors-hints-shadow-host';
   const DEFAULT_API_ENDPOINT = ${JSON.stringify(defaultApiEndpoint)};
-  const EXTENSION_VERSION = '1.9.0';
+  const EXTENSION_VERSION = '2.0.0';
   const MAX_LEARNED_ENTRIES = 5000;
   const MAX_FEEDBACK_LOGS = 500;
+  const MAX_SCREENSHOTS_STORED = 15;
   const MAX_DISLIKED_KEYS = 400;
   const MAX_DISLIKES = 3;
   const VALID_POSITIONS = new Set([
@@ -2521,6 +2939,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
     showGrammar: true,
     aiFallback: true,
     autoLearn: true,
+    captureScreenshotOnDislike: true,
     popupPosition: 'bottom-right',
     customPosition: null,
     themeMode: 'auto',
@@ -2539,6 +2958,8 @@ function buildContentJs(defaultApiEndpoint: string): string {
       vote: null,
       gaveUp: false,
       reevaluating: false,
+      userCorrectAnswer: '',
+      showCorrectionBox: false,
     },
   };
 
@@ -2550,6 +2971,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
     );
   }
 
+  // Kunci sesi bersifat independen terhadap arah bahasa agar percobaan Dislike ke-2/ke-3 tidak pernah ter-reset
   function makeFeedbackKey(detected) {
     if (!detected) return '';
     const normPrompt = window.JuniorsHintsDict.normalize(detected.promptText || '');
@@ -2559,8 +2981,6 @@ function buildContentJs(defaultApiEndpoint: string): string {
         : '';
     return (
       String(detected.type || 'unknown') +
-      '|' +
-      String(detected.resolvedDirection || 'en-it') +
       '|' +
       (normPrompt || window.JuniorsHintsDict.normalize(extra)).slice(0, 180)
     );
@@ -2599,9 +3019,109 @@ function buildContentJs(defaultApiEndpoint: string): string {
         vote: null,
         gaveUp: false,
         reevaluating: false,
+        userCorrectAnswer: '',
+        showCorrectionBox: false,
       };
     }
     return state.challengeSession;
+  }
+
+  function pruneOldScreenshotsInLogs(logs) {
+    let kept = 0;
+    return (Array.isArray(logs) ? logs : []).map((rec) => {
+      if (!rec || !rec.screenshotDataUrl) return rec;
+      if (kept < MAX_SCREENSHOTS_STORED) {
+        kept += 1;
+        return rec;
+      }
+      const copy = Object.assign({}, rec);
+      delete copy.screenshotDataUrl;
+      delete copy.screenshotMeta;
+      return copy;
+    });
+  }
+
+  function downscaleImageDataUrl(rawDataUrl, maxWidth, quality) {
+    return new Promise((resolve) => {
+      try {
+        const img = new Image();
+        img.onload = () => {
+          try {
+            const origW = img.naturalWidth || img.width || 1280;
+            const origH = img.naturalHeight || img.height || 720;
+            const scale = origW > maxWidth ? maxWidth / origW : 1;
+            const w = Math.max(1, Math.round(origW * scale));
+            const h = Math.max(1, Math.round(origH * scale));
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              resolve(null);
+              return;
+            }
+            ctx.drawImage(img, 0, 0, w, h);
+            const compressed = canvas.toDataURL('image/jpeg', quality);
+            if (!compressed || compressed.length > 250000) {
+              resolve(null);
+              return;
+            }
+            const sizeKB = Math.max(1, Math.round((compressed.length * 0.75) / 1024));
+            resolve({
+              dataUrl: compressed,
+              meta: {
+                width: w,
+                height: h,
+                sizeKB,
+                capturedAt: new Date().toISOString(),
+              },
+            });
+          } catch {
+            resolve(null);
+          }
+        };
+        img.onerror = () => resolve(null);
+        img.src = rawDataUrl;
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  function captureDownscaledScreenshot() {
+    if (!state.captureScreenshotOnDislike) return Promise.resolve(null);
+    if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.sendMessage) {
+      return Promise.resolve(null);
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          resolve(null);
+        }
+      }, 1600);
+      try {
+        chrome.runtime.sendMessage({ type: 'CAPTURE_TAB_SCREENSHOT' }, async (resp) => {
+          clearTimeout(timer);
+          if (settled) return;
+          if (chrome.runtime.lastError || !resp || !resp.ok || !resp.dataUrl) {
+            settled = true;
+            resolve(null);
+            return;
+          }
+          const resized = await downscaleImageDataUrl(resp.dataUrl, 960, 0.52);
+          settled = true;
+          resolve(resized);
+        });
+      } catch {
+        clearTimeout(timer);
+        if (!settled) {
+          settled = true;
+          resolve(null);
+        }
+      }
+    });
   }
 
   function removeLearnedEntry(promptText, wrongAnswer, resolvedDirection) {
@@ -2695,7 +3215,8 @@ function buildContentJs(defaultApiEndpoint: string): string {
     return parts.join(' | ').slice(0, 320);
   }
 
-  function persistFeedbackData(detected, vote, attemptNumber, gaveUp, rejectedList) {
+  function persistFeedbackData(detected, vote, attemptNumber, gaveUp, rejectedList, extra) {
+    const extraInfo = extra || {};
     const fbKey = makeFeedbackKey(detected);
     const suggestedAnswer = String(
       (detected && (detected.answer || detected.storyHintSummary)) || ''
@@ -2759,8 +3280,19 @@ function buildContentJs(defaultApiEndpoint: string): string {
     if (detected && Array.isArray(detected.storyContext) && detected.storyContext.length > 0) {
       record.storyContext = detected.storyContext.slice(-8);
     }
+    if (typeof extraInfo.userCorrectAnswer === 'string' && extraInfo.userCorrectAnswer.trim()) {
+      record.userCorrectAnswer = extraInfo.userCorrectAnswer.trim().slice(0, 400);
+    }
+    if (typeof extraInfo.screenshotDataUrl === 'string' && extraInfo.screenshotDataUrl.startsWith('data:image/')) {
+      record.screenshotDataUrl = extraInfo.screenshotDataUrl;
+      if (extraInfo.screenshotMeta) {
+        record.screenshotMeta = extraInfo.screenshotMeta;
+      }
+    }
 
-    state.feedbackLogs = [record, ...state.feedbackLogs].slice(0, MAX_FEEDBACK_LOGS);
+    state.feedbackLogs = pruneOldScreenshotsInLogs(
+      [record, ...state.feedbackLogs].slice(0, MAX_FEEDBACK_LOGS)
+    );
 
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
       chrome.storage.local.set({
@@ -2769,6 +3301,77 @@ function buildContentJs(defaultApiEndpoint: string): string {
       });
     }
     return { record, domSnapshot };
+  }
+
+  function handleUserCorrectionSubmit(data, rawCorrectAnswer) {
+    const cleanCorrect = String(rawCorrectAnswer || '').trim().slice(0, 400);
+    if (!data || !cleanCorrect) return;
+    const fbKey = makeFeedbackKey(data);
+    const session = ensureChallengeSession(fbKey);
+
+    const wrongAnswer = String(data.answer || data.storyHintSummary || '').trim();
+    if (wrongAnswer && !window.JuniorsHintsDict.isRejectedAnswer(wrongAnswer, session.rejectedAnswers)) {
+      session.rejectedAnswers = [...session.rejectedAnswers, wrongAnswer].slice(-12);
+    }
+
+    // Perbarui log terbaru yang cocok dengan soal ini agar analisis punya kunci jawaban benar dari pengguna
+    const matchIdx = state.feedbackLogs.findIndex((rec) => {
+      const recKey = makeFeedbackKey({
+        type: rec.challengeType,
+        promptText: rec.promptText,
+        leftColumn: rec.leftColumn,
+      });
+      return recKey === fbKey;
+    });
+
+    if (matchIdx !== -1) {
+      const updated = Object.assign({}, state.feedbackLogs[matchIdx], {
+        userCorrectAnswer: cleanCorrect,
+      });
+      const nextLogs = [...state.feedbackLogs];
+      nextLogs[matchIdx] = updated;
+      state.feedbackLogs = nextLogs;
+      if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+        chrome.storage.local.set({ feedbackLogs: state.feedbackLogs });
+      }
+    } else {
+      persistFeedbackData(
+        data,
+        'dislike',
+        Math.max(1, session.dislikeCount || 1),
+        Boolean(session.gaveUp),
+        session.rejectedAnswers,
+        { userCorrectAnswer: cleanCorrect }
+      );
+    }
+
+    // Hapus pasangan salah & pelajari jawaban benar dari pengguna ke Auto-Learn
+    if (wrongAnswer && wrongAnswer !== cleanCorrect) {
+      removeLearnedEntry(data.promptText, wrongAnswer, data.resolvedDirection);
+    }
+    if (
+      state.autoLearn &&
+      data.type !== 'match_pairs' &&
+      data.type !== 'listen_match' &&
+      data.type !== 'story_mode' &&
+      data.promptText
+    ) {
+      persistLearnedEntry(
+        data.promptText,
+        cleanCorrect,
+        'Koreksi jawaban benar dari pengguna (Auto-Learn).',
+        data.resolvedDirection
+      );
+    }
+
+    session.userCorrectAnswer = cleanCorrect;
+    session.showCorrectionBox = false;
+
+    renderPopup(data, {
+      gaveUp: session.gaveUp,
+      dislikeCount: session.dislikeCount,
+      feedbackMsg: 'Koreksi disimpan ke log & Auto-Learn!',
+    });
   }
 
   function persistLearnedEntry(promptText, answer, note, resolvedDirection) {
@@ -2820,6 +3423,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
           showGrammar: true,
           aiFallback: true,
           autoLearn: true,
+          captureScreenshotOnDislike: true,
           popupPosition: 'bottom-right',
           customPosition: null,
           themeMode: 'auto',
@@ -2835,6 +3439,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
           state.showGrammar = Boolean(res.showGrammar);
           state.aiFallback = Boolean(res.aiFallback);
           state.autoLearn = res.autoLearn !== false;
+          state.captureScreenshotOnDislike = res.captureScreenshotOnDislike !== false;
           state.popupPosition = VALID_POSITIONS.has(res.popupPosition)
             ? res.popupPosition
             : 'bottom-right';
@@ -4124,11 +4729,10 @@ function buildContentJs(defaultApiEndpoint: string): string {
         right = outerTapButtons.slice(half).map((b) => b.text);
       }
 
-      const resolvedDirection = resolveEffectiveDirection({
-        prompt: left.join(' '),
-        instruction: instructionText,
-        choices: right,
-      });
+      const resolvedDirection =
+        state.direction === 'en-it' || state.direction === 'it-en'
+          ? state.direction
+          : window.JuniorsHintsDict.detectMatchPairsDirection(left, right);
 
       const localPairs = window.JuniorsHintsDict.matchPairsLocally(
         left,
@@ -4768,6 +5372,13 @@ function buildContentJs(defaultApiEndpoint: string): string {
     }
     session.dislikeCount += 1;
     session.vote = 'dislike';
+    session.showCorrectionBox = true;
+
+    // Ambil screenshot situasi layar saat ini sebelum popup berubah ke mode loading
+    const shot = await captureDownscaledScreenshot();
+    const shotExtra = shot
+      ? { screenshotDataUrl: shot.dataUrl, screenshotMeta: shot.meta }
+      : {};
 
     // Hapus jawaban salah dari Auto-Learn agar tidak pernah terulang otomatis
     if (wrongAnswer) {
@@ -4782,21 +5393,23 @@ function buildContentJs(defaultApiEndpoint: string): string {
     if (session.dislikeCount >= MAX_DISLIKES) {
       session.gaveUp = true;
       session.reevaluating = false;
-      persistFeedbackData(data, 'dislike', MAX_DISLIKES, true, session.rejectedAnswers);
+      persistFeedbackData(data, 'dislike', MAX_DISLIKES, true, session.rejectedAnswers, shotExtra);
       renderPopup(data, {
         gaveUp: true,
         dislikeCount: session.dislikeCount,
+        screenshotCaptured: Boolean(shot),
       });
       return;
     }
 
-    // Dislike ke-1 atau ke-2 -> simpan log diagnostik & evaluasi ulang halaman
+    // Dislike ke-1 atau ke-2 -> simpan log diagnostik (+ screenshot) & evaluasi ulang halaman
     const saved = persistFeedbackData(
       data,
       'dislike',
       session.dislikeCount,
       false,
-      session.rejectedAnswers
+      session.rejectedAnswers,
+      shotExtra
     );
     session.reevaluating = true;
     session.vote = null;
@@ -4814,6 +5427,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
       rejectedAnswers: [...session.rejectedAnswers],
       retryAttempt: session.dislikeCount,
       domSummary,
+      screenshotCaptured: Boolean(shot),
     });
     session.reevaluating = false;
   }
@@ -5076,6 +5690,117 @@ function buildContentJs(defaultApiEndpoint: string): string {
           color: #e2e8f0;
         }
         .card[data-theme="dark"] .btn-close:hover { background: #2f4654; }
+        .correct-box {
+          margin-top: 8px;
+          padding: 8px 10px;
+          background: #f8fafc;
+          border: 1px solid #cbd5e1;
+          border-radius: 10px;
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+        }
+        .correct-title {
+          font-size: 11px;
+          font-weight: 700;
+          color: #0369a1;
+        }
+        .correct-row {
+          display: flex;
+          gap: 6px;
+          align-items: center;
+        }
+        .correct-input {
+          flex: 1;
+          min-width: 0;
+          padding: 6px 8px;
+          font-size: 12px;
+          font-family: inherit;
+          border: 1px solid #cbd5e1;
+          border-radius: 7px;
+          background: #ffffff;
+          color: #0f172a;
+        }
+        .correct-input:focus {
+          outline: 2px solid #38bdf8;
+          outline-offset: 0;
+        }
+        .btn-save-correct {
+          border: none;
+          border-radius: 7px;
+          padding: 6px 10px;
+          font-size: 11px;
+          font-weight: 700;
+          cursor: pointer;
+          background: #0369a1;
+          color: #ffffff;
+          white-space: nowrap;
+        }
+        .btn-save-correct:hover { background: #075985; }
+        .correct-chips {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 4px;
+        }
+        .chip-btn {
+          border: 1px solid #bae6fd;
+          background: #f0f9ff;
+          color: #0369a1;
+          border-radius: 6px;
+          padding: 3px 7px;
+          font-size: 11px;
+          font-weight: 600;
+          cursor: pointer;
+          max-width: 100%;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        .chip-btn:hover { background: #e0f2fe; }
+        .correct-saved {
+          margin-top: 8px;
+          padding: 6px 9px;
+          border-radius: 8px;
+          background: #ecfdf5;
+          border: 1px solid #6ee7b7;
+          color: #065f46;
+          font-size: 11px;
+          font-weight: 600;
+        }
+        .btn-correct-open {
+          border: 1px solid #bae6fd;
+          background: #f0f9ff;
+          color: #0369a1;
+          border-radius: 7px;
+          padding: 4px 8px;
+          font-size: 11px;
+          font-weight: 600;
+          cursor: pointer;
+        }
+        .btn-correct-open:hover { background: #e0f2fe; }
+        .card[data-theme="dark"] .correct-box {
+          background: #14222b;
+          border-color: #2f4654;
+        }
+        .card[data-theme="dark"] .correct-title { color: #7dd3fc; }
+        .card[data-theme="dark"] .correct-input {
+          background: #1a2c36;
+          border-color: #385261;
+          color: #f8fafc;
+        }
+        .card[data-theme="dark"] .chip-btn,
+        .card[data-theme="dark"] .btn-correct-open {
+          background: #1e3340;
+          border-color: #385261;
+          color: #7dd3fc;
+        }
+        .card[data-theme="dark"] .chip-btn:hover,
+        .card[data-theme="dark"] .btn-correct-open:hover { background: #264252; }
+        .card[data-theme="dark"] .correct-saved {
+          background: #0b3b2c;
+          border-color: #34d399;
+          color: #a7f3d0;
+        }
       </style>
       <div class="card" data-theme="\${effectiveTheme}" role="dialog" aria-label="Saran Jawaban Junior's Hints">
         <div class="head" id="pd-drag-head" title="Seret untuk memindahkan popup">
@@ -5094,6 +5819,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
         <div class="context" id="pd-context"></div>
         <p class="note" id="pd-note"></p>
         <div class="feedback-bar" id="pd-feedback" style="display:none"></div>
+        <div id="pd-correction-slot"></div>
         <div class="actions" id="pd-actions"></div>
       </div>
     \`;
@@ -5137,7 +5863,72 @@ function buildContentJs(defaultApiEndpoint: string): string {
     const contextEl = shadow.getElementById('pd-context');
     const noteEl = shadow.getElementById('pd-note');
     const feedbackEl = shadow.getElementById('pd-feedback');
+    const correctionSlot = shadow.getElementById('pd-correction-slot');
     const actions = shadow.getElementById('pd-actions');
+
+    function mountCorrectionUi(forceOpen) {
+      if (!correctionSlot) return;
+      correctionSlot.textContent = '';
+      if (session.userCorrectAnswer) {
+        const savedBox = document.createElement('div');
+        savedBox.className = 'correct-saved';
+        savedBox.textContent = 'Koreksi tersimpan: ' + session.userCorrectAnswer;
+        correctionSlot.appendChild(savedBox);
+        return;
+      }
+      if (!forceOpen && !session.showCorrectionBox) return;
+
+      const box = document.createElement('div');
+      box.className = 'correct-box';
+      box.id = 'pd-correct-box';
+
+      const title = document.createElement('span');
+      title.className = 'correct-title';
+      title.textContent = 'Bantu perbaiki log — isi jawaban yang benar:';
+      box.appendChild(title);
+
+      if (Array.isArray(data.choices) && data.choices.length > 0) {
+        const chipsWrap = document.createElement('div');
+        chipsWrap.className = 'correct-chips';
+        data.choices.slice(0, 5).forEach((ch) => {
+          const chip = document.createElement('button');
+          chip.type = 'button';
+          chip.className = 'chip-btn';
+          chip.textContent = ch;
+          chip.addEventListener('click', () => handleUserCorrectionSubmit(data, ch));
+          chipsWrap.appendChild(chip);
+        });
+        box.appendChild(chipsWrap);
+      }
+
+      const row = document.createElement('div');
+      row.className = 'correct-row';
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.id = 'pd-correct-input';
+      input.className = 'correct-input';
+      input.placeholder = 'Ketik jawaban benar dari Duolingo...';
+      input.addEventListener('keydown', (ev) => {
+        ev.stopPropagation();
+        if (ev.key === 'Enter' && input.value.trim()) {
+          handleUserCorrectionSubmit(data, input.value);
+        }
+      });
+      const saveBtn = document.createElement('button');
+      saveBtn.type = 'button';
+      saveBtn.id = 'pd-correct-save';
+      saveBtn.className = 'btn-save-correct';
+      saveBtn.textContent = 'Simpan';
+      saveBtn.addEventListener('click', () => {
+        if (input.value.trim()) {
+          handleUserCorrectionSubmit(data, input.value);
+        }
+      });
+      row.appendChild(input);
+      row.appendChild(saveBtn);
+      box.appendChild(row);
+      correctionSlot.appendChild(box);
+    }
 
     if (isGaveUp) {
       answerEl.className = 'answer answer-giveup';
@@ -5145,7 +5936,11 @@ function buildContentJs(defaultApiEndpoint: string): string {
         'Maaf, Junior\\'s Hints belum bisa memberi jawaban untuk soal ini.';
       contextEl.remove();
       noteEl.textContent =
-        'Setelah 3 kali evaluasi ulang (Dislike), kemungkinan jenis latihan ini belum didukung sepenuhnya atau terjadi kesalahan deteksi halaman. Laporan diagnostik telah disimpan otomatis untuk analisis pengembangan berikutnya.';
+        'Setelah 3 kali Dislike, laporan diagnostik' +
+        (opts.screenshotCaptured ? ' beserta screenshot layar' : '') +
+        ' telah disimpan otomatis. Isi jawaban yang benar di bawah agar log analisis makin lengkap.';
+
+      mountCorrectionUi(true);
 
       const reportBtn = document.createElement('button');
       reportBtn.type = 'button';
@@ -5164,6 +5959,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
       closeBtn.textContent = 'Tutup';
       closeBtn.addEventListener('click', () => removeOverlay());
       actions.appendChild(closeBtn);
+      window.requestAnimationFrame(() => applyOverlayPosition());
       return;
     }
 
@@ -5291,8 +6087,25 @@ function buildContentJs(defaultApiEndpoint: string): string {
 
       btnWrap.appendChild(likeBtn);
       btnWrap.appendChild(dislikeBtn);
+
+      if (!session.userCorrectAnswer) {
+        const correctOpenBtn = document.createElement('button');
+        correctOpenBtn.type = 'button';
+        correctOpenBtn.id = 'pd-open-correct';
+        correctOpenBtn.className = 'btn-correct-open';
+        correctOpenBtn.title = 'Isi jawaban yang benar untuk memperkaya log analisis';
+        correctOpenBtn.textContent = 'Isi Benar';
+        correctOpenBtn.addEventListener('click', () => {
+          session.showCorrectionBox = !session.showCorrectionBox;
+          mountCorrectionUi(session.showCorrectionBox);
+          window.requestAnimationFrame(() => applyOverlayPosition());
+        });
+        btnWrap.appendChild(correctOpenBtn);
+      }
+
       feedbackEl.appendChild(labelSpan);
       feedbackEl.appendChild(btnWrap);
+      mountCorrectionUi(false);
     }
 
     if (data.isTextInput && data.answer) {
@@ -5418,7 +6231,21 @@ function buildContentJs(defaultApiEndpoint: string): string {
       rejectedAnswers.length > 0 &&
       window.JuniorsHintsDict.isRejectedAnswer(resp.data.primaryAnswer, rejectedAnswers);
 
-    if ((!resp || !resp.ok || repeatedRejected) && retryAttempt >= 2 && state.direction === 'auto') {
+    // Pada Dislike ke-2 dalam mode Otomatis, hanya balik arah bahasa jika judul instruksi Duolingo
+    // TIDAK secara eksplisit menyebutkan bahasa target (mis. "Write this in English" / "Write this in Italian").
+    const headerNode = document.querySelector('h1, [data-test="challenge-header"]');
+    const currentHeaderText = headerNode ? String(headerNode.textContent || '') : '';
+    const headerLocksDirection =
+      /\\b(write this in|translate.*to|traduci in|scrivi in)\\s+(english|italian|inglese|italiano)\\b/i.test(
+        currentHeaderText
+      );
+
+    if (
+      (!resp || !resp.ok || repeatedRejected) &&
+      retryAttempt >= 2 &&
+      state.direction === 'auto' &&
+      !headerLocksDirection
+    ) {
       const flippedDir = detected.resolvedDirection === 'it-en' ? 'en-it' : 'it-en';
       const flippedResp = await queryAiFallback(
         { ...detected, resolvedDirection: flippedDir },
@@ -5671,7 +6498,11 @@ function buildContentJs(defaultApiEndpoint: string): string {
       const onlyUiLayoutChanged =
         changedKeys.length > 0 &&
         changedKeys.every(
-          (k) => k === 'popupPosition' || k === 'customPosition' || k === 'themeMode'
+          (k) =>
+            k === 'popupPosition' ||
+            k === 'customPosition' ||
+            k === 'themeMode' ||
+            k === 'captureScreenshotOnDislike'
         );
       if (onlyUiLayoutChanged) {
         if (changes.popupPosition && VALID_POSITIONS.has(changes.popupPosition.newValue)) {
@@ -5691,6 +6522,9 @@ function buildContentJs(defaultApiEndpoint: string): string {
             changes.themeMode.newValue === 'dark')
         ) {
           state.themeMode = changes.themeMode.newValue;
+        }
+        if (changes.captureScreenshotOnDislike) {
+          state.captureScreenshotOnDislike = changes.captureScreenshotOnDislike.newValue !== false;
         }
         applyOverlayPosition();
         applyThemeToHost();
@@ -5740,6 +6574,10 @@ function buildPopupHtml(): string {
         <label class="row">
           <span>Auto-Learn Permanen (simpan hasil AI)</span>
           <input type="checkbox" id="toggle-autolearn" checked />
+        </label>
+        <label class="row">
+          <span>Screenshot Otomatis saat Dislike</span>
+          <input type="checkbox" id="toggle-screenshot" checked />
         </label>
       </section>
 
@@ -5957,7 +6795,7 @@ input[type="text"], input[type="url"], select {
 
 function buildPopupJs(defaultApiEndpoint: string): string {
   return `const DEFAULT_API_ENDPOINT = ${JSON.stringify(defaultApiEndpoint)};
-const MAX_BACKUP_BYTES = 2000000;
+const MAX_BACKUP_BYTES = 8000000;
 const MAX_CUSTOM_ENTRIES = 2000;
 const MAX_LEARNED_ENTRIES = 5000;
 
@@ -6027,6 +6865,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const toggleGrammar = document.getElementById('toggle-grammar');
   const toggleAi = document.getElementById('toggle-ai');
   const toggleAutoLearn = document.getElementById('toggle-autolearn');
+  const toggleScreenshot = document.getElementById('toggle-screenshot');
 
   if (openOptionsLink) {
     openOptionsLink.addEventListener('click', (e) => {
@@ -6156,6 +6995,7 @@ document.addEventListener('DOMContentLoaded', () => {
         showGrammar: true,
         aiFallback: true,
         autoLearn: true,
+        captureScreenshotOnDislike: true,
         popupPosition: 'bottom-right',
         themeMode: 'auto',
         apiEndpoint: DEFAULT_API_ENDPOINT,
@@ -6166,6 +7006,7 @@ document.addEventListener('DOMContentLoaded', () => {
         toggleGrammar.checked = Boolean(res.showGrammar);
         toggleAi.checked = Boolean(res.aiFallback);
         toggleAutoLearn.checked = res.autoLearn !== false;
+        if (toggleScreenshot) toggleScreenshot.checked = res.captureScreenshotOnDislike !== false;
         currentEndpoint =
           typeof res.apiEndpoint === 'string' && res.apiEndpoint.trim()
             ? res.apiEndpoint.trim()
@@ -6195,6 +7036,11 @@ document.addEventListener('DOMContentLoaded', () => {
   toggleGrammar.addEventListener('change', () => saveSync({ showGrammar: toggleGrammar.checked }));
   toggleAi.addEventListener('change', () => saveSync({ aiFallback: toggleAi.checked }));
   toggleAutoLearn.addEventListener('change', () => saveSync({ autoLearn: toggleAutoLearn.checked }));
+  if (toggleScreenshot) {
+    toggleScreenshot.addEventListener('change', () =>
+      saveSync({ captureScreenshotOnDislike: toggleScreenshot.checked })
+    );
+  }
   if (dirAuto) {
     dirAuto.addEventListener('click', () => {
       updateDirectionUI('auto');
@@ -6260,7 +7106,7 @@ document.addEventListener('DOMContentLoaded', () => {
   backupExport.addEventListener('click', () => {
     const payload = {
       app: "Junior's Hints",
-      version: '1.9.0',
+      version: '2.0.0',
       exportedAt: new Date().toISOString(),
       preferences: {
         autoSuggest: toggleEnabled.checked,
@@ -6268,6 +7114,7 @@ document.addEventListener('DOMContentLoaded', () => {
         compactMode: false,
         aiFallback: toggleAi.checked,
         autoLearn: toggleAutoLearn.checked,
+        captureScreenshotOnDislike: toggleScreenshot ? toggleScreenshot.checked : true,
         direction: currentDirection,
         popupPosition: currentPopupPosition,
         themeMode: currentThemeMode,
@@ -6304,7 +7151,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const file = backupImportFile.files && backupImportFile.files[0];
     if (!file) return;
     if (file.size > MAX_BACKUP_BYTES) {
-      backupMsg.textContent = 'Ukuran file melebihi batas 2 MB.';
+      backupMsg.textContent = 'Ukuran file melebihi batas 8 MB.';
       return;
     }
     try {
@@ -6344,6 +7191,10 @@ document.addEventListener('DOMContentLoaded', () => {
         if (typeof p.autoLearn === 'boolean') {
           toggleAutoLearn.checked = p.autoLearn;
           syncPatch.autoLearn = p.autoLearn;
+        }
+        if (typeof p.captureScreenshotOnDislike === 'boolean') {
+          if (toggleScreenshot) toggleScreenshot.checked = p.captureScreenshotOnDislike;
+          syncPatch.captureScreenshotOnDislike = p.captureScreenshotOnDislike;
         }
         if (p.direction === 'auto' || p.direction === 'en-it' || p.direction === 'it-en') {
           updateDirectionUI(p.direction);
@@ -6517,6 +7368,10 @@ function buildOptionsHtml(): string {
             <span>Auto-Learn Permanen (simpan hasil AI ke penyimpanan offline)</span>
             <input type="checkbox" id="opt-autolearn" checked />
           </label>
+          <label class="row">
+            <span>Ambil Screenshot Layar Otomatis saat Klik Dislike (maks. 15 terbaru)</span>
+            <input type="checkbox" id="opt-screenshot" checked />
+          </label>
 
           <div class="field">
             <span class="label">Arah Bahasa</span>
@@ -6597,9 +7452,23 @@ function buildOptionsHtml(): string {
           <div class="stat-box"><span class="stat-label">Like (Benar)</span><strong id="opt-fb-likes">0</strong></div>
           <div class="stat-box"><span class="stat-label">Dislike (Salah)</span><strong id="opt-fb-dislikes">0</strong></div>
           <div class="stat-box"><span class="stat-label">Menyerah (3x)</span><strong id="opt-fb-gaveup">0</strong></div>
+          <div class="stat-box"><span class="stat-label">Koreksi Benar</span><strong id="opt-fb-corrections">0</strong></div>
+          <div class="stat-box"><span class="stat-label">Screenshot</span><strong id="opt-fb-shots">0</strong></div>
           <div class="stat-box"><span class="stat-label">Akurasi</span><strong id="opt-fb-rate">-</strong></div>
         </div>
         <ul id="opt-fb-list" class="entry-list"></ul>
+        <div id="opt-shot-modal" class="shot-modal hidden" role="dialog" aria-modal="true" aria-label="Pratinjau Screenshot Dislike">
+          <div class="shot-modal-card">
+            <div class="card-head">
+              <strong id="opt-shot-title">Screenshot Situasi Layar</strong>
+              <div class="btn-row">
+                <a id="opt-shot-download" class="btn-primary" download="dislike-screenshot.jpg" href="#">Unduh JPG</a>
+                <button type="button" id="opt-shot-close" class="btn-secondary">Tutup</button>
+              </div>
+            </div>
+            <img id="opt-shot-img" class="shot-modal-img" alt="Screenshot situasi layar Duolingo saat Dislike" />
+          </div>
+        </div>
       </section>
 
       <section class="card">
@@ -6771,6 +7640,58 @@ input[type="text"], input[type="url"], select {
 .fb-vote { font-size: 11px; font-weight: 700; margin-right: 6px; }
 .fb-like { color: #047857; }
 .fb-dislike { color: #b91c1c; }
+.fb-correction {
+  margin-top: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #065f46;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  border-radius: 6px;
+  padding: 4px 8px;
+  display: inline-block;
+}
+.fb-shot-btn {
+  border: 1px solid #bae6fd;
+  background: #f0f9ff;
+  color: #0369a1;
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.fb-shot-btn:hover { background: #e0f2fe; }
+.shot-modal {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  z-index: 9999;
+}
+.shot-modal-card {
+  background: #ffffff;
+  border-radius: 12px;
+  padding: 16px;
+  max-width: 920px;
+  width: 100%;
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.shot-modal-img {
+  width: 100%;
+  max-height: 74vh;
+  object-fit: contain;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background: #0f172a;
+}
 .empty { font-size: 12px; color: #64748b; padding: 6px 0; }
 .hidden { display: none; }
 `;
@@ -6778,7 +7699,7 @@ input[type="text"], input[type="url"], select {
 
 function buildOptionsJs(defaultApiEndpoint: string): string {
   return `const DEFAULT_API_ENDPOINT = ${JSON.stringify(defaultApiEndpoint)};
-const MAX_BACKUP_BYTES = 2000000;
+const MAX_BACKUP_BYTES = 8000000;
 const MAX_CUSTOM_ENTRIES = 2000;
 const MAX_LEARNED_ENTRIES = 5000;
 
@@ -6847,6 +7768,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const optGrammar = document.getElementById('opt-grammar');
   const optAi = document.getElementById('opt-ai');
   const optAutoLearn = document.getElementById('opt-autolearn');
+  const optScreenshot = document.getElementById('opt-screenshot');
   const optDirAuto = document.getElementById('opt-dir-auto');
   const optDirEnIt = document.getElementById('opt-dir-en-it');
   const optDirItEn = document.getElementById('opt-dir-it-en');
@@ -6874,11 +7796,25 @@ document.addEventListener('DOMContentLoaded', () => {
   const optFbLikes = document.getElementById('opt-fb-likes');
   const optFbDislikes = document.getElementById('opt-fb-dislikes');
   const optFbGaveUp = document.getElementById('opt-fb-gaveup');
+  const optFbCorrections = document.getElementById('opt-fb-corrections');
+  const optFbShots = document.getElementById('opt-fb-shots');
   const optFbRate = document.getElementById('opt-fb-rate');
   const optFbList = document.getElementById('opt-fb-list');
   const optFbExport = document.getElementById('opt-fb-export');
   const optFbCopy = document.getElementById('opt-fb-copy');
   const optFbClear = document.getElementById('opt-fb-clear');
+  const optShotModal = document.getElementById('opt-shot-modal');
+  const optShotImg = document.getElementById('opt-shot-img');
+  const optShotTitle = document.getElementById('opt-shot-title');
+  const optShotDownload = document.getElementById('opt-shot-download');
+  const optShotClose = document.getElementById('opt-shot-close');
+
+  if (optShotClose && optShotModal) {
+    optShotClose.addEventListener('click', () => optShotModal.classList.add('hidden'));
+    optShotModal.addEventListener('click', (ev) => {
+      if (ev.target === optShotModal) optShotModal.classList.add('hidden');
+    });
+  }
 
   let direction = 'auto';
   let popupPosition = 'bottom-right';
@@ -6929,12 +7865,16 @@ document.addEventListener('DOMContentLoaded', () => {
     let totalLikes = 0;
     let totalDislikes = 0;
     let totalGaveUp = 0;
+    let totalWithCorrection = 0;
+    let totalWithScreenshot = 0;
     const byType = {};
     const bySource = {};
     for (const log of feedbackLogs) {
       if (log.vote === 'like') totalLikes += 1;
       else totalDislikes += 1;
       if (log.gaveUp) totalGaveUp += 1;
+      if (log.userCorrectAnswer && String(log.userCorrectAnswer).trim()) totalWithCorrection += 1;
+      if (log.screenshotDataUrl) totalWithScreenshot += 1;
       const t = log.challengeType || 'unknown';
       if (!byType[t]) byType[t] = { challengeType: t, likes: 0, dislikes: 0, gaveUps: 0 };
       if (log.vote === 'like') byType[t].likes += 1;
@@ -6950,13 +7890,15 @@ document.addEventListener('DOMContentLoaded', () => {
       app: "Junior's Hints",
       reportType: 'feedback-analysis',
       schemaVersion: '1.0.0',
-      extensionVersion: '1.9.0',
+      extensionVersion: '2.0.0',
       exportedAt: new Date().toISOString(),
       summary: {
         totalVotes,
         totalLikes,
         totalDislikes,
         totalGaveUp,
+        totalWithCorrection,
+        totalWithScreenshot,
         likeRatePercent: totalVotes > 0 ? Math.round((totalLikes / totalVotes) * 100) : null,
         uniqueDislikedChallenges: Object.keys(dislikedAnswers || {}).length,
         byChallengeType: Object.values(byType).sort((a, b) => b.dislikes - a.dislikes),
@@ -6964,6 +7906,9 @@ document.addEventListener('DOMContentLoaded', () => {
       },
       dislikedAnswers,
       recentGaveUpCases: feedbackLogs.filter((l) => l.gaveUp).slice(0, 50),
+      recentCorrectionCases: feedbackLogs
+        .filter((l) => Boolean(l.userCorrectAnswer && String(l.userCorrectAnswer).trim()))
+        .slice(0, 50),
       feedbackLogs: feedbackLogs.slice(0, 500),
     };
   }
@@ -6974,6 +7919,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if (optFbLikes) optFbLikes.textContent = String(report.summary.totalLikes);
     if (optFbDislikes) optFbDislikes.textContent = String(report.summary.totalDislikes);
     if (optFbGaveUp) optFbGaveUp.textContent = String(report.summary.totalGaveUp);
+    if (optFbCorrections) optFbCorrections.textContent = String(report.summary.totalWithCorrection);
+    if (optFbShots) optFbShots.textContent = String(report.summary.totalWithScreenshot);
     if (optFbRate) {
       optFbRate.textContent =
         report.summary.likeRatePercent === null ? '-' : report.summary.likeRatePercent + '%';
@@ -7022,6 +7969,13 @@ document.addEventListener('DOMContentLoaded', () => {
       main.appendChild(ansSpan);
       body.appendChild(main);
 
+      if (item.userCorrectAnswer) {
+        const corrEl = document.createElement('div');
+        corrEl.className = 'fb-correction';
+        corrEl.textContent = 'Koreksi benar: ' + item.userCorrectAnswer;
+        body.appendChild(corrEl);
+      }
+
       const meta = document.createElement('div');
       meta.className = 'entry-note';
       const domHint =
@@ -7038,6 +7992,26 @@ document.addEventListener('DOMContentLoaded', () => {
       body.appendChild(meta);
 
       li.appendChild(body);
+
+      if (item.screenshotDataUrl && optShotModal && optShotImg) {
+        const shotBtn = document.createElement('button');
+        shotBtn.type = 'button';
+        shotBtn.className = 'fb-shot-btn';
+        shotBtn.textContent = 'Screenshot';
+        shotBtn.addEventListener('click', () => {
+          optShotImg.src = item.screenshotDataUrl;
+          if (optShotTitle) {
+            optShotTitle.textContent = 'Screenshot: ' + (item.promptText || item.challengeType);
+          }
+          if (optShotDownload) {
+            optShotDownload.href = item.screenshotDataUrl;
+            optShotDownload.download = (item.id || 'dislike') + '.jpg';
+          }
+          optShotModal.classList.remove('hidden');
+        });
+        li.appendChild(shotBtn);
+      }
+
       optFbList.appendChild(li);
     });
   }
@@ -7131,6 +8105,7 @@ document.addEventListener('DOMContentLoaded', () => {
           showGrammar: true,
           aiFallback: true,
           autoLearn: true,
+          captureScreenshotOnDislike: true,
           popupPosition: 'bottom-right',
           themeMode: 'auto',
           apiEndpoint: DEFAULT_API_ENDPOINT,
@@ -7141,6 +8116,7 @@ document.addEventListener('DOMContentLoaded', () => {
           optGrammar.checked = Boolean(res.showGrammar);
           optAi.checked = Boolean(res.aiFallback);
           optAutoLearn.checked = res.autoLearn !== false;
+          if (optScreenshot) optScreenshot.checked = res.captureScreenshotOnDislike !== false;
           currentEndpoint =
             typeof res.apiEndpoint === 'string' && res.apiEndpoint.trim()
               ? res.apiEndpoint.trim()
@@ -7190,6 +8166,12 @@ document.addEventListener('DOMContentLoaded', () => {
     saveSync({ autoLearn: optAutoLearn.checked });
     setStatus('Preferensi Auto-Learn disimpan.');
   });
+  if (optScreenshot) {
+    optScreenshot.addEventListener('change', () => {
+      saveSync({ captureScreenshotOnDislike: optScreenshot.checked });
+      setStatus('Preferensi Screenshot saat Dislike disimpan.');
+    });
+  }
 
   if (optDirAuto) {
     optDirAuto.addEventListener('click', () => {
@@ -7324,7 +8306,7 @@ document.addEventListener('DOMContentLoaded', () => {
   optExport.addEventListener('click', () => {
     const payload = {
       app: "Junior's Hints",
-      version: '1.9.0',
+      version: '2.0.0',
       exportedAt: new Date().toISOString(),
       preferences: {
         autoSuggest: optEnabled.checked,
@@ -7332,6 +8314,7 @@ document.addEventListener('DOMContentLoaded', () => {
         compactMode: false,
         aiFallback: optAi.checked,
         autoLearn: optAutoLearn.checked,
+        captureScreenshotOnDislike: optScreenshot ? optScreenshot.checked : true,
         direction,
         popupPosition,
         themeMode,
@@ -7363,7 +8346,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const file = optImportFile.files && optImportFile.files[0];
     if (!file) return;
     if (file.size > MAX_BACKUP_BYTES) {
-      setStatus('Ukuran file melebihi batas 2 MB.');
+      setStatus('Ukuran file melebihi batas 8 MB.');
       return;
     }
     try {
@@ -7402,6 +8385,10 @@ document.addEventListener('DOMContentLoaded', () => {
         if (typeof p.autoLearn === 'boolean') {
           optAutoLearn.checked = p.autoLearn;
           syncPatch.autoLearn = p.autoLearn;
+        }
+        if (typeof p.captureScreenshotOnDislike === 'boolean') {
+          if (optScreenshot) optScreenshot.checked = p.captureScreenshotOnDislike;
+          syncPatch.captureScreenshotOnDislike = p.captureScreenshotOnDislike;
         }
         if (p.direction === 'auto' || p.direction === 'en-it' || p.direction === 'it-en') {
           renderDirection(p.direction);
@@ -7469,16 +8456,14 @@ document.addEventListener('DOMContentLoaded', () => {
 }
 
 function buildReadmeTxt(defaultApiEndpoint: string): string {
-  return `Junior's Hints — Study Helper for Duolingo (v1.9.0)
+  return `Junior's Hints — Study Helper for Duolingo (v2.0.0)
 Tagline: Don't tell Duo
 ==================================================================
 
 Fitur Utama:
-- Posisi Popup Hints Fleksibel & Dinamis (v1.9.0): atur posisi popup di 4 pojok layar (Kanan/Kiri, Bawah/Atas), mode Dinamis (otomatis menempel rapi dekat materi latihan), atau seret bebas bagian judul popup untuk menempatkannya di mana saja.
-- Dukungan Dark Mode Otomatis (v1.9.0): popup otomatis menyesuaikan tema Terang atau Gelap mengikuti tampilan web Duolingo saat itu secara real-time, atau dapat dikunci manual ke Terang/Gelap dari Pengaturan.
-- Tombol Like & Dislike Adaptif + Laporan Analisis: setiap popup saran dilengkapi tombol Like dan Dislike yang menyimpan data secara permanen. Saat Dislike diklik, ekstensi menandai jawaban salah, memindai ulang halaman, dan mencari jawaban berbeda. Setelah 3 kali Dislike pada soal yang sama, ekstensi berhenti secara jujur dan menyimpan laporan diagnostik DOM lengkap yang dapat diekspor atau disalin (JSON).
-- Dukungan Mode Story Penuh & Pasangkan Audio: mengunci daftar kepingan kata awal pada Susun Kata, membedakan soal Pasangkan Audio, serta mendeteksi pilihan ganda Mode Story.
-- Deteksi Bahasa Otomatis (Otomatis EN ↔ IT), Salin Cerdas Lengkapi Kalimat, Susun Kata Terkunci, Pasangkan Kata 1-ke-1, & Pilihan Ganda Dua Arah.
+- Input Koreksi Jawaban Benar & Screenshot Otomatis saat Dislike (v2.0.0): ketika jawaban salah atau klik Dislike, pengguna dapat mengisi jawaban yang benar langsung di popup (otomatis memperkaya log analisis dan masuk ke Auto-Learn) sekaligus mengambil tangkapan layar situasi soal saat itu (JPEG terkompresi, tersimpan maksimal 15 terbaru).
+- Perbaikan Akurasi v2.0.0: penyelarasan Susun Kata cerdas (infleksi kata kerja + auxiliary are/is/has/have, idiom "Secondo te" -> "Do you think", pelestarian artikel "the"), deteksi arah Pasangkan Kata dua kolom + uji ulang arah otomatis, pencocokan arti balik Pilihan Ganda sejak percobaan pertama, peningkatan pemahaman konteks Mode Story, dan penghitung 3x Dislike yang tidak pernah ter-reset.
+- Posisi Popup Hints Fleksibel & Dinamis + Dark Mode Otomatis: atur posisi popup di 4 pojok, mode Dinamis dekat materi latihan, atau seret bebas bagian judul popup; tema otomatis mengikuti tampilan terang/gelap web Duolingo.
 - Kamus frasa & glosarium EN <-> IT lokal, Kamus Kustom (chrome.storage.sync), Auto-Learn Permanen Multi-Sinonim (chrome.storage.local), & Cadangan Ekspor/Impor JSON.
 - Halaman Pengaturan Ekstensi penuh (options.html) yang dapat dibuka langsung dari link "Pengaturan" di popup toolbar maupun popup halaman Duolingo.
 - Mode Fallback AI aktif secara default melalui background service worker (${defaultApiEndpoint || 'dapat diatur di popup/pengaturan'}).
@@ -7500,37 +8485,37 @@ export function getExtensionSourceFiles(explicitApiOrigin?: string): ExtensionSo
     {
       path: 'manifest.json',
       language: 'json',
-      summary: 'Konfigurasi Manifest V3 v1.9.0 dengan posisi popup dinamis/geser, Dark Mode otomatis Duolingo, tombol Like/Dislike adaptif, Mode Story, & halaman Pengaturan',
+      summary: 'Konfigurasi Manifest V3 v2.0.0 dengan izin tabs (screenshot saat Dislike), posisi popup dinamis, Dark Mode otomatis, & halaman Pengaturan',
       content: buildManifestJson(apiOrigin),
     },
     {
       path: 'background.js',
       language: 'javascript',
-      summary: 'Service worker MV3 v1.9.0 untuk Fallback AI (/api/solve) & cadangan neural daring yang menghormati daftar jawaban ditolak (Dislike) saat evaluasi ulang',
+      summary: 'Service worker MV3 v2.0.0 dengan tangkap screenshot tab, penyelarasan Susun Kata lanjutan, Pasangkan Kata dua arah, & cadangan neural daring',
       content: buildBackgroundJs(defaultApiEndpoint),
     },
     {
       path: 'content.js',
       language: 'javascript',
-      summary: 'Detektor DOM Duolingo v1.9.0 dengan posisi popup dinamis dekat materi latihan, drag-to-move, Dark Mode otomatis mengikuti web Duolingo, & Like/Dislike 3x',
+      summary: 'Detektor DOM Duolingo v2.0.0 dengan input koreksi jawaban benar, screenshot otomatis saat Dislike, sesi 3x Dislike konsisten, & Dark Mode otomatis',
       content: buildContentJs(defaultApiEndpoint),
     },
     {
       path: 'dictionary.js',
       language: 'javascript',
-      summary: 'Kamus frasa multi-sinonim, detektor bahasa otomatis EN ↔ IT, filter jawaban ditolak (Dislike), pencocokan konteks Mode Story, Pasangkan Audio, & pencocokan lokal',
+      summary: 'Kamus frasa multi-sinonim, detektor bahasa & Pasangkan Kata EN ↔ IT, filter jawaban ditolak (Dislike), & analisis konteks Mode Story v2.0.0',
       content: buildDictionaryJs(),
     },
     {
       path: 'popup.html',
       language: 'html',
-      summary: 'Antarmuka popup toolbar dengan pengatur Posisi Popup, Tema (Ikuti Duolingo/Terang/Gelap), arah Otomatis EN ↔ IT, Auto-Learn, & Ekspor/Impor JSON',
+      summary: 'Antarmuka popup toolbar dengan sakelar Screenshot saat Dislike, Posisi Popup, Tema, arah Otomatis EN ↔ IT, Auto-Learn, & Ekspor/Impor JSON',
       content: buildPopupHtml(),
     },
     {
       path: 'popup.js',
       language: 'javascript',
-      summary: 'Sinkronisasi posisi popup, tema light/dark, chrome.storage.sync/local, deteksi otomatis uji kalimat, Auto-Learn, & Ekspor/Impor JSON',
+      summary: 'Sinkronisasi preferensi v2.0.0, screenshot Dislike, posisi popup, tema light/dark, chrome.storage.sync/local, Auto-Learn, & Ekspor/Impor JSON',
       content: buildPopupJs(defaultApiEndpoint),
     },
     {
@@ -7542,25 +8527,25 @@ export function getExtensionSourceFiles(explicitApiOrigin?: string): ExtensionSo
     {
       path: 'options.html',
       language: 'html',
-      summary: 'Halaman Pengaturan Ekstensi lengkap dengan pengaturan Posisi & Tema Popup, Laporan Umpan Balik Like/Dislike (JSON), Kamus Kustom, & Auto-Learn',
+      summary: 'Halaman Pengaturan Ekstensi lengkap dengan galeri pratinjau Screenshot Dislike, Koreksi Jawaban Benar, Laporan Analisis JSON, Kamus Kustom, & Auto-Learn',
       content: buildOptionsHtml(),
     },
     {
       path: 'options.js',
       language: 'javascript',
-      summary: 'Logika pengelolaan preferensi posisi/tema popup, analitik & ekspor laporan Like/Dislike JSON, Kamus Kustom, Auto-Learn, & cadangan JSON',
+      summary: 'Logika pengelolaan preferensi v2.0.0, pratinjau/unduh Screenshot Dislike, analitik & ekspor laporan JSON, Kamus Kustom, Auto-Learn, & cadangan JSON',
       content: buildOptionsJs(defaultApiEndpoint),
     },
     {
       path: 'options.css',
       language: 'css',
-      summary: 'Gaya visual halaman Pengaturan Ekstensi & kartu statistik analisis bertema Junior',
+      summary: 'Gaya visual halaman Pengaturan Ekstensi, lencana koreksi benar, & modal pratinjau Screenshot bertema Junior',
       content: buildOptionsCss(),
     },
     {
       path: 'README.txt',
       language: 'text',
-      summary: 'Panduan pemasangan Load Unpacked & fitur Posisi Dinamis + Dark Mode Otomatis v1.9.0 di Chrome & Brave',
+      summary: 'Panduan pemasangan Load Unpacked & fitur v2.0.0 (Koreksi Jawaban Benar + Screenshot Dislike Otomatis) di Chrome & Brave',
       content: buildReadmeTxt(defaultApiEndpoint),
     },
   ];

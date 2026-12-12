@@ -41,6 +41,7 @@ export interface ExtensionSettings {
   direction: DirectionMode;
   popupPosition: PopupPositionMode;
   themeMode: ThemeMode;
+  captureScreenshotOnDislike: boolean;
 }
 
 interface ExtensionToolbarPopupProps {
@@ -417,6 +418,27 @@ export function ExtensionToolbarPopup({
               checked={settings.compactMode}
               onChange={(e) =>
                 onUpdateSettings({ compactMode: e.target.checked })
+              }
+              className="w-5 h-5 accent-sky-700 rounded cursor-pointer shrink-0"
+            />
+          </label>
+
+          <label className="flex items-center justify-between gap-3 cursor-pointer py-0.5">
+            <div>
+              <span className="block text-sm font-medium text-slate-900">
+                Screenshot saat Dislike
+              </span>
+              <span className="block text-xs text-slate-500">
+                Ambil tangkapan layar situasi soal otomatis saat klik Dislike (maks. 15 terbaru)
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              checked={settings.captureScreenshotOnDislike}
+              onChange={(e) =>
+                onUpdateSettings({
+                  captureScreenshotOnDislike: e.target.checked,
+                })
               }
               className="w-5 h-5 accent-sky-700 rounded cursor-pointer shrink-0"
             />

@@ -16,13 +16,16 @@ import {
 import {
   MAX_DISLIKES_BEFORE_GIVE_UP,
   addRejectedAnswer,
+  applyUserCorrectionToLogs,
   buildFeedbackAnalysisReport,
   createFeedbackRecord,
   getRejectedAnswersForKey,
   isAnswerRejected,
+  makeDirectionAgnosticSessionKey,
   makeFeedbackChallengeKey,
   mergeDislikedAnswersMaps,
   mergeFeedbackLogs,
+  pruneOldScreenshots,
 } from './feedbackStore';
 import {
   detectCourseDirection,
@@ -31,6 +34,7 @@ import {
 import {
   alignWordBankToTiles,
   cleanDuolingoChoiceText,
+  detectMatchPairsDirection,
   evaluateAnswer,
   extractMissingBlankParts,
   matchPairsBipartite,
@@ -699,7 +703,7 @@ test('feedbackStore records Like/Dislike, tracks rejected answers, builds AI-rea
     feedbackLogs: logs,
     dislikedAnswers: dislikedMap,
   });
-  assert.equal(fullBackup.version, '1.9.0');
+  assert.equal(fullBackup.version, '2.0.0');
   const parsedFull = parseAndValidateBackupJson(JSON.stringify(fullBackup));
   assert.equal(parsedFull.valid, true);
   assert.equal(parsedFull.feedbackLogs?.length, 3);
@@ -803,7 +807,7 @@ test('popupLayout detects Duolingo dark/light theme accurately and computes safe
   assert.ok(fallbackCoords.top >= 16);
 });
 
-test('generates valid v1.9.0 Manifest V3 extension with movable/dynamic popup, Duolingo dark mode, Like/Dislike, 3-strike re-evaluation, Word Bank lock, Audio Match, and Story Mode', () => {
+test('generates valid v2.0.0 Manifest V3 extension with bug fixes, user corrections, dislike screenshot capture, movable/dynamic popup, and Story Mode', () => {
   const testOrigin = 'https://juniors-hints.run.app';
   const files = getExtensionSourceFiles(testOrigin);
   const manifestFile = files.find((f) => f.path === 'manifest.json');
@@ -925,7 +929,8 @@ test('generates valid v1.9.0 Manifest V3 extension with movable/dynamic popup, D
 
   const parsed = JSON.parse(manifestFile.content);
   assert.equal(parsed.manifest_version, 3);
-  assert.equal(parsed.version, '1.9.0');
+  assert.equal(parsed.version, '2.0.0');
+  assert.ok(Array.isArray(parsed.permissions) && parsed.permissions.includes('tabs'));
   assert.equal(parsed.name, "Junior's Hints — Study Helper for Duolingo");
   assert.equal(parsed.background?.service_worker, 'background.js');
   assert.equal(parsed.options_ui?.page, 'options.html');
@@ -1046,7 +1051,138 @@ test('generates valid v1.9.0 Manifest V3 extension with movable/dynamic popup, D
   const png = generateExtensionIconPng(16);
   assert.deepEqual(Array.from(png.slice(0, 8)), [137, 80, 78, 71, 13, 10, 26, 10]);
 
+  assert.ok(backgroundFile.content.includes('CAPTURE_TAB_SCREENSHOT'));
+  assert.ok(backgroundFile.content.includes('detectMatchPairsDirectionBg'));
+  assert.ok(dictionaryFile.content.includes('detectMatchPairsDirection'));
+  assert.ok(contentFile.content.includes('handleUserCorrectionSubmit'));
+  assert.ok(contentFile.content.includes('captureDownscaledScreenshot'));
+  assert.ok(contentFile.content.includes('pd-correct-box'));
+  assert.ok(optionsHtmlFile.content.includes('opt-screenshot'));
+  assert.ok(popupHtmlFile.content.includes('toggle-screenshot'));
+
   const zip = createExtensionZipBytes(testOrigin);
   assert.deepEqual(Array.from(zip.slice(0, 4)), [0x50, 0x4b, 0x03, 0x04]);
   assert.ok(zip.length > 5000);
+});
+
+test('v2.0.0 fixes real-world word_bank alignment, match_pairs direction, story_mode tablet trap, user correction logs, and screenshot pruning', () => {
+  // 1) Word Bank: verb inflection + auxiliary insertion ("Sviluppano nuovi dispositivi.")
+  const wb1 = alignWordBankToTiles(
+    'They develop new devices.',
+    ['are', 'developing', 'new', 'devices', 'They', 'very', 'computer', 'old'],
+    'Sviluppano nuovi dispositivi.'
+  );
+  assert.deepEqual(wb1.wordOrder, ['They', 'are', 'developing', 'new', 'devices']);
+  assert.equal(wb1.fullyMatched, true);
+
+  // 2) Word Bank: Italian passato prossimo ("Ha sviluppato un nuovo tipo di computer.")
+  const wb2 = alignWordBankToTiles(
+    'He developed a new type of computer.',
+    ['a', 'He', 'has', 'developed', 'new', 'type', 'of', 'computer', 'the', 'laptop'],
+    'Ha sviluppato un nuovo tipo di computer.'
+  );
+  assert.deepEqual(wb2.wordOrder, ['He', 'has', 'developed', 'a', 'new', 'type', 'of', 'computer']);
+  assert.equal(wb2.fullyMatched, true);
+
+  // 3) Word Bank: idiom rewrite ("Secondo te, la grafica è moderna?")
+  const wb3 = alignWordBankToTiles(
+    'In your opinion, are the graphics modern?',
+    ['Do', 'you', 'think', 'the', 'graphics', 'are', 'modern', 'very', 'good'],
+    'Secondo te, la grafica è moderna?'
+  );
+  assert.deepEqual(wb3.wordOrder, ['Do', 'you', 'think', 'the', 'graphics', 'are', 'modern']);
+  assert.equal(wb3.fullyMatched, true);
+
+  // 4) Word Bank: Italian definite article -> "the" ("i dati di registrazione")
+  const wb4 = alignWordBankToTiles(
+    'registration data',
+    ['the', 'registration', 'data', 'password', 'screen'],
+    'i dati di registrazione'
+  );
+  assert.deepEqual(wb4.wordOrder, ['the', 'registration', 'data']);
+  assert.equal(wb4.fullyMatched, true);
+
+  // 5) Match Pairs direction detection: English left -> Italian right
+  const mpDir = detectMatchPairsDirection(
+    ['graphic', 'contest', 'expense', 'exterior', 'global'],
+    ['esterno', 'mondiale', 'concorso', 'spesa', 'grafica']
+  );
+  assert.equal(mpDir, 'en-it');
+
+  // 6) Story Mode: Bea & Junior tablet trap ("usare un suo oggetto" over "leggere un piano lungo")
+  const storyRes = scoreStoryChoiceAgainstContext(
+    'Da Bea, Junior voleva soltanto',
+    [
+      'fare un video con lei',
+      'leggere un piano lungo',
+      'usare un suo oggetto',
+    ],
+    [
+      'Bea: Ho già preparato un piano di quaranta pagine!',
+      'Junior: Quaranta? Io pensavo solo di usare il tuo tablet.',
+    ]
+  );
+  assert.ok(storyRes);
+  assert.equal(storyRes.index, 2);
+  assert.equal(storyRes.text, 'usare un suo oggetto');
+
+  // 7) Direction-agnostic session key stays stable even if direction flips
+  assert.equal(
+    makeDirectionAgnosticSessionKey('word_bank', 'Sviluppano nuovi dispositivi.'),
+    makeDirectionAgnosticSessionKey('word_bank', 'sviluppano nuovi dispositivi')
+  );
+
+  // 8) User correction updates latest matching log & report summary tracks corrections + screenshots
+  const dummyShot = 'data:image/jpeg;base64,' + 'A'.repeat(120);
+  const initialLog = createFeedbackRecord({
+    vote: 'dislike',
+    attemptNumber: 1,
+    gaveUp: false,
+    challengeType: 'word_bank',
+    directionMode: 'auto',
+    resolvedDirection: 'it-en',
+    promptText: 'Sviluppano nuovi dispositivi.',
+    suggestedAnswer: 'They new devices',
+    rejectedAnswers: ['They new devices'],
+    source: 'Terjemahan Daring',
+    screenshotDataUrl: dummyShot,
+    screenshotMeta: { width: 720, height: 405, sizeKB: 24, capturedAt: new Date().toISOString() },
+  });
+
+  const updatedLogs = applyUserCorrectionToLogs([initialLog], {
+    challengeType: 'word_bank',
+    resolvedDirection: 'en-it', // intentionally flipped direction to verify direction-agnostic match
+    promptText: 'Sviluppano nuovi dispositivi.',
+    correctAnswer: 'They are developing new devices',
+  });
+  assert.equal(updatedLogs.length, 1);
+  assert.equal(updatedLogs[0].userCorrectAnswer, 'They are developing new devices');
+
+  const report = buildFeedbackAnalysisReport(updatedLogs, {});
+  assert.equal(report.summary.totalWithCorrection, 1);
+  assert.equal(report.summary.totalWithScreenshot, 1);
+  assert.equal(report.recentCorrectionCases.length, 1);
+
+  // 9) Screenshot pruning caps stored screenshots to 15 newest
+  const manyLogs = Array.from({ length: 18 }, (_, i) =>
+    createFeedbackRecord({
+      vote: 'dislike',
+      attemptNumber: 1,
+      challengeType: 'translate_text',
+      directionMode: 'auto',
+      resolvedDirection: 'en-it',
+      promptText: `Prompt ${i}`,
+      suggestedAnswer: `Wrong ${i}`,
+      rejectedAnswers: [`Wrong ${i}`],
+      source: 'Test',
+      screenshotDataUrl: dummyShot,
+      screenshotMeta: { width: 720, height: 405, sizeKB: 20, capturedAt: new Date().toISOString() },
+    })
+  );
+  const pruned = pruneOldScreenshots(manyLogs);
+  assert.equal(pruned.length, 18);
+  assert.equal(pruned.filter((l) => Boolean(l.screenshotDataUrl)).length, 15);
+  assert.equal(Boolean(pruned[0].screenshotDataUrl), true);
+  assert.equal(Boolean(pruned[14].screenshotDataUrl), true);
+  assert.equal(Boolean(pruned[15].screenshotDataUrl), false);
 });

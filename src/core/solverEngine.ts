@@ -189,6 +189,12 @@ const STORY_SYNONYM_GROUPS: Record<string, string[]> = {
   __new: ['nuovo', 'nuova', 'nuovi', 'nuove', 'new'],
   __old: ['vecchio', 'vecchia', 'vecchi', 'old', 'broken', 'rotto', 'rotta'],
   __closed: ['chiuso', 'chiusa', 'closed', 'close'],
+  __device: ['tablet', 'telefono', 'cellulare', 'computer', 'dispositivo', 'oggetto', 'cosa', 'device', 'object', 'thing', 'phone'],
+  __use: ['usare', 'utilizzare', 'usa', 'uso', 'usato', 'use', 'using', 'used'],
+  __only: ['solo', 'soltanto', 'unicamente', 'only', 'just'],
+  __want: ['volere', 'voleva', 'voglio', 'vuole', 'pensare', 'pensavo', 'pensava', 'desiderare', 'want', 'wanted', 'wants', 'thought'],
+  __read: ['leggere', 'legge', 'letto', 'read', 'reading'],
+  __plan: ['piano', 'progetto', 'plan', 'project', 'pagine', 'pages', 'lungo', 'long'],
 };
 
 const STORY_WORD_TO_CONCEPTS = new Map<string, string[]>();
@@ -278,14 +284,18 @@ export function scoreStoryChoiceAgainstContext(
   const cleanContext = (contextLines || []).map((l) => String(l || '').trim()).filter(Boolean);
   if (cleanContext.length === 0) return null;
 
-  // Build weighted positive and negated concept maps from dialogue lines (recent lines weighted 2x)
+  // Build weighted positive and negated concept maps from dialogue lines (final line weighted 3x, 2nd-to-last 1.8x)
   const posContextWeights = new Map<string, number>();
   const negContextWeights = new Map<string, number>();
+  const lastLinePosFeatures = new Set<string>();
   cleanContext.forEach((line, idx) => {
-    const recencyWeight = idx >= cleanContext.length - 2 ? 2 : 1;
+    const isLast = idx === cleanContext.length - 1;
+    const isSecondLast = idx === cleanContext.length - 2;
+    const recencyWeight = isLast ? 3.0 : isSecondLast ? 1.8 : 1.0;
     const { positive, negated } = extractStoryFeaturesWithNegation(line);
     for (const feat of positive) {
       posContextWeights.set(feat, Math.max(posContextWeights.get(feat) ?? 0, recencyWeight));
+      if (isLast) lastLinePosFeatures.add(feat);
     }
     for (const feat of negated) {
       negContextWeights.set(feat, Math.max(negContextWeights.get(feat) ?? 0, recencyWeight));
@@ -341,11 +351,13 @@ export function scoreStoryChoiceAgainstContext(
     }
 
     let score = 0;
+    let lastLineHits = 0;
+    const matchedLastConcepts = new Set<string>();
     for (const feat of pos) {
       const df = featureDf.get(feat) ?? 1;
       const idfFactor = df >= 2 ? 0.35 : 1;
       const qFactor = questionFeatures.has(feat) ? 0.35 : 1;
-      const conceptBoost = feat.startsWith('__') ? 1.25 : 1;
+      const conceptBoost = feat.startsWith('__') ? 1.3 : 1;
 
       const posW = lookupFeatureWeight(feat, posContextWeights);
       const negW = lookupFeatureWeight(feat, negContextWeights);
@@ -355,7 +367,20 @@ export function scoreStoryChoiceAgainstContext(
         score -= negW * 1.4 * idfFactor * conceptBoost;
       } else if (posW > 0) {
         score += posW * 1.5 * idfFactor * qFactor * conceptBoost;
+        if (lastLinePosFeatures.has(feat)) {
+          const baseKey = feat.startsWith('__') ? feat : `w:${feat}`;
+          if (!matchedLastConcepts.has(baseKey)) {
+            matchedLastConcepts.add(baseKey);
+            lastLineHits += 1;
+          }
+        }
       }
+    }
+
+    // Synergy bonus when a choice captures >= 2 distinct concepts from the final dialogue turn
+    // (e.g. "usare" + "oggetto/tablet" from "Io pensavo solo di usare il tuo tablet")
+    if (lastLineHits >= 2) {
+      score += 2.2 * (lastLineHits - 1);
     }
 
     for (const feat of neg) {
@@ -592,22 +617,100 @@ export function extractMissingBlankParts(
   return null;
 }
 
+function normalizeCognateSkeleton(word: string): string {
+  return stripAccents(normalizeText(word))
+    .replace(/ph/g, 'f')
+    .replace(/^ex/, 'es')
+    .replace(/tion$/g, 'zion')
+    .replace(/th/g, 't')
+    .replace(/y/g, 'i')
+    .replace(/([a-z])\1+/g, '$1');
+}
+
 function cognateSimilarityScore(a: string, b: string): number {
   const na = stripAccents(normalizeText(a));
   const nb = stripAccents(normalizeText(b));
   if (na.length < 4 || nb.length < 4 || na.includes(' ') || nb.includes(' ')) {
     return 0;
   }
-  let prefix = 0;
-  const minLen = Math.min(na.length, nb.length);
-  while (prefix < minLen && na[prefix] === nb[prefix]) {
-    prefix += 1;
+  const pairs: Array<[string, string]> = [
+    [na, nb],
+    [normalizeCognateSkeleton(na), normalizeCognateSkeleton(nb)],
+  ];
+  let best = 0;
+  for (const [sa, sb] of pairs) {
+    let prefix = 0;
+    const minLen = Math.min(sa.length, sb.length);
+    while (prefix < minLen && sa[prefix] === sb[prefix]) {
+      prefix += 1;
+    }
+    const maxLen = Math.max(sa.length, sb.length);
+    if (prefix >= 4 && prefix / maxLen >= 0.5) {
+      best = Math.max(best, Math.round(36 + (prefix / maxLen) * 24));
+    }
   }
-  const maxLen = Math.max(na.length, nb.length);
-  if (prefix >= 4 && prefix / maxLen >= 0.5) {
-    return Math.round(35 + (prefix / maxLen) * 20);
+  return best;
+}
+
+function scoreColumnLanguage(words: string[]): { en: number; it: number } {
+  let en = 0;
+  let it = 0;
+
+  for (const raw of words) {
+    const clean = cleanDuolingoChoiceText(raw);
+    if (!clean) continue;
+    const norm = normalizeText(clean);
+    if (!norm) continue;
+
+    // 1. Direct glossary lookup (strongest signal)
+    const inEnGlossary =
+      Boolean(WORD_GLOSSARY_EN_TO_IT[norm]) ||
+      BILINGUAL_LEXICON.some((e) => normalizeText(e.en) === norm);
+    const inItGlossary =
+      Boolean(WORD_GLOSSARY_IT_TO_EN[norm]) ||
+      BILINGUAL_LEXICON.some((e) => normalizeText(e.it) === norm);
+    if (inEnGlossary && !inItGlossary) en += 4;
+    if (inItGlossary && !inEnGlossary) it += 4;
+
+    // 2. Diacritics & orthographic signals
+    if (/[àèéìòù]/.test(clean.toLowerCase())) it += 4;
+    if (/\b(the|to|of|with|for|from|and|or|in|my|your|our|their)\b/.test(norm)) en += 3;
+    if (/\b(il|lo|la|i|gli|le|un|una|uno|di|del|della|per|con|che|non)\b/.test(norm)) it += 3;
+    if (/[kwxyj]/.test(norm)) en += 2.5;
+    if (/(th|sh|wh|gh|ph|ck|ight|ough)/.test(norm)) en += 2.5;
+    if (/(gli|gn|zz|sc[ei]|cch|ggh)/.test(norm)) it += 2.5;
+
+    // 3. Morphological suffix heuristics on single/primary words
+    const tokens = norm.split(/\s+/);
+    for (const tok of tokens) {
+      if (tok.length < 3) continue;
+      if (/(zione|zioni|mente|aggio|ezza|ismo|ista|abile|ibile|erno|erna|orso|orsa|ale|ali|ica|ico|iche|ichi|ato|ata|ati|ate|uto|uta|ito|ita|ore|ori|are|ere|ire|esa|eso|esi)$/.test(tok)) {
+        it += 2.2;
+      }
+      if (/(ing|ed|tion|sion|ment|ness|less|ship|able|ible|ous|ful|ic|al|ex|st|nt|nd|er|or|ry|ly|se|ce)$/.test(tok)) {
+        en += 1.6;
+      }
+      // Italian nouns/adjectives overwhelmingly end in vowels (a/e/i/o)
+      if (tok.length >= 5 && /[aio]$/.test(tok)) {
+        it += 0.8;
+      } else if (tok.length >= 5 && /[bcdfghklmnpqrstvwxyz]$/.test(tok)) {
+        en += 1.1;
+      }
+    }
   }
-  return 0;
+
+  return { en, it };
+}
+
+export function detectMatchPairsDirection(
+  leftColumn: string[],
+  rightColumn: string[]
+): CourseDirection {
+  const left = scoreColumnLanguage(leftColumn || []);
+  const right = scoreColumnLanguage(rightColumn || []);
+  const enToItScore = left.en - left.it + (right.it - right.en);
+  const itToEnScore = left.it - left.en + (right.en - right.it);
+  return enToItScore >= itToEnScore ? 'en-it' : 'it-en';
 }
 
 export function matchPairsBipartite(
@@ -686,6 +789,103 @@ export function matchPairsBipartite(
   return pairs;
 }
 
+function isEnglishVerbInflectionOf(baseToken: string, tileToken: string): 'ing' | 'ed' | 's' | null {
+  const base = normTokenKey(baseToken);
+  const tile = normTokenKey(tileToken);
+  if (base.length < 3 || tile.length < 4 || base === tile) return null;
+
+  const baseNoE = base.endsWith('e') ? base.slice(0, -1) : base;
+  const doubled = `${base}${base[base.length - 1]}`;
+
+  if (
+    tile === `${base}ing` ||
+    (baseNoE.length >= 3 && tile === `${baseNoE}ing`) ||
+    tile === `${doubled}ing`
+  ) {
+    return 'ing';
+  }
+  if (
+    tile === `${base}ed` ||
+    tile === `${base}d` ||
+    (baseNoE.length >= 3 && tile === `${baseNoE}ed`) ||
+    tile === `${doubled}ed` ||
+    (base.endsWith('y') && tile === `${base.slice(0, -1)}ied`)
+  ) {
+    return 'ed';
+  }
+  if (tile === `${base}s` || tile === `${base}es`) {
+    return 's';
+  }
+  return null;
+}
+
+function chooseAuxiliaryForSubject(
+  prevToken: string,
+  kind: 'be' | 'have'
+): string[] {
+  const p = normTokenKey(prevToken);
+  if (kind === 'be') {
+    if (p === 'i') return ['am'];
+    if (['he', 'she', 'it', 'this', 'that'].includes(p)) return ['is'];
+    if (['you', 'we', 'they', 'these', 'those'].includes(p)) return ['are'];
+    return ['are', 'is'];
+  }
+  if (['he', 'she', 'it', 'this', 'that'].includes(p)) return ['has'];
+  if (['i', 'you', 'we', 'they', 'these', 'those'].includes(p)) return ['have'];
+  return ['has', 'have'];
+}
+
+function preprocessWordBankCandidate(
+  candidateSentence: string,
+  cleanTiles: string[],
+  sourcePrompt: string
+): string {
+  const tileKeys = new Set(cleanTiles.map((t) => normTokenKey(t)));
+  let working = candidateSentence.trim();
+
+  // 1. "Secondo te, ..." -> "Do you think ..." when wordBank has Do/you/think instead of "opinion"
+  const isSecondoTe =
+    /\bsecondo\s+te\b/i.test(sourcePrompt) || /^in\s+your\s+opinion\b/i.test(working);
+  if (
+    isSecondoTe &&
+    !tileKeys.has('opinion') &&
+    tileKeys.has('do') &&
+    tileKeys.has('you') &&
+    tileKeys.has('think')
+  ) {
+    working = working.replace(/^in\s+your\s+opinion\s*,?\s*/i, 'Do you think ');
+    // De-invert following question clause: "Do you think are the graphics modern" -> "Do you think the graphics are modern"
+    working = working.replace(
+      /^(Do you think)\s+(are|is|am|was|were|can|will|should)\s+((?:the|a|an|this|that|these|those|my|your|his|her|our|their)\s+[A-Za-zÀ-ÿ'-]+|[A-Za-zÀ-ÿ'-]+)\s+/i,
+      '$1 $3 $2 '
+    );
+  }
+
+  // 2. "Secondo me, ..." -> "I think ..." when wordBank has I/think instead of "opinion"
+  const isSecondoMe =
+    /\bsecondo\s+me\b/i.test(sourcePrompt) || /^in\s+my\s+opinion\b/i.test(working);
+  if (
+    isSecondoMe &&
+    !tileKeys.has('opinion') &&
+    tileKeys.has('i') &&
+    tileKeys.has('think')
+  ) {
+    working = working.replace(/^in\s+my\s+opinion\s*,?\s*/i, 'I think ');
+  }
+
+  // 3. "Did you already complete ..." -> "Have you already completed ..." when "did" is absent and "have"/"has" is in tiles
+  if (
+    /^\s*did\s+(i|you|we|they|he|she|it)\b/i.test(working) &&
+    !tileKeys.has('did') &&
+    (tileKeys.has('have') || tileKeys.has('has'))
+  ) {
+    working = working.replace(/^\s*did\s+(he|she|it)\b/i, 'Has $1');
+    working = working.replace(/^\s*did\s+(i|you|we|they)\b/i, 'Have $1');
+  }
+
+  return working;
+}
+
 export function alignWordBankToTiles(
   candidateSentence: string,
   wordBank: string[],
@@ -697,7 +897,13 @@ export function alignWordBankToTiles(
     return { wordOrder: [], fullyMatched: false };
   }
 
-  const rawTokens = candidateSentence
+  const preparedSentence = preprocessWordBankCandidate(
+    candidateSentence,
+    cleanTiles,
+    sourcePrompt
+  );
+
+  const rawTokens = preparedSentence
     .replace(/[’‘`]/g, "'")
     .replace(/[.,!?;:"()]/g, ' ')
     .trim()
@@ -709,7 +915,7 @@ export function alignWordBankToTiles(
   }
 
   const usedIndices = new Set<number>();
-  const slots: Array<{ tileIdx: number | null; origToken: string }> = [];
+  const slots: Array<{ tileIdx: number | null; origToken: string; inflectedAs?: 'ing' | 'ed' | 's' }> = [];
 
   for (let t = 0; t < rawTokens.length; t++) {
     const tok = rawTokens[t];
@@ -717,6 +923,7 @@ export function alignWordBankToTiles(
     let matchedIdx = cleanTiles.findIndex(
       (tile, idx) => !usedIndices.has(idx) && isLooseMatch(tile, tok)
     );
+    let inflectedAs: 'ing' | 'ed' | 's' | undefined;
 
     // 2. Merged elision tile (e.g. "Una" + "idea" or "Un" + "idea" -> tile "Un'idea")
     if (matchedIdx === -1 && t + 1 < rawTokens.length) {
@@ -744,11 +951,105 @@ export function alignWordBankToTiles(
       }
     }
 
+    // 4. English verb inflection match (e.g. "develop" -> "developing" / "developed" / "develops")
+    if (matchedIdx === -1) {
+      for (let idx = 0; idx < cleanTiles.length; idx++) {
+        if (usedIndices.has(idx)) continue;
+        const kind = isEnglishVerbInflectionOf(tok, cleanTiles[idx]);
+        if (kind) {
+          matchedIdx = idx;
+          inflectedAs = kind;
+          break;
+        }
+      }
+    }
+
     if (matchedIdx !== -1) {
       usedIndices.add(matchedIdx);
-      slots.push({ tileIdx: matchedIdx, origToken: tok });
+      slots.push({ tileIdx: matchedIdx, origToken: tok, inflectedAs });
     } else {
       slots.push({ tileIdx: null, origToken: tok });
+    }
+  }
+
+  // Insert matching auxiliary ("are"/"is"/"am") before an inflected "-ing" verb when unused in wordBank
+  // e.g. "They develop new devices" + tiles ["They","are","developing","new","devices"] -> "They are developing new devices"
+  for (let i = 0; i < slots.length; i++) {
+    const slot = slots[i];
+    if (slot.inflectedAs === 'ing' && slot.tileIdx !== null && i > 0) {
+      const prev = slots[i - 1];
+      const prevWord = prev.tileIdx !== null ? cleanTiles[prev.tileIdx] : prev.origToken;
+      const prevNorm = normTokenKey(prevWord);
+      if (!['am', 'is', 'are', 'was', 'were', 'be', 'been'].includes(prevNorm)) {
+        const preferredAux = chooseAuxiliaryForSubject(prevWord, 'be');
+        let auxIdx = -1;
+        for (const aux of preferredAux) {
+          auxIdx = cleanTiles.findIndex(
+            (tile, idx) => !usedIndices.has(idx) && normTokenKey(tile) === aux
+          );
+          if (auxIdx !== -1) break;
+        }
+        if (auxIdx !== -1) {
+          usedIndices.add(auxIdx);
+          slots.splice(i, 0, { tileIdx: auxIdx, origToken: cleanTiles[auxIdx] });
+          i += 1;
+        }
+      }
+    }
+  }
+
+  // Insert matching "has"/"have" before a past participle when sourcePrompt uses Italian passato prossimo
+  // e.g. "Ha sviluppato un nuovo tipo di computer." + candidate "He developed..." + tiles ["He","has","developed",...]
+  const promptHasPassatoProssimo =
+    /\b(ho|hai|ha|abbiamo|avete|hanno)\s+(?:gi[aà]\s+)?[a-zà-ÿ]{3,}(to|ta|ti|te|so|sa|si|se|tto|sto|nto)\b/i.test(
+      sourcePrompt
+    );
+  const alreadyHasPerfectAux = slots.some(
+    (s) =>
+      s.tileIdx !== null &&
+      ['has', 'have', 'had', 'did'].includes(normTokenKey(cleanTiles[s.tileIdx]))
+  );
+  if (promptHasPassatoProssimo && !alreadyHasPerfectAux && slots.length >= 2) {
+    const subjSlot = slots[0];
+    const verbSlot = slots[1];
+    if (subjSlot.tileIdx !== null && verbSlot.tileIdx !== null) {
+      const subjWord = cleanTiles[subjSlot.tileIdx];
+      const verbNorm = normTokenKey(cleanTiles[verbSlot.tileIdx]);
+      const looksParticiple =
+        /(ed|en|wn|nt|pt|lt|de|id|ht|st)$/.test(verbNorm) ||
+        ['been', 'done', 'gone', 'seen', 'made', 'had', 'said', 'read', 'bought', 'found', 'given', 'taken', 'written', 'spoken', 'broken', 'chosen', 'built', 'sent', 'spent', 'left', 'kept', 'lost', 'met', 'paid', 'put', 'sold', 'told', 'thought', 'understood'].includes(
+          verbNorm
+        );
+      if (looksParticiple) {
+        const preferredAux = chooseAuxiliaryForSubject(subjWord, 'have');
+        let auxIdx = -1;
+        for (const aux of preferredAux) {
+          auxIdx = cleanTiles.findIndex(
+            (tile, idx) => !usedIndices.has(idx) && normTokenKey(tile) === aux
+          );
+          if (auxIdx !== -1) break;
+        }
+        if (auxIdx !== -1) {
+          usedIndices.add(auxIdx);
+          slots.splice(1, 0, { tileIdx: auxIdx, origToken: cleanTiles[auxIdx] });
+        }
+      }
+    }
+  }
+
+  // Preserve definite article "the" when Italian sourcePrompt starts with definite article (il/lo/la/i/gli/le/l')
+  // and candidate omitted it while "the" is an unused tile in wordBank (e.g. "i dati di registrazione" -> "the registration data")
+  const promptStartsWithItDefinite = /^\s*(il|lo|la|i|gli|le|l')\b/i.test(sourcePrompt);
+  if (promptStartsWithItDefinite && slots.length > 0 && slots[0].tileIdx !== null) {
+    const firstNorm = normTokenKey(cleanTiles[slots[0].tileIdx]);
+    if (!['the', 'a', 'an', 'my', 'your', 'his', 'her', 'our', 'their', 'this', 'that', 'these', 'those'].includes(firstNorm)) {
+      const theIdx = cleanTiles.findIndex(
+        (tile, idx) => !usedIndices.has(idx) && normTokenKey(tile) === 'the'
+      );
+      if (theIdx !== -1) {
+        usedIndices.add(theIdx);
+        slots.unshift({ tileIdx: theIdx, origToken: cleanTiles[theIdx] });
+      }
     }
   }
 

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   CourseDirection,
   getSimulatorLessons,
+  LessonChallenge,
   LexiconEntry,
 } from './core/bilingualData';
 import {
@@ -20,6 +21,7 @@ import {
   FeedbackRecord,
   MAX_FEEDBACK_LOGS,
   addRejectedAnswer,
+  applyUserCorrectionToLogs,
   buildFeedbackAnalysisReport,
   createFeedbackRecord,
   loadDislikedAnswers,
@@ -28,6 +30,7 @@ import {
   mergeDislikedAnswersMaps,
   mergeFeedbackLogs,
   normalizeFeedbackText,
+  pruneOldScreenshots,
   saveDislikedAnswers,
   saveFeedbackLogs,
 } from './core/feedbackStore';
@@ -75,6 +78,7 @@ export default function App() {
       direction: 'auto',
       popupPosition: 'near-challenge',
       themeMode: 'auto',
+      captureScreenshotOnDislike: true,
     };
     try {
       const raw = window.localStorage.getItem('juniors_hints_ui_prefs_v1');
@@ -87,6 +91,10 @@ export default function App() {
           defaults.popupPosition
         ),
         themeMode: sanitizeThemeMode(parsed?.themeMode, defaults.themeMode),
+        captureScreenshotOnDislike:
+          typeof parsed?.captureScreenshotOnDislike === 'boolean'
+            ? parsed.captureScreenshotOnDislike
+            : defaults.captureScreenshotOnDislike,
       };
     } catch {
       return defaults;
@@ -117,12 +125,17 @@ export default function App() {
         JSON.stringify({
           popupPosition: settings.popupPosition,
           themeMode: settings.themeMode,
+          captureScreenshotOnDislike: settings.captureScreenshotOnDislike,
         })
       );
     } catch {
       // ignore storage quota failures
     }
-  }, [settings.popupPosition, settings.themeMode]);
+  }, [
+    settings.popupPosition,
+    settings.themeMode,
+    settings.captureScreenshotOnDislike,
+  ]);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -218,9 +231,13 @@ export default function App() {
         leftColumn: challenge.leftColumn,
         rightColumn: challenge.rightColumn,
         storyContext: challenge.storyLines?.map((l) => `${l.speaker}: ${l.text}`),
+        screenshotDataUrl: event.screenshotDataUrl,
+        screenshotMeta: event.screenshotMeta,
       });
 
-      setFeedbackLogs((prev) => [record, ...prev].slice(0, MAX_FEEDBACK_LOGS));
+      setFeedbackLogs((prev) =>
+        pruneOldScreenshots([record, ...prev].slice(0, MAX_FEEDBACK_LOGS))
+      );
 
       if (event.vote === 'dislike' && event.suggestedAnswer.trim()) {
         const key = makeFeedbackChallengeKey(
@@ -242,6 +259,64 @@ export default function App() {
       }
     },
     [showToast]
+  );
+
+  const handleSubmitUserCorrection = useCallback(
+    (params: {
+      challenge: LessonChallenge;
+      suggestedAnswer: string;
+      source: string;
+      correctAnswer: string;
+    }) => {
+      const { challenge, suggestedAnswer, source, correctAnswer } = params;
+      const cleanCorrect = correctAnswer.trim();
+      if (!cleanCorrect) return;
+
+      setFeedbackLogs((prev) =>
+        applyUserCorrectionToLogs(prev, {
+          challengeType: challenge.type,
+          directionMode: settings.direction,
+          resolvedDirection: challenge.direction,
+          promptText: challenge.prompt,
+          suggestedAnswer,
+          source,
+          correctAnswer: cleanCorrect,
+          choices: challenge.choices,
+          wordBank: challenge.wordBank,
+        })
+      );
+
+      if (suggestedAnswer.trim()) {
+        handleRemoveLearnedPair(challenge.prompt, suggestedAnswer, challenge.direction);
+      }
+
+      const canLearn =
+        settings.autoLearn &&
+        challenge.type !== 'match_pairs' &&
+        challenge.type !== 'story_mode' &&
+        challenge.prompt.trim().length > 0;
+
+      if (canLearn) {
+        const en =
+          challenge.direction === 'en-it' ? challenge.prompt : cleanCorrect;
+        const it =
+          challenge.direction === 'en-it' ? cleanCorrect : challenge.prompt;
+        handleAutoLearnEntry(en, it, 'Koreksi jawaban benar oleh pengguna');
+      }
+
+      showToast(
+        canLearn
+          ? `Koreksi benar tersimpan ke log & Auto-Learn: "${cleanCorrect}"`
+          : `Koreksi benar tersimpan ke log analisis: "${cleanCorrect}"`
+      );
+    },
+    [
+      settings.direction,
+      settings.autoLearn,
+      handleRemoveLearnedPair,
+      handleAutoLearnEntry,
+      showToast,
+    ]
   );
 
   const handleExportFeedbackReport = useCallback(() => {
@@ -311,8 +386,8 @@ export default function App() {
   const handleImportBackupFile = useCallback(
     async (file: File) => {
       try {
-        if (file.size > 2_000_000) {
-          showToast('Gagal impor: ukuran file melebihi batas 2 MB.');
+        if (file.size > 8_000_000) {
+          showToast('Gagal impor: ukuran file melebihi batas 8 MB.');
           return;
         }
         const text = await file.text();
@@ -333,6 +408,9 @@ export default function App() {
             direction: parsed.preferences?.direction ?? prev.direction,
             popupPosition: parsed.preferences?.popupPosition ?? prev.popupPosition,
             themeMode: parsed.preferences?.themeMode ?? prev.themeMode,
+            captureScreenshotOnDislike:
+              parsed.preferences?.captureScreenshotOnDislike ??
+              prev.captureScreenshotOnDislike,
           }));
           if (parsed.preferences.direction) {
             setActiveLessonIndex(0);
@@ -437,6 +515,7 @@ export default function App() {
                   onAutoLearnEntry={handleAutoLearnEntry}
                   onRemoveLearnedPair={handleRemoveLearnedPair}
                   onRecordFeedback={handleRecordFeedback}
+                  onSubmitUserCorrection={handleSubmitUserCorrection}
                   onOpenFeedbackReport={handleOpenFeedbackReport}
                   onOpenSettings={handleScrollToSettingsPanel}
                   onUpdateSettings={handleUpdateSettings}

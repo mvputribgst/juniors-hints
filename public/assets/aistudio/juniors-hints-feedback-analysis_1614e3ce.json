@@ -1,0 +1,1660 @@
+{
+  "app": "Junior's Hints",
+  "reportType": "feedback-analysis",
+  "schemaVersion": "1.0.0",
+  "extensionVersion": "1.9.0",
+  "exportedAt": "2026-12-12T04:10:07.461Z",
+  "summary": {
+    "totalVotes": 27,
+    "totalLikes": 6,
+    "totalDislikes": 21,
+    "totalGaveUp": 0,
+    "likeRatePercent": 22,
+    "uniqueDislikedChallenges": 9,
+    "byChallengeType": [
+      {
+        "challengeType": "word_bank",
+        "likes": 4,
+        "dislikes": 18,
+        "gaveUps": 0
+      },
+      {
+        "challengeType": "story_mode",
+        "likes": 0,
+        "dislikes": 1,
+        "gaveUps": 0
+      },
+      {
+        "challengeType": "match_pairs",
+        "likes": 0,
+        "dislikes": 1,
+        "gaveUps": 0
+      },
+      {
+        "challengeType": "multiple_choice",
+        "likes": 1,
+        "dislikes": 1,
+        "gaveUps": 0
+      },
+      {
+        "challengeType": "story_line",
+        "likes": 1,
+        "dislikes": 0,
+        "gaveUps": 0
+      }
+    ],
+    "bySource": [
+      {
+        "source": "Terjemahan Daring",
+        "likes": 2,
+        "dislikes": 14
+      },
+      {
+        "source": "Terjemahan Daring · Auto-Learn",
+        "likes": 1,
+        "dislikes": 3
+      },
+      {
+        "source": "Auto-Learn",
+        "likes": 2,
+        "dislikes": 2
+      },
+      {
+        "source": "Terjemahan Daring · Story",
+        "likes": 0,
+        "dislikes": 1
+      },
+      {
+        "source": "Kamus Lokal",
+        "likes": 0,
+        "dislikes": 1
+      },
+      {
+        "source": "Auto-Learn · Story",
+        "likes": 1,
+        "dislikes": 0
+      }
+    ]
+  },
+  "dislikedAnswers": {
+    "match_pairs|it-en|cocokkan pasangan kata": [
+      "graphic -> esterno\ncontest -> mondiale\nexpense -> concorso\nexterior -> spesa\nglobal -> grafica"
+    ],
+    "multiple_choice|en-it|astonished": [
+      "stupito"
+    ],
+    "story_mode|it-en|da bea junior voleva soltanto": [
+      "leggere un piano lungo"
+    ],
+    "word_bank|en-it|sviluppano nuovi dispositivi": [
+      "Stiamo sviluppando nuovi dispositivi."
+    ],
+    "word_bank|it-en|ha sviluppato un nuovo tipo di computer": [
+      "He developed a new type of computer"
+    ],
+    "word_bank|it-en|hai già completato la registrazione": [
+      "Have you already completed registration",
+      "Have you completed registration"
+    ],
+    "word_bank|it-en|i dati di registrazione": [
+      "registration data"
+    ],
+    "word_bank|it-en|secondo te la grafica è moderna": [
+      "you are the graphics modern"
+    ],
+    "word_bank|it-en|sviluppano nuovi dispositivi": [
+      "They new devices",
+      "They develop new devices."
+    ]
+  },
+  "recentGaveUpCases": [],
+  "feedbackLogs": [
+    {
+      "attemptNumber": 1,
+      "challengeType": "story_line",
+      "directionMode": "auto",
+      "domSnapshot": {
+        "challengeTestAttr": "",
+        "elementCounts": {
+          "audioTokens": 0,
+          "choices": 0,
+          "storyLines": 5,
+          "textInputs": 1,
+          "textTokens": 0
+        },
+        "headerText": "",
+        "inputKinds": [
+          "text-input:1",
+          "story-lines:5"
+        ],
+        "sampleDataTests": [
+          "stories-element",
+          "audio-button",
+          "close-button-stories",
+          "stories-player-continue",
+          "drawer-backdrop"
+        ],
+        "urlPath": "/lesson"
+      },
+      "extensionVersion": "1.9.0",
+      "gaveUp": false,
+      "id": "fb-1797048460781-v7mpi",
+      "promptText": "Prima il piano, poi il tablet. Qui c'è il calendario, e qui ci sono le idee per la grafica.",
+      "rejectedAnswers": [],
+      "resolvedDirection": "it-en",
+      "source": "Auto-Learn · Story",
+      "storyContext": [
+        "Realtà aumentata",
+        "È sabato mattina. Junior bussa alla porta della sua vicina, Bea.",
+        "Bea, ho una proposta d'affari. Voglio sviluppare un videogioco per la fiera dei giovani inventori.",
+        "Fantastico! Sapevo che me l'avresti chiesto. Ho già preparato un piano di quaranta pagine!",
+        "Quaranta? Io pensavo solo di usare il tuo tablet."
+      ],
+      "suggestedAnswer": "First the piano, then the tablet. Here's the calendar, and here are ideas for graphics.",
+      "timestamp": "2026-12-12T04:07:40.781Z",
+      "vote": "like"
+    },
+    {
+      "attemptNumber": 1,
+      "challengeType": "story_mode",
+      "choiceIndex": 0,
+      "choices": [
+        "leggere un piano lungo",
+        "avere dei soldi",
+        "usare un suo oggetto"
+      ],
+      "directionMode": "auto",
+      "domSnapshot": {
+        "challengeTestAttr": "",
+        "elementCounts": {
+          "audioTokens": 0,
+          "choices": 0,
+          "storyLines": 5,
+          "textInputs": 1,
+          "textTokens": 0
+        },
+        "headerText": "",
+        "inputKinds": [
+          "text-input:1",
+          "story-lines:5"
+        ],
+        "sampleDataTests": [
+          "stories-element",
+          "audio-button",
+          "stories-choice",
+          "close-button-stories",
+          "stories-player-continue",
+          "drawer-backdrop"
+        ],
+        "urlPath": "/lesson"
+      },
+      "extensionVersion": "1.9.0",
+      "gaveUp": false,
+      "id": "fb-1797048450374-vhd71",
+      "promptText": "Da Bea, Junior voleva soltanto",
+      "rejectedAnswers": [
+        "leggere un piano lungo"
+      ],
+      "resolvedDirection": "it-en",
+      "source": "Terjemahan Daring · Story",
+      "storyContext": [
+        "Realtà aumentata",
+        "È sabato mattina. Junior bussa alla porta della sua vicina, Bea.",
+        "Bea, ho una proposta d'affari. Voglio sviluppare un videogioco per la fiera dei giovani inventori.",
+        "Fantastico! Sapevo che me l'avresti chiesto. Ho già preparato un piano di quaranta pagine!",
+        "Quaranta? Io pensavo solo di usare il tuo tablet."
+      ],
+      "suggestedAnswer": "leggere un piano lungo",
+      "timestamp": "2026-12-12T04:07:30.374Z",
+      "vote": "dislike"
+    },
+    {
+      "attemptNumber": 1,
+      "challengeType": "word_bank",
+      "directionMode": "auto",
+      "domSnapshot": {
+        "challengeTestAttr": "challenge challenge-translate",
+        "elementCounts": {
+          "audioTokens": 0,
+          "choices": 0,
+          "storyLines": 0,
+          "textInputs": 0,
+          "textTokens": 7
+        },
+        "headerText": "Write this in English",
+        "inputKinds": [
+          "word-bank",
+          "text-tokens:7"
+        ],
+        "sampleDataTests": [
+          "challenge-header",
+          "hint-token",
+          "Do-challenge-tap-token",
+          "challenge-tap-token-text",
+          "you-challenge-tap-token",
+          "think-challenge-tap-token",
+          "the-challenge-tap-token",
+          "graphics-challenge-tap-token",
+          "are-challenge-tap-token",
+          "modern-challenge-tap-token",
+          "word-bank",
+          "Every-challenge-tap-token",
+          "charge-challenge-tap-token",
+          "helps-challenge-tap-token"
+        ],
+        "urlPath": "/lesson"
+      },
+      "extensionVersion": "1.9.0",
+      "gaveUp": false,
+      "id": "fb-1797048360769-vbo2v",
+      "promptText": "Secondo te, la grafica è moderna?",
+      "rejectedAnswers": [
+        "you are the graphics modern"
+      ],
+      "resolvedDirection": "it-en",
+      "source": "Terjemahan Daring · Auto-Learn",
+      "suggestedAnswer": "In your opinion, are the graphics modern?",
+      "timestamp": "2026-12-12T04:06:00.769Z",
+      "vote": "like",
+      "wordBank": [
+        "Every",
+        "you",
+        "Do",
+        "are",
+        "charge",
+        "helps",
+        "modern",
+        "think",
+        "graphics",
+        "the"
+      ]
+    },
+    {
+      "attemptNumber": 1,
+      "challengeType": "word_bank",
+      "directionMode": "auto",
+      "domSnapshot": {
+        "challengeTestAttr": "challenge challenge-translate",
+        "elementCounts": {
+          "audioTokens": 0,
+          "choices": 0,
+          "storyLines": 0,
+          "textInputs": 0,
+          "textTokens": 5
+        },
+        "headerText": "Write this in English",
+        "inputKinds": [
+          "word-bank",
+          "text-tokens:5"
+        ],
+        "sampleDataTests": [
+          "challenge-header",
+          "hint-token",
+          "They-challenge-tap-token",
+          "challenge-tap-token-text",
+          "are-challenge-tap-token",
+          "developing-challenge-tap-token",
+          "new-challenge-tap-token",
+          "devices-challenge-tap-token",
+          "word-bank",
+          "businesses-challenge-tap-token",
+          "this-challenge-tap-token",
+          "I'm-challenge-tap-token",
+          "left-challenge-tap-token"
+        ],
+        "urlPath": "/lesson"
+      },
+      "extensionVersion": "1.9.0",
+      "gaveUp": false,
+      "id": "fb-1797048336035-ot8rl",
+      "promptText": "Sviluppano nuovi dispositivi.",
+      "rejectedAnswers": [
+        "They new devices",
+        "They develop new devices."
+      ],
+      "resolvedDirection": "it-en",
+      "source": "Terjemahan Daring",
+      "suggestedAnswer": "They develop new devices.",
+      "timestamp": "2026-12-12T04:05:36.035Z",
+      "vote": "dislike",
+      "wordBank": [
+        "new",
+        "developing",
+        "They",
+        "are",
+        "businesses",
+        "devices",
+        "this",
+        "I'm",
+        "left"
+      ]
+    },
+    {
+      "attemptNumber": 1,
+      "challengeType": "word_bank",
+      "directionMode": "auto",
+      "domSnapshot": {
+        "challengeTestAttr": "challenge challenge-translate",
+        "elementCounts": {
+          "audioTokens": 0,
+          "choices": 0,
+          "storyLines": 0,
+          "textInputs": 0,
+          "textTokens": 6
+        },
+        "headerText": "Write this in English",
+        "inputKinds": [
+          "word-bank",
+          "text-tokens:6"
+        ],
+        "sampleDataTests": [
+          "challenge-header",
+          "hint-token",
+          "Have-challenge-tap-token",
+          "challenge-tap-token-text",
+          "you-challenge-tap-token",
+          "already-challenge-tap-token",
+          "completed-challenge-tap-token",
+          "the-challenge-tap-token",
+          "registration-challenge-tap-token",
+          "word-bank",
+          "assemble-challenge-tap-token to",
+          "team-challenge-tap-token",
+          "end-challenge-tap-token"
+        ],
+        "urlPath": "/lesson"
+      },
+      "extensionVersion": "1.9.0",
+      "gaveUp": false,
+      "id": "fb-1797048324681-13ygk",
+      "promptText": "Hai già completato la registrazione?",
+      "rejectedAnswers": [
+        "Have you already completed registration",
+        "Have you completed registration"
+      ],
+      "resolvedDirection": "it-en",
+      "source": "Terjemahan Daring",
+      "suggestedAnswer": "Have you already completed registration?",
+      "timestamp": "2026-12-12T04:05:24.681Z",
+      "vote": "like",
+      "wordBank": [
+        "to assemble",
+        "already",
+        "you",
+        "team",
+        "completed",
+        "Have",
+        "registration",
+        "end",
+        "the"
+      ]
+    },
+    {
+      "attemptNumber": 1,
+      "challengeType": "match_pairs",
+      "directionMode": "auto",
+      "domSnapshot": {
+        "challengeTestAttr": "challenge challenge-match",
+        "elementCounts": {
+          "audioTokens": 0,
+          "choices": 0,
+          "storyLines": 0,
+          "textInputs": 0,
+          "textTokens": 10
+        },
+        "headerText": "Select the matching pairs",
+        "inputKinds": [
+          "text-tokens:10"
+        ],
+        "sampleDataTests": [
+          "challenge-header",
+          "graphic-challenge-tap-token",
+          "challenge-tap-token-text",
+          "contest-challenge-tap-token",
+          "expense-challenge-tap-token",
+          "exterior-challenge-tap-token",
+          "global-challenge-tap-token",
+          "esterno-challenge-tap-token",
+          "mondiale-challenge-tap-token",
+          "concorso-challenge-tap-token",
+          "spesa-challenge-tap-token",
+          "grafica-challenge-tap-token"
+        ],
+        "urlPath": "/lesson"
+      },
+      "extensionVersion": "1.9.0",
+      "gaveUp": false,
+      "id": "fb-1797048283119-nh6u0",
+      "leftColumn": [
+        "graphic",
+        "contest",
+        "expense",
+        "exterior",
+        "global"
+      ],
+      "promptText": "Cocokkan pasangan kata",
+      "rejectedAnswers": [
+        "graphic -> esterno\ncontest -> mondiale\nexpense -> concorso\nexterior -> spesa\nglobal -> grafica"
+      ],
+      "resolvedDirection": "it-en",
+      "rightColumn": [
+        "esterno",
+        "mondiale",
+        "concorso",
+        "spesa",
+        "grafica"
+      ],
+      "source": "Kamus Lokal",
+      "suggestedAnswer": "graphic -> esterno\ncontest -> mondiale\nexpense -> concorso\nexterior -> spesa\nglobal -> grafica",
+      "timestamp": "2026-12-12T04:04:43.119Z",
+      "vote": "dislike"
+    },
+    {
+      "attemptNumber": 1,
+      "challengeType": "word_bank",
+      "directionMode": "auto",
+      "domSnapshot": {
+        "challengeTestAttr": "challenge challenge-translate",
+        "elementCounts": {
+          "audioTokens": 0,
+          "choices": 0,
+          "storyLines": 0,
+          "textInputs": 0,
+          "textTokens": 7
+        },
+        "headerText": "Write this in English",
+        "inputKinds": [
+          "word-bank",
+          "text-tokens:7"
+        ],
+        "sampleDataTests": [
+          "challenge-header",
+          "hint-token",
+          "the-challenge-tap-token",
+          "challenge-tap-token-text",
+          "registration-challenge-tap-token",
+          "data-challenge-tap-token",
+          "word-bank",
+          "together-challenge-tap-token",
+          "signed-challenge-tap-token",
+          "would-challenge-tap-token",
+          "computers-challenge-tap-token"
+        ],
+        "urlPath": "/lesson"
+      },
+      "extensionVersion": "1.9.0",
+      "gaveUp": false,
+      "id": "fb-1797048209517-e9zbg",
+      "promptText": "i dati di registrazione",
+      "rejectedAnswers": [
+        "registration data"
+      ],
+      "resolvedDirection": "it-en",
+      "source": "Terjemahan Daring",
+      "suggestedAnswer": "registration data",
+      "timestamp": "2026-12-12T04:03:29.517Z",
+      "vote": "dislike",
+      "wordBank": [
+        "together",
+        "signed",
+        "the",
+        "would",
+        "computers",
+        "data",
+        "registration"
+      ]
+    },
+    {
+      "attemptNumber": 1,
+      "challengeType": "word_bank",
+      "directionMode": "auto",
+      "domSnapshot": {
+        "challengeTestAttr": "challenge challenge-translate",
+        "elementCounts": {
+          "audioTokens": 0,
+          "choices": 0,
+          "storyLines": 0,
+          "textInputs": 0,
+          "textTokens": 5
+        },
+        "headerText": "Write this in English",
+        "inputKinds": [
+          "word-bank",
+          "text-tokens:5"
+        ],
+        "sampleDataTests": [
+          "challenge-header",
+          "hint-token",
+          "Do-challenge-tap-token",
+          "challenge-tap-token-text",
+          "you-challenge-tap-token",
+          "think-challenge-tap-token",
+          "modern-challenge-tap-token",
+          "graphics-challenge-tap-token",
+          "word-bank",
+          "Every-challenge-tap-token",
+          "are-challenge-tap-token",
+          "charge-challenge-tap-token",
+          "the-challenge-tap-token",
+          "helps-challenge-tap-token"
+        ],
+        "urlPath": "/lesson"
+      },
+      "extensionVersion": "1.9.0",
+      "gaveUp": false,
+      "id": "fb-1797048195292-hmuu1",
+      "promptText": "Secondo te, la grafica è moderna?",
+      "rejectedAnswers": [
+        "you are the graphics modern"
+      ],
+      "resolvedDirection": "it-en",
+      "source": "Terjemahan Daring",
+      "suggestedAnswer": "you are the graphics modern",
+      "timestamp": "2026-12-12T04:03:15.292Z",
+      "vote": "dislike",
+      "wordBank": [
+        "graphics",
+        "Every",
+        "are",
+        "charge",
+        "think",
+        "Do",
+        "you",
+        "the",
+        "helps",
+        "modern"
+      ]
+    },
+    {
+      "attemptNumber": 1,
+      "challengeType": "word_bank",
+      "directionMode": "auto",
+      "domSnapshot": {
+        "challengeTestAttr": "challenge challenge-translate",
+        "elementCounts": {
+          "audioTokens": 0,
+          "choices": 0,
+          "storyLines": 0,
+          "textInputs": 0,
+          "textTokens": 8
+        },
+        "headerText": "Write this in English",
+        "inputKinds": [
+          "word-bank",
+          "text-tokens:8"
+        ],
+        "sampleDataTests": [
+          "challenge-header",
+          "hint-token",
+          "He-challenge-tap-token",
+          "challenge-tap-token-text",
+          "has-challenge-tap-token",
+          "developed-challenge-tap-token",
+          "a-challenge-tap-token",
+          "new-challenge-tap-token",
+          "type-challenge-tap-token",
+          "of-challenge-tap-token",
+          "computer-challenge-tap-token",
+          "word-bank",
+          "hopeless-challenge-tap-token",
+          "local-challenge-tap-token",
+          "again-challenge-tap-token",
+          "building-challenge-tap-token"
+        ],
+        "urlPath": "/lesson"
+      },
+      "extensionVersion": "1.9.0",
+      "gaveUp": false,
+      "id": "fb-1797048160453-mh4vt",
+      "promptText": "Ha sviluppato un nuovo tipo di computer.",
+      "rejectedAnswers": [
+        "He developed a new type of computer"
+      ],
+      "resolvedDirection": "it-en",
+      "source": "Auto-Learn",
+      "suggestedAnswer": "He developed a new type of computer",
+      "timestamp": "2026-12-12T04:02:40.453Z",
+      "vote": "dislike",
+      "wordBank": [
+        "type",
+        "has",
+        "a",
+        "new",
+        "hopeless",
+        "local",
+        "again",
+        "computer",
+        "He",
+        "of",
+        "building",
+        "developed"
+      ]
+    },
+    {
+      "attemptNumber": 2,
+      "challengeType": "word_bank",
+      "directionMode": "auto",
+      "domSnapshot": {
+        "challengeTestAttr": "challenge challenge-translate",
+        "elementCounts": {
+          "audioTokens": 0,
+          "choices": 0,
+          "storyLines": 0,
+          "textInputs": 0,
+          "textTokens": 9
+        },
+        "headerText": "Write this in English",
+        "inputKinds": [
+          "word-bank",
+          "text-tokens:9"
+        ],
+        "sampleDataTests": [
+          "challenge-header",
+          "hint-token",
+          "They-challenge-tap-token",
+          "challenge-tap-token-text",
+          "are-challenge-tap-token",
+          "developing-challenge-tap-token",
+          "this-challenge-tap-token",
+          "new-challenge-tap-token",
+          "devices-challenge-tap-token",
+          "word-bank",
+          "left-challenge-tap-token",
+          "businesses-challenge-tap-token",
+          "I'm-challenge-tap-token"
+        ],
+        "urlPath": "/lesson"
+      },
+      "extensionVersion": "1.9.0",
+      "gaveUp": false,
+      "id": "fb-1797048127038-49xpe",
+      "promptText": "Sviluppano nuovi dispositivi.",
+      "rejectedAnswers": [
+        "They new devices",
+        "They develop new devices."
+      ],
+      "resolvedDirection": "it-en",
+      "source": "Terjemahan Daring",
+      "suggestedAnswer": "They develop new devices.",
+      "timestamp": "2026-12-12T04:02:07.038Z",
+      "vote": "dislike",
+      "wordBank": [
+        "They",
+        "are",
+        "developing",
+        "this",
+        "new",
+        "devices",
+        "left",
+        "businesses",
+        "I'm"
+      ]
+    },
+    {
+      "attemptNumber": 1,
+      "challengeType": "word_bank",
+      "directionMode": "auto",
+      "domSnapshot": {
+        "challengeTestAttr": "challenge challenge-translate",
+        "elementCounts": {
+          "audioTokens": 0,
+          "choices": 0,
+          "storyLines": 0,
+          "textInputs": 0,
+          "textTokens": 9
+        },
+        "headerText": "Write this in English",
+        "inputKinds": [
+          "word-bank",
+          "text-tokens:9"
+        ],
+        "sampleDataTests": [
+          "challenge-header",
+          "hint-token",
+          "They-challenge-tap-token",
+          "challenge-tap-token-text",
+          "are-challenge-tap-token",
+          "developing-challenge-tap-token",
+          "this-challenge-tap-token",
+          "new-challenge-tap-token",
+          "devices-challenge-tap-token",
+          "word-bank",
+          "left-challenge-tap-token",
+          "businesses-challenge-tap-token",
+          "I'm-challenge-tap-token"
+        ],
+        "urlPath": "/lesson"
+      },
+      "extensionVersion": "1.9.0",
+      "gaveUp": false,
+      "id": "fb-1797048125763-4osau",
+      "promptText": "Sviluppano nuovi dispositivi.",
+      "rejectedAnswers": [
+        "They new devices",
+        "They develop new devices."
+      ],
+      "resolvedDirection": "it-en",
+      "source": "Terjemahan Daring",
+      "suggestedAnswer": "They develop new devices.",
+      "timestamp": "2026-12-12T04:02:05.763Z",
+      "vote": "dislike",
+      "wordBank": [
+        "They",
+        "are",
+        "developing",
+        "this",
+        "new",
+        "devices",
+        "left",
+        "businesses",
+        "I'm"
+      ]
+    },
+    {
+      "attemptNumber": 1,
+      "challengeType": "word_bank",
+      "directionMode": "auto",
+      "domSnapshot": {
+        "challengeTestAttr": "challenge challenge-translate",
+        "elementCounts": {
+          "audioTokens": 0,
+          "choices": 0,
+          "storyLines": 0,
+          "textInputs": 0,
+          "textTokens": 9
+        },
+        "headerText": "Write this in English",
+        "inputKinds": [
+          "word-bank",
+          "text-tokens:9"
+        ],
+        "sampleDataTests": [
+          "challenge-header",
+          "hint-token",
+          "They-challenge-tap-token",
+          "challenge-tap-token-text",
+          "are-challenge-tap-token",
+          "developing-challenge-tap-token",
+          "this-challenge-tap-token",
+          "new-challenge-tap-token",
+          "devices-challenge-tap-token",
+          "word-bank",
+          "left-challenge-tap-token",
+          "businesses-challenge-tap-token",
+          "I'm-challenge-tap-token"
+        ],
+        "urlPath": "/lesson"
+      },
+      "extensionVersion": "1.9.0",
+      "gaveUp": false,
+      "id": "fb-1797048124122-5b7zq",
+      "promptText": "Sviluppano nuovi dispositivi.",
+      "rejectedAnswers": [
+        "Stiamo sviluppando nuovi dispositivi."
+      ],
+      "resolvedDirection": "en-it",
+      "source": "Terjemahan Daring · Auto-Learn",
+      "suggestedAnswer": "Stiamo sviluppando nuovi dispositivi.",
+      "timestamp": "2026-12-12T04:02:04.122Z",
+      "vote": "dislike",
+      "wordBank": [
+        "They",
+        "are",
+        "developing",
+        "this",
+        "new",
+        "devices",
+        "left",
+        "businesses",
+        "I'm"
+      ]
+    },
+    {
+      "attemptNumber": 2,
+      "challengeType": "word_bank",
+      "directionMode": "auto",
+      "domSnapshot": {
+        "challengeTestAttr": "challenge challenge-translate",
+        "elementCounts": {
+          "audioTokens": 0,
+          "choices": 0,
+          "storyLines": 0,
+          "textInputs": 0,
+          "textTokens": 9
+        },
+        "headerText": "Write this in English",
+        "inputKinds": [
+          "word-bank",
+          "text-tokens:9"
+        ],
+        "sampleDataTests": [
+          "challenge-header",
+          "hint-token",
+          "They-challenge-tap-token",
+          "challenge-tap-token-text",
+          "are-challenge-tap-token",
+          "developing-challenge-tap-token",
+          "this-challenge-tap-token",
+          "new-challenge-tap-token",
+          "devices-challenge-tap-token",
+          "word-bank",
+          "left-challenge-tap-token",
+          "businesses-challenge-tap-token",
+          "I'm-challenge-tap-token"
+        ],
+        "urlPath": "/lesson"
+      },
+      "extensionVersion": "1.9.0",
+      "gaveUp": false,
+      "id": "fb-1797048122790-zg9a5",
+      "promptText": "Sviluppano nuovi dispositivi.",
+      "rejectedAnswers": [
+        "They new devices",
+        "They develop new devices."
+      ],
+      "resolvedDirection": "it-en",
+      "source": "Terjemahan Daring",
+      "suggestedAnswer": "They develop new devices.",
+      "timestamp": "2026-12-12T04:02:02.790Z",
+      "vote": "dislike",
+      "wordBank": [
+        "They",
+        "are",
+        "developing",
+        "this",
+        "new",
+        "devices",
+        "left",
+        "businesses",
+        "I'm"
+      ]
+    },
+    {
+      "attemptNumber": 1,
+      "challengeType": "word_bank",
+      "directionMode": "auto",
+      "domSnapshot": {
+        "challengeTestAttr": "challenge challenge-translate",
+        "elementCounts": {
+          "audioTokens": 0,
+          "choices": 0,
+          "storyLines": 0,
+          "textInputs": 0,
+          "textTokens": 9
+        },
+        "headerText": "Write this in English",
+        "inputKinds": [
+          "word-bank",
+          "text-tokens:9"
+        ],
+        "sampleDataTests": [
+          "challenge-header",
+          "hint-token",
+          "They-challenge-tap-token",
+          "challenge-tap-token-text",
+          "are-challenge-tap-token",
+          "developing-challenge-tap-token",
+          "this-challenge-tap-token",
+          "new-challenge-tap-token",
+          "devices-challenge-tap-token",
+          "word-bank",
+          "left-challenge-tap-token",
+          "businesses-challenge-tap-token",
+          "I'm-challenge-tap-token"
+        ],
+        "urlPath": "/lesson"
+      },
+      "extensionVersion": "1.9.0",
+      "gaveUp": false,
+      "id": "fb-1797048121029-l96wc",
+      "promptText": "Sviluppano nuovi dispositivi.",
+      "rejectedAnswers": [
+        "They new devices",
+        "They develop new devices."
+      ],
+      "resolvedDirection": "it-en",
+      "source": "Terjemahan Daring",
+      "suggestedAnswer": "They develop new devices.",
+      "timestamp": "2026-12-12T04:02:01.029Z",
+      "vote": "dislike",
+      "wordBank": [
+        "They",
+        "are",
+        "developing",
+        "this",
+        "new",
+        "devices",
+        "left",
+        "businesses",
+        "I'm"
+      ]
+    },
+    {
+      "attemptNumber": 2,
+      "challengeType": "word_bank",
+      "directionMode": "auto",
+      "domSnapshot": {
+        "challengeTestAttr": "challenge challenge-translate",
+        "elementCounts": {
+          "audioTokens": 0,
+          "choices": 0,
+          "storyLines": 0,
+          "textInputs": 0,
+          "textTokens": 9
+        },
+        "headerText": "Write this in English",
+        "inputKinds": [
+          "word-bank",
+          "text-tokens:9"
+        ],
+        "sampleDataTests": [
+          "challenge-header",
+          "hint-token",
+          "They-challenge-tap-token",
+          "challenge-tap-token-text",
+          "are-challenge-tap-token",
+          "developing-challenge-tap-token",
+          "this-challenge-tap-token",
+          "new-challenge-tap-token",
+          "devices-challenge-tap-token",
+          "word-bank",
+          "left-challenge-tap-token",
+          "businesses-challenge-tap-token",
+          "I'm-challenge-tap-token"
+        ],
+        "urlPath": "/lesson"
+      },
+      "extensionVersion": "1.9.0",
+      "gaveUp": false,
+      "id": "fb-1797048118653-hc67q",
+      "promptText": "Sviluppano nuovi dispositivi.",
+      "rejectedAnswers": [
+        "They new devices",
+        "They develop new devices."
+      ],
+      "resolvedDirection": "it-en",
+      "source": "Terjemahan Daring",
+      "suggestedAnswer": "They develop new devices.",
+      "timestamp": "2026-12-12T04:01:58.653Z",
+      "vote": "dislike",
+      "wordBank": [
+        "They",
+        "are",
+        "developing",
+        "this",
+        "new",
+        "devices",
+        "left",
+        "businesses",
+        "I'm"
+      ]
+    },
+    {
+      "attemptNumber": 1,
+      "challengeType": "word_bank",
+      "directionMode": "auto",
+      "domSnapshot": {
+        "challengeTestAttr": "challenge challenge-translate",
+        "elementCounts": {
+          "audioTokens": 0,
+          "choices": 0,
+          "storyLines": 0,
+          "textInputs": 0,
+          "textTokens": 9
+        },
+        "headerText": "Write this in English",
+        "inputKinds": [
+          "word-bank",
+          "text-tokens:9"
+        ],
+        "sampleDataTests": [
+          "challenge-header",
+          "hint-token",
+          "They-challenge-tap-token",
+          "challenge-tap-token-text",
+          "are-challenge-tap-token",
+          "developing-challenge-tap-token",
+          "this-challenge-tap-token",
+          "new-challenge-tap-token",
+          "devices-challenge-tap-token",
+          "word-bank",
+          "left-challenge-tap-token",
+          "businesses-challenge-tap-token",
+          "I'm-challenge-tap-token"
+        ],
+        "urlPath": "/lesson"
+      },
+      "extensionVersion": "1.9.0",
+      "gaveUp": false,
+      "id": "fb-1797048116903-bbj0f",
+      "promptText": "Sviluppano nuovi dispositivi.",
+      "rejectedAnswers": [
+        "They new devices",
+        "They develop new devices."
+      ],
+      "resolvedDirection": "it-en",
+      "source": "Terjemahan Daring",
+      "suggestedAnswer": "They develop new devices.",
+      "timestamp": "2026-12-12T04:01:56.903Z",
+      "vote": "dislike",
+      "wordBank": [
+        "They",
+        "are",
+        "developing",
+        "this",
+        "new",
+        "devices",
+        "left",
+        "businesses",
+        "I'm"
+      ]
+    },
+    {
+      "attemptNumber": 1,
+      "challengeType": "word_bank",
+      "directionMode": "auto",
+      "domSnapshot": {
+        "challengeTestAttr": "challenge challenge-translate",
+        "elementCounts": {
+          "audioTokens": 0,
+          "choices": 0,
+          "storyLines": 0,
+          "textInputs": 0,
+          "textTokens": 9
+        },
+        "headerText": "Write this in English",
+        "inputKinds": [
+          "word-bank",
+          "text-tokens:9"
+        ],
+        "sampleDataTests": [
+          "challenge-header",
+          "hint-token",
+          "They-challenge-tap-token",
+          "challenge-tap-token-text",
+          "are-challenge-tap-token",
+          "developing-challenge-tap-token",
+          "this-challenge-tap-token",
+          "new-challenge-tap-token",
+          "devices-challenge-tap-token",
+          "word-bank",
+          "left-challenge-tap-token",
+          "businesses-challenge-tap-token",
+          "I'm-challenge-tap-token"
+        ],
+        "urlPath": "/lesson"
+      },
+      "extensionVersion": "1.9.0",
+      "gaveUp": false,
+      "id": "fb-1797048114757-k4xds",
+      "promptText": "Sviluppano nuovi dispositivi.",
+      "rejectedAnswers": [
+        "Stiamo sviluppando nuovi dispositivi."
+      ],
+      "resolvedDirection": "en-it",
+      "source": "Terjemahan Daring · Auto-Learn",
+      "suggestedAnswer": "Stiamo sviluppando nuovi dispositivi.",
+      "timestamp": "2026-12-12T04:01:54.757Z",
+      "vote": "dislike",
+      "wordBank": [
+        "They",
+        "are",
+        "developing",
+        "this",
+        "new",
+        "devices",
+        "left",
+        "businesses",
+        "I'm"
+      ]
+    },
+    {
+      "attemptNumber": 2,
+      "challengeType": "word_bank",
+      "directionMode": "auto",
+      "domSnapshot": {
+        "challengeTestAttr": "challenge challenge-translate",
+        "elementCounts": {
+          "audioTokens": 0,
+          "choices": 0,
+          "storyLines": 0,
+          "textInputs": 0,
+          "textTokens": 9
+        },
+        "headerText": "Write this in English",
+        "inputKinds": [
+          "word-bank",
+          "text-tokens:9"
+        ],
+        "sampleDataTests": [
+          "challenge-header",
+          "hint-token",
+          "They-challenge-tap-token",
+          "challenge-tap-token-text",
+          "are-challenge-tap-token",
+          "developing-challenge-tap-token",
+          "this-challenge-tap-token",
+          "new-challenge-tap-token",
+          "devices-challenge-tap-token",
+          "word-bank",
+          "left-challenge-tap-token",
+          "businesses-challenge-tap-token",
+          "I'm-challenge-tap-token"
+        ],
+        "urlPath": "/lesson"
+      },
+      "extensionVersion": "1.9.0",
+      "gaveUp": false,
+      "id": "fb-1797048112541-czjn7",
+      "promptText": "Sviluppano nuovi dispositivi.",
+      "rejectedAnswers": [
+        "They new devices",
+        "They develop new devices."
+      ],
+      "resolvedDirection": "it-en",
+      "source": "Terjemahan Daring",
+      "suggestedAnswer": "They develop new devices.",
+      "timestamp": "2026-12-12T04:01:52.541Z",
+      "vote": "dislike",
+      "wordBank": [
+        "They",
+        "developing",
+        "this",
+        "new",
+        "devices",
+        "left",
+        "are",
+        "businesses",
+        "I'm"
+      ]
+    },
+    {
+      "attemptNumber": 1,
+      "challengeType": "word_bank",
+      "directionMode": "auto",
+      "domSnapshot": {
+        "challengeTestAttr": "challenge challenge-translate",
+        "elementCounts": {
+          "audioTokens": 0,
+          "choices": 0,
+          "storyLines": 0,
+          "textInputs": 0,
+          "textTokens": 9
+        },
+        "headerText": "Write this in English",
+        "inputKinds": [
+          "word-bank",
+          "text-tokens:9"
+        ],
+        "sampleDataTests": [
+          "challenge-header",
+          "hint-token",
+          "They-challenge-tap-token",
+          "challenge-tap-token-text",
+          "developing-challenge-tap-token",
+          "this-challenge-tap-token",
+          "new-challenge-tap-token",
+          "devices-challenge-tap-token",
+          "word-bank",
+          "left-challenge-tap-token",
+          "are-challenge-tap-token",
+          "businesses-challenge-tap-token",
+          "I'm-challenge-tap-token"
+        ],
+        "urlPath": "/lesson"
+      },
+      "extensionVersion": "1.9.0",
+      "gaveUp": false,
+      "id": "fb-1797048103605-4o7bp",
+      "promptText": "Sviluppano nuovi dispositivi.",
+      "rejectedAnswers": [
+        "They new devices",
+        "They develop new devices."
+      ],
+      "resolvedDirection": "it-en",
+      "source": "Terjemahan Daring",
+      "suggestedAnswer": "They develop new devices.",
+      "timestamp": "2026-12-12T04:01:43.605Z",
+      "vote": "dislike",
+      "wordBank": [
+        "They",
+        "left",
+        "new",
+        "are",
+        "businesses",
+        "devices",
+        "developing",
+        "I'm",
+        "this"
+      ]
+    },
+    {
+      "attemptNumber": 2,
+      "challengeType": "word_bank",
+      "directionMode": "auto",
+      "domSnapshot": {
+        "challengeTestAttr": "challenge challenge-translate",
+        "elementCounts": {
+          "audioTokens": 0,
+          "choices": 0,
+          "storyLines": 0,
+          "textInputs": 0,
+          "textTokens": 9
+        },
+        "headerText": "Write this in English",
+        "inputKinds": [
+          "word-bank",
+          "text-tokens:9"
+        ],
+        "sampleDataTests": [
+          "challenge-header",
+          "hint-token",
+          "They-challenge-tap-token",
+          "challenge-tap-token-text",
+          "word-bank",
+          "left-challenge-tap-token",
+          "new-challenge-tap-token",
+          "are-challenge-tap-token",
+          "businesses-challenge-tap-token",
+          "devices-challenge-tap-token",
+          "developing-challenge-tap-token",
+          "I'm-challenge-tap-token",
+          "this-challenge-tap-token"
+        ],
+        "urlPath": "/lesson"
+      },
+      "extensionVersion": "1.9.0",
+      "gaveUp": false,
+      "id": "fb-1797048085534-glcj9",
+      "promptText": "Sviluppano nuovi dispositivi.",
+      "rejectedAnswers": [
+        "They new devices",
+        "They develop new devices."
+      ],
+      "resolvedDirection": "it-en",
+      "source": "Terjemahan Daring · Auto-Learn",
+      "suggestedAnswer": "They develop new devices.",
+      "timestamp": "2026-12-12T04:01:25.534Z",
+      "vote": "dislike",
+      "wordBank": [
+        "left",
+        "new",
+        "are",
+        "businesses",
+        "devices",
+        "developing",
+        "I'm",
+        "this",
+        "They"
+      ]
+    },
+    {
+      "attemptNumber": 1,
+      "challengeType": "word_bank",
+      "directionMode": "auto",
+      "domSnapshot": {
+        "challengeTestAttr": "challenge challenge-translate",
+        "elementCounts": {
+          "audioTokens": 0,
+          "choices": 0,
+          "storyLines": 0,
+          "textInputs": 0,
+          "textTokens": 9
+        },
+        "headerText": "Write this in English",
+        "inputKinds": [
+          "word-bank",
+          "text-tokens:9"
+        ],
+        "sampleDataTests": [
+          "challenge-header",
+          "hint-token",
+          "word-bank",
+          "left-challenge-tap-token",
+          "challenge-tap-token-text",
+          "new-challenge-tap-token",
+          "are-challenge-tap-token",
+          "businesses-challenge-tap-token",
+          "devices-challenge-tap-token",
+          "developing-challenge-tap-token",
+          "I'm-challenge-tap-token",
+          "this-challenge-tap-token",
+          "They-challenge-tap-token"
+        ],
+        "urlPath": "/lesson"
+      },
+      "extensionVersion": "1.9.0",
+      "gaveUp": false,
+      "id": "fb-1797048077146-1pnou",
+      "promptText": "Sviluppano nuovi dispositivi.",
+      "rejectedAnswers": [
+        "They new devices"
+      ],
+      "resolvedDirection": "it-en",
+      "source": "Terjemahan Daring",
+      "suggestedAnswer": "They new devices",
+      "timestamp": "2026-12-12T04:01:17.146Z",
+      "vote": "dislike",
+      "wordBank": [
+        "left",
+        "new",
+        "are",
+        "businesses",
+        "devices",
+        "developing",
+        "I'm",
+        "this",
+        "They"
+      ]
+    },
+    {
+      "attemptNumber": 1,
+      "challengeType": "word_bank",
+      "directionMode": "auto",
+      "domSnapshot": {
+        "challengeTestAttr": "challenge challenge-translate",
+        "elementCounts": {
+          "audioTokens": 0,
+          "choices": 0,
+          "storyLines": 0,
+          "textInputs": 0,
+          "textTokens": 5
+        },
+        "headerText": "Write this in English",
+        "inputKinds": [
+          "word-bank",
+          "text-tokens:5"
+        ],
+        "sampleDataTests": [
+          "challenge-header",
+          "hint-token",
+          "Have-challenge-tap-token",
+          "challenge-tap-token-text",
+          "you-challenge-tap-token",
+          "completed-challenge-tap-token",
+          "the-challenge-tap-token",
+          "registration-challenge-tap-token",
+          "word-bank",
+          "already-challenge-tap-token",
+          "team-challenge-tap-token",
+          "assemble-challenge-tap-token to",
+          "end-challenge-tap-token"
+        ],
+        "urlPath": "/lesson"
+      },
+      "extensionVersion": "1.9.0",
+      "gaveUp": false,
+      "id": "fb-1797048066077-6weok",
+      "promptText": "Hai già completato la registrazione?",
+      "rejectedAnswers": [
+        "Have you already completed registration",
+        "Have you completed registration"
+      ],
+      "resolvedDirection": "it-en",
+      "source": "Terjemahan Daring",
+      "suggestedAnswer": "Have you already completed registration?",
+      "timestamp": "2026-12-12T04:01:06.077Z",
+      "vote": "like",
+      "wordBank": [
+        "Have",
+        "you",
+        "completed",
+        "the",
+        "registration"
+      ]
+    },
+    {
+      "attemptNumber": 2,
+      "challengeType": "word_bank",
+      "directionMode": "auto",
+      "domSnapshot": {
+        "challengeTestAttr": "challenge challenge-translate",
+        "elementCounts": {
+          "audioTokens": 0,
+          "choices": 0,
+          "storyLines": 0,
+          "textInputs": 0,
+          "textTokens": 5
+        },
+        "headerText": "Write this in English",
+        "inputKinds": [
+          "word-bank",
+          "text-tokens:5"
+        ],
+        "sampleDataTests": [
+          "challenge-header",
+          "hint-token",
+          "Have-challenge-tap-token",
+          "challenge-tap-token-text",
+          "you-challenge-tap-token",
+          "completed-challenge-tap-token",
+          "the-challenge-tap-token",
+          "registration-challenge-tap-token",
+          "word-bank",
+          "already-challenge-tap-token",
+          "team-challenge-tap-token",
+          "assemble-challenge-tap-token to",
+          "end-challenge-tap-token"
+        ],
+        "urlPath": "/lesson"
+      },
+      "extensionVersion": "1.9.0",
+      "gaveUp": false,
+      "id": "fb-1797048060269-8elr4",
+      "promptText": "Hai già completato la registrazione?",
+      "rejectedAnswers": [
+        "Have you already completed registration",
+        "Have you completed registration"
+      ],
+      "resolvedDirection": "it-en",
+      "source": "Terjemahan Daring",
+      "suggestedAnswer": "Have you completed registration",
+      "timestamp": "2026-12-12T04:01:00.269Z",
+      "vote": "dislike",
+      "wordBank": [
+        "Have",
+        "you",
+        "completed",
+        "the",
+        "registration"
+      ]
+    },
+    {
+      "attemptNumber": 1,
+      "challengeType": "word_bank",
+      "directionMode": "auto",
+      "domSnapshot": {
+        "challengeTestAttr": "challenge challenge-translate",
+        "elementCounts": {
+          "audioTokens": 0,
+          "choices": 0,
+          "storyLines": 0,
+          "textInputs": 0,
+          "textTokens": 5
+        },
+        "headerText": "Write this in English",
+        "inputKinds": [
+          "word-bank",
+          "text-tokens:5"
+        ],
+        "sampleDataTests": [
+          "challenge-header",
+          "hint-token",
+          "Have-challenge-tap-token",
+          "challenge-tap-token-text",
+          "you-challenge-tap-token",
+          "completed-challenge-tap-token",
+          "the-challenge-tap-token",
+          "registration-challenge-tap-token",
+          "word-bank",
+          "already-challenge-tap-token",
+          "team-challenge-tap-token",
+          "assemble-challenge-tap-token to",
+          "end-challenge-tap-token"
+        ],
+        "urlPath": "/lesson"
+      },
+      "extensionVersion": "1.9.0",
+      "gaveUp": false,
+      "id": "fb-1797048053169-5pw1m",
+      "promptText": "Hai già completato la registrazione?",
+      "rejectedAnswers": [
+        "Have you already completed registration"
+      ],
+      "resolvedDirection": "it-en",
+      "source": "Auto-Learn",
+      "suggestedAnswer": "Have you already completed registration",
+      "timestamp": "2026-12-12T04:00:53.169Z",
+      "vote": "dislike",
+      "wordBank": [
+        "already",
+        "Have",
+        "the",
+        "team",
+        "completed",
+        "to assemble",
+        "you",
+        "registration",
+        "end"
+      ]
+    },
+    {
+      "attemptNumber": 1,
+      "challengeType": "word_bank",
+      "directionMode": "auto",
+      "domSnapshot": {
+        "challengeTestAttr": "challenge challenge-translate",
+        "elementCounts": {
+          "audioTokens": 0,
+          "choices": 0,
+          "storyLines": 0,
+          "textInputs": 0,
+          "textTokens": 2
+        },
+        "headerText": "Write this in English",
+        "inputKinds": [
+          "word-bank",
+          "text-tokens:2"
+        ],
+        "sampleDataTests": [
+          "challenge-header",
+          "hint-token",
+          "online-challenge-tap-token",
+          "challenge-tap-token-text",
+          "registration-challenge-tap-token",
+          "word-bank",
+          "of-challenge-tap-token",
+          "tomorrow-challenge-tap-token",
+          "be-challenge-tap-token",
+          "the-challenge-tap-token",
+          "June-challenge-tap-token"
+        ],
+        "urlPath": "/lesson"
+      },
+      "extensionVersion": "1.9.0",
+      "gaveUp": false,
+      "id": "fb-1797048043117-lxxue",
+      "promptText": "la registrazione online",
+      "rejectedAnswers": [],
+      "resolvedDirection": "it-en",
+      "source": "Auto-Learn",
+      "suggestedAnswer": "online registration",
+      "timestamp": "2026-12-12T04:00:43.117Z",
+      "vote": "like",
+      "wordBank": [
+        "of",
+        "tomorrow",
+        "registration",
+        "online",
+        "be",
+        "the",
+        "June"
+      ]
+    },
+    {
+      "attemptNumber": 2,
+      "challengeType": "multiple_choice",
+      "choiceIndex": 0,
+      "choices": [
+        "stupefatto",
+        "memoria",
+        "laurearsi"
+      ],
+      "directionMode": "auto",
+      "domSnapshot": {
+        "challengeTestAttr": "challenge challenge-assist",
+        "elementCounts": {
+          "audioTokens": 0,
+          "choices": 3,
+          "storyLines": 0,
+          "textInputs": 0,
+          "textTokens": 0
+        },
+        "headerText": "Select the correct meaning",
+        "inputKinds": [
+          "choices:3"
+        ],
+        "sampleDataTests": [
+          "challenge-header",
+          "challenge-choice",
+          "challenge-judge-text"
+        ],
+        "urlPath": "/lesson"
+      },
+      "extensionVersion": "1.9.0",
+      "gaveUp": false,
+      "id": "fb-1797048032451-pyo8h",
+      "promptText": "astonished",
+      "rejectedAnswers": [
+        "stupito"
+      ],
+      "resolvedDirection": "en-it",
+      "source": "Auto-Learn",
+      "suggestedAnswer": "stupefatto",
+      "timestamp": "2026-12-12T04:00:32.451Z",
+      "vote": "like"
+    },
+    {
+      "attemptNumber": 1,
+      "challengeType": "multiple_choice",
+      "choices": [
+        "stupefatto",
+        "memoria",
+        "laurearsi"
+      ],
+      "directionMode": "auto",
+      "domSnapshot": {
+        "challengeTestAttr": "challenge challenge-assist",
+        "elementCounts": {
+          "audioTokens": 0,
+          "choices": 3,
+          "storyLines": 0,
+          "textInputs": 0,
+          "textTokens": 0
+        },
+        "headerText": "Select the correct meaning",
+        "inputKinds": [
+          "choices:3"
+        ],
+        "sampleDataTests": [
+          "challenge-header",
+          "challenge-choice",
+          "challenge-judge-text"
+        ],
+        "urlPath": "/lesson"
+      },
+      "extensionVersion": "1.9.0",
+      "gaveUp": false,
+      "id": "fb-1797048023118-v311v",
+      "promptText": "astonished",
+      "rejectedAnswers": [
+        "stupito"
+      ],
+      "resolvedDirection": "en-it",
+      "source": "Terjemahan Daring",
+      "suggestedAnswer": "stupito",
+      "timestamp": "2026-12-12T04:00:23.118Z",
+      "vote": "dislike"
+    }
+  ]
+}

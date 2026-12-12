@@ -5,9 +5,18 @@ export const DISLIKED_ANSWERS_STORAGE_KEY = 'juniors_hints_disliked_answers_v1';
 export const MAX_DISLIKES_BEFORE_GIVE_UP = 3;
 export const MAX_FEEDBACK_LOGS = 500;
 export const MAX_DISLIKED_KEYS = 400;
-export const EXTENSION_VERSION = '1.9.0';
+export const MAX_SCREENSHOTS_STORED = 15;
+export const MAX_SCREENSHOT_DATA_URL_LEN = 260_000;
+export const EXTENSION_VERSION = '2.0.0';
 
 export type FeedbackVote = 'like' | 'dislike';
+
+export interface FeedbackScreenshotMeta {
+  width: number;
+  height: number;
+  sizeKB: number;
+  capturedAt: string;
+}
 
 export interface FeedbackDomSnapshot {
   urlPath: string;
@@ -46,6 +55,9 @@ export interface FeedbackRecord {
   blankTemplate?: string;
   storyContext?: string[];
   domSnapshot?: FeedbackDomSnapshot;
+  userCorrectAnswer?: string;
+  screenshotDataUrl?: string;
+  screenshotMeta?: FeedbackScreenshotMeta;
 }
 
 export type DislikedAnswersMap = Record<string, string[]>;
@@ -68,6 +80,8 @@ export interface FeedbackAnalysisReport {
     totalLikes: number;
     totalDislikes: number;
     totalGaveUp: number;
+    totalWithCorrection: number;
+    totalWithScreenshot: number;
     likeRatePercent: number | null;
     uniqueDislikedChallenges: number;
     byChallengeType: ChallengeTypeStats[];
@@ -75,6 +89,7 @@ export interface FeedbackAnalysisReport {
   };
   dislikedAnswers: DislikedAnswersMap;
   recentGaveUpCases: FeedbackRecord[];
+  recentCorrectionCases: FeedbackRecord[];
   feedbackLogs: FeedbackRecord[];
 }
 
@@ -95,6 +110,38 @@ export function makeFeedbackChallengeKey(
   promptText: string
 ): string {
   return `${String(challengeType || 'unknown').trim().toLowerCase()}|${direction}|${normalizeFeedbackText(promptText).slice(0, 180)}`;
+}
+
+/**
+ * Direction-agnostic session key so flipping auto direction on retry never resets the 3x Dislike counter.
+ */
+export function makeDirectionAgnosticSessionKey(
+  challengeType: string,
+  promptText: string
+): string {
+  return `${String(challengeType || 'unknown').trim().toLowerCase()}|${normalizeFeedbackText(promptText).slice(0, 180)}`;
+}
+
+export function isValidScreenshotDataUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  if (value.length < 40 || value.length > MAX_SCREENSHOT_DATA_URL_LEN) return false;
+  return /^data:image\/(jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(value);
+}
+
+export function pruneOldScreenshots(
+  logs: FeedbackRecord[],
+  maxCount = MAX_SCREENSHOTS_STORED
+): FeedbackRecord[] {
+  let kept = 0;
+  return logs.map((rec) => {
+    if (!rec.screenshotDataUrl) return rec;
+    if (kept < maxCount) {
+      kept += 1;
+      return rec;
+    }
+    const { screenshotDataUrl: _drop, screenshotMeta: _dropMeta, ...rest } = rec;
+    return rest;
+  });
 }
 
 export function isAnswerRejected(answer: string, rejectedAnswers: string[]): boolean {
@@ -152,8 +199,19 @@ export function createFeedbackRecord(input: {
   blankTemplate?: string;
   storyContext?: string[];
   domSnapshot?: FeedbackDomSnapshot;
+  userCorrectAnswer?: string;
+  screenshotDataUrl?: string;
+  screenshotMeta?: FeedbackScreenshotMeta;
   extensionVersion?: string;
 }): FeedbackRecord {
+  const cleanCorrection =
+    typeof input.userCorrectAnswer === 'string' && input.userCorrectAnswer.trim()
+      ? input.userCorrectAnswer.trim().slice(0, 400)
+      : undefined;
+  const cleanScreenshot = isValidScreenshotDataUrl(input.screenshotDataUrl)
+    ? input.screenshotDataUrl
+    : undefined;
+
   return {
     id: `fb-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     timestamp: new Date().toISOString(),
@@ -189,7 +247,64 @@ export function createFeedbackRecord(input: {
       ? { storyContext: input.storyContext.slice(-8) }
       : {}),
     ...(input.domSnapshot ? { domSnapshot: input.domSnapshot } : {}),
+    ...(cleanCorrection ? { userCorrectAnswer: cleanCorrection } : {}),
+    ...(cleanScreenshot ? { screenshotDataUrl: cleanScreenshot } : {}),
+    ...(cleanScreenshot && input.screenshotMeta ? { screenshotMeta: input.screenshotMeta } : {}),
   };
+}
+
+export function applyUserCorrectionToLogs(
+  logs: FeedbackRecord[],
+  params: {
+    challengeType: string;
+    directionMode?: string;
+    resolvedDirection: CourseDirection;
+    promptText: string;
+    suggestedAnswer?: string;
+    source?: string;
+    correctAnswer: string;
+    choices?: string[];
+    wordBank?: string[];
+  }
+): FeedbackRecord[] {
+  const cleanCorrect = String(params.correctAnswer || '').trim().slice(0, 400);
+  if (!cleanCorrect) return logs;
+
+  const targetSessionKey = makeDirectionAgnosticSessionKey(
+    params.challengeType,
+    params.promptText
+  );
+  const idx = logs.findIndex(
+    (rec) =>
+      makeDirectionAgnosticSessionKey(rec.challengeType, rec.promptText) === targetSessionKey
+  );
+
+  if (idx !== -1) {
+    const next = [...logs];
+    next[idx] = {
+      ...next[idx],
+      userCorrectAnswer: cleanCorrect,
+    };
+    return next;
+  }
+
+  const created = createFeedbackRecord({
+    vote: 'dislike',
+    attemptNumber: 1,
+    gaveUp: false,
+    challengeType: params.challengeType,
+    directionMode: params.directionMode || 'auto',
+    resolvedDirection: params.resolvedDirection,
+    promptText: params.promptText,
+    suggestedAnswer: params.suggestedAnswer || '',
+    rejectedAnswers: params.suggestedAnswer ? [params.suggestedAnswer] : [],
+    source: params.source || 'Koreksi Pengguna',
+    choices: params.choices,
+    wordBank: params.wordBank,
+    userCorrectAnswer: cleanCorrect,
+  });
+
+  return [created, ...logs].slice(0, MAX_FEEDBACK_LOGS);
 }
 
 export function sanitizeFeedbackLogs(rawList: unknown): FeedbackRecord[] {
@@ -310,11 +425,27 @@ export function sanitizeFeedbackLogs(rawList: unknown): FeedbackRecord[] {
       };
     }
 
+    if (typeof rec.userCorrectAnswer === 'string' && rec.userCorrectAnswer.trim()) {
+      record.userCorrectAnswer = rec.userCorrectAnswer.trim().slice(0, 400);
+    }
+    if (isValidScreenshotDataUrl(rec.screenshotDataUrl)) {
+      record.screenshotDataUrl = rec.screenshotDataUrl;
+      if (rec.screenshotMeta && typeof rec.screenshotMeta === 'object' && !Array.isArray(rec.screenshotMeta)) {
+        const sm = rec.screenshotMeta as Record<string, unknown>;
+        record.screenshotMeta = {
+          width: typeof sm.width === 'number' && Number.isFinite(sm.width) ? Math.round(sm.width) : 0,
+          height: typeof sm.height === 'number' && Number.isFinite(sm.height) ? Math.round(sm.height) : 0,
+          sizeKB: typeof sm.sizeKB === 'number' && Number.isFinite(sm.sizeKB) ? Math.round(sm.sizeKB) : 0,
+          capturedAt: typeof sm.capturedAt === 'string' ? sm.capturedAt.slice(0, 40) : timestamp,
+        };
+      }
+    }
+
     out.push(record);
     if (out.length >= MAX_FEEDBACK_LOGS) break;
   }
 
-  return out;
+  return pruneOldScreenshots(out, MAX_SCREENSHOTS_STORED);
 }
 
 export function sanitizeDislikedAnswersMap(raw: unknown): DislikedAnswersMap {
@@ -347,7 +478,7 @@ export function mergeFeedbackLogs(
     if (merged.length >= MAX_FEEDBACK_LOGS) break;
   }
   merged.sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''));
-  return merged.slice(0, MAX_FEEDBACK_LOGS);
+  return pruneOldScreenshots(merged.slice(0, MAX_FEEDBACK_LOGS), MAX_SCREENSHOTS_STORED);
 }
 
 export function mergeDislikedAnswersMaps(
@@ -370,6 +501,8 @@ export function buildFeedbackAnalysisReport(
   let totalLikes = 0;
   let totalDislikes = 0;
   let totalGaveUp = 0;
+  let totalWithCorrection = 0;
+  let totalWithScreenshot = 0;
 
   const byTypeMap = new Map<string, ChallengeTypeStats>();
   const bySourceMap = new Map<string, { source: string; likes: number; dislikes: number }>();
@@ -378,6 +511,8 @@ export function buildFeedbackAnalysisReport(
     if (log.vote === 'like') totalLikes += 1;
     else totalDislikes += 1;
     if (log.gaveUp) totalGaveUp += 1;
+    if (log.userCorrectAnswer && log.userCorrectAnswer.trim()) totalWithCorrection += 1;
+    if (log.screenshotDataUrl) totalWithScreenshot += 1;
 
     const typeKey = log.challengeType || 'unknown';
     const typeStat = byTypeMap.get(typeKey) ?? {
@@ -420,6 +555,8 @@ export function buildFeedbackAnalysisReport(
       totalLikes,
       totalDislikes,
       totalGaveUp,
+      totalWithCorrection,
+      totalWithScreenshot,
       likeRatePercent,
       uniqueDislikedChallenges: Object.keys(dislikedAnswers).length,
       byChallengeType,
@@ -427,6 +564,9 @@ export function buildFeedbackAnalysisReport(
     },
     dislikedAnswers,
     recentGaveUpCases: feedbackLogs.filter((l) => l.gaveUp).slice(0, 50),
+    recentCorrectionCases: feedbackLogs
+      .filter((l) => Boolean(l.userCorrectAnswer && l.userCorrectAnswer.trim()))
+      .slice(0, 50),
     feedbackLogs: feedbackLogs.slice(0, MAX_FEEDBACK_LOGS),
   };
 }
