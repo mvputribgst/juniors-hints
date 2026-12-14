@@ -45,8 +45,9 @@ function buildManifestJson(apiOrigin: string): string {
     'https://*.duolingo.com/*',
     'https://translate.googleapis.com/*',
     'https://api.mymemory.translated.net/*',
+    'https://*.run.app/*',
   ];
-  if (apiOrigin) {
+  if (apiOrigin && !hostPermissions.includes(`${apiOrigin}/*`)) {
     hostPermissions.push(`${apiOrigin}/*`);
   }
 
@@ -59,6 +60,7 @@ function buildManifestJson(apiOrigin: string): string {
         "Don't tell Duo. Membantu belajar bahasa Italia ↔ Inggris di Duolingo (termasuk Mode Story) dengan deteksi otomatis, tangkapan solusi resmi Duolingo, Auto-Learn terverifikasi, Confidence Gate, Dark Mode, & log analisis lengkap.",
       permissions: ['storage', 'tabs', 'activeTab', 'clipboardWrite'],
       host_permissions: hostPermissions,
+      optional_host_permissions: ['https://*/*', 'http://localhost/*'],
       background: {
         service_worker: 'background.js',
       },
@@ -1913,8 +1915,9 @@ async function testAiServerHealth(overrideEndpoint) {
         aiReady: false,
         status: 'auth_redirect',
         httpStatus: resp.status || 302,
+        serverOrigin: parsed.origin,
         message:
-          'Server terhalang halaman login (302). Gunakan Shared/Published App URL agar Gemini AI aktif langsung di ekstensi.',
+          'Server meminta sesi login AI Studio (302). Klik "Buka Server" untuk membuka aplikasi sekali di tab baru agar sesi aktif, lalu klik "Tes Koneksi AI" lagi — atau gunakan URL publik hasil Deploy Cloud Run.',
       };
     }
     const ct = (resp.headers.get('content-type') || '').toLowerCase();
@@ -1924,6 +1927,7 @@ async function testAiServerHealth(overrideEndpoint) {
         aiReady: false,
         status: 'http_error',
         httpStatus: resp.status || 500,
+        serverOrigin: parsed.origin,
         message: 'Server merespons HTTP ' + (resp.status || 500) + ' (bukan JSON /api/health).',
       };
     }
@@ -1934,6 +1938,7 @@ async function testAiServerHealth(overrideEndpoint) {
         aiReady: true,
         status: 'ok',
         httpStatus: 200,
+        serverOrigin: parsed.origin,
         message: 'Terhubung! Server Gemini AI aktif dan siap melayani soal Duolingo.',
       };
     }
@@ -1942,17 +1947,22 @@ async function testAiServerHealth(overrideEndpoint) {
       aiReady: false,
       status: 'http_error',
       httpStatus: 200,
+      serverOrigin: parsed.origin,
       message: 'Server terjangkau, tetapi layanan Gemini AI belum aktif di sisi server.',
     };
   } catch (err) {
     const isAbort = err && err.name === 'AbortError';
+    const detail = err && err.message ? ' (' + err.message + ')' : '';
     return {
       ok: false,
       aiReady: false,
       status: isAbort ? 'timeout' : 'network_error',
+      serverOrigin: parsed.origin,
       message: isAbort
         ? 'Koneksi ke server AI timeout (7 detik).'
-        : 'Server tidak terjangkau dari browser ini.',
+        : 'Server tidak terjangkau atau diblokir izin host' +
+          detail +
+          '. Klik "Buka Server" untuk mengecek akses, atau muat ulang ekstensi ZIP terbaru.',
     };
   } finally {
     clearTimeout(timeoutId);
@@ -7774,6 +7784,7 @@ function buildOptionsHtml(): string {
             <div class="btn-row">
               <button type="button" id="opt-endpoint-save" class="btn-primary">Simpan URL</button>
               <button type="button" id="opt-endpoint-test" class="btn-secondary">Tes Koneksi AI</button>
+              <button type="button" id="opt-endpoint-open" class="btn-secondary">Buka Server</button>
               <button type="button" id="opt-endpoint-reset" class="btn-secondary">Reset Bawaan</button>
             </div>
             <p id="opt-endpoint-status" class="hint" role="status"></p>
@@ -8149,6 +8160,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const optEndpoint = document.getElementById('opt-endpoint');
   const optEndpointSave = document.getElementById('opt-endpoint-save');
   const optEndpointTest = document.getElementById('opt-endpoint-test');
+  const optEndpointOpen = document.getElementById('opt-endpoint-open');
   const optEndpointReset = document.getElementById('opt-endpoint-reset');
   const optEndpointStatus = document.getElementById('opt-endpoint-status');
   const optCustomEn = document.getElementById('opt-custom-en');
@@ -8630,15 +8642,45 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  function ensureHostPermissionForEndpoint(urlStr) {
+    return new Promise((resolve) => {
+      try {
+        const parsed = new URL(urlStr);
+        const originPattern = parsed.origin + '/*';
+        if (
+          typeof chrome === 'undefined' ||
+          !chrome.permissions ||
+          typeof chrome.permissions.contains !== 'function'
+        ) {
+          resolve(true);
+          return;
+        }
+        chrome.permissions.contains({ origins: [originPattern] }, (hasPerm) => {
+          if (hasPerm || typeof chrome.permissions.request !== 'function') {
+            resolve(true);
+            return;
+          }
+          chrome.permissions.request({ origins: [originPattern] }, (granted) => {
+            resolve(Boolean(granted));
+          });
+        });
+      } catch {
+        resolve(false);
+      }
+    });
+  }
+
   optEndpointSave.addEventListener('click', () => {
     const candidate = optEndpoint.value.trim();
     if (!isValidEndpointUrl(candidate)) {
       setStatus('URL harus diawali https:// (atau http://localhost).');
       return;
     }
-    currentEndpoint = candidate;
-    saveSync({ apiEndpoint: candidate });
-    setStatus('URL server Fallback AI tersimpan.');
+    ensureHostPermissionForEndpoint(candidate).then(() => {
+      currentEndpoint = candidate;
+      saveSync({ apiEndpoint: candidate });
+      setStatus('URL server Fallback AI tersimpan.');
+    });
   });
 
   optEndpointReset.addEventListener('click', () => {
@@ -8648,29 +8690,58 @@ document.addEventListener('DOMContentLoaded', () => {
     setStatus('URL server dikembalikan ke bawaan.');
   });
 
+  if (optEndpointOpen) {
+    optEndpointOpen.addEventListener('click', () => {
+      const candidate = optEndpoint.value.trim() || currentEndpoint;
+      if (!isValidEndpointUrl(candidate)) {
+        setStatus('Masukkan URL server yang valid terlebih dahulu.');
+        return;
+      }
+      try {
+        const parsed = new URL(candidate);
+        if (typeof chrome !== 'undefined' && chrome.tabs && typeof chrome.tabs.create === 'function') {
+          chrome.tabs.create({ url: parsed.origin });
+        }
+      } catch {
+        setStatus('Format URL server tidak valid.');
+      }
+    });
+  }
+
   if (optEndpointTest) {
     optEndpointTest.addEventListener('click', () => {
       const candidate = optEndpoint.value.trim() || currentEndpoint;
+      if (!isValidEndpointUrl(candidate)) {
+        if (optEndpointStatus) {
+          optEndpointStatus.textContent = 'URL tidak valid. Harus diawali https:// atau http://localhost.';
+          optEndpointStatus.style.color = '#b45309';
+        }
+        return;
+      }
       if (optEndpointStatus) {
         optEndpointStatus.textContent = 'Menguji koneksi ke server AI…';
+        optEndpointStatus.style.color = '#475569';
       }
-      if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
-        chrome.runtime.sendMessage(
-          { type: 'TEST_AI_SERVER', apiEndpoint: candidate },
-          (resp) => {
-            if (chrome.runtime.lastError || !resp) {
-              if (optEndpointStatus) {
-                optEndpointStatus.textContent = 'Gagal menguji server AI dari service worker.';
+      ensureHostPermissionForEndpoint(candidate).then(() => {
+        if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+          chrome.runtime.sendMessage(
+            { type: 'TEST_AI_SERVER', apiEndpoint: candidate },
+            (resp) => {
+              if (chrome.runtime.lastError || !resp) {
+                if (optEndpointStatus) {
+                  optEndpointStatus.textContent = 'Gagal menguji server AI dari service worker.';
+                  optEndpointStatus.style.color = '#b45309';
+                }
+                return;
               }
-              return;
+              if (optEndpointStatus) {
+                optEndpointStatus.textContent = resp.message || 'Status: ' + resp.status;
+                optEndpointStatus.style.color = resp.aiReady ? '#047857' : '#b45309';
+              }
             }
-            if (optEndpointStatus) {
-              optEndpointStatus.textContent = resp.message || 'Status: ' + resp.status;
-              optEndpointStatus.style.color = resp.aiReady ? '#047857' : '#b45309';
-            }
-          }
-        );
-      }
+          );
+        }
+      });
     });
   }
 

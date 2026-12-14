@@ -946,7 +946,12 @@ test('generates valid v2.1.0 Manifest V3 extension with Decision Trace, Official
     'https://*.duolingo.com/*',
     'https://translate.googleapis.com/*',
     'https://api.mymemory.translated.net/*',
+    'https://*.run.app/*',
     'https://juniors-hints.run.app/*',
+  ]);
+  assert.deepEqual(parsed.optional_host_permissions, [
+    'https://*/*',
+    'http://localhost/*',
   ]);
   assert.ok(parsed.description.includes("Don't tell Duo"));
   assert.ok(parsed.description.includes('Mode Story'));
@@ -1072,6 +1077,7 @@ test('generates valid v2.1.0 Manifest V3 extension with Decision Trace, Official
   assert.ok(contentFile.content.includes('pd-correct-box'));
   assert.ok(optionsHtmlFile.content.includes('opt-screenshot'));
   assert.ok(optionsHtmlFile.content.includes('opt-endpoint-test'));
+  assert.ok(optionsHtmlFile.content.includes('opt-endpoint-open'));
   assert.ok(optionsHtmlFile.content.includes('opt-fb-export-compact'));
   assert.ok(popupHtmlFile.content.includes('toggle-screenshot'));
 
