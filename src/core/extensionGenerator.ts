@@ -35,9 +35,18 @@ export function sanitizeApiOrigin(rawOrigin?: string): string {
   }
 }
 
+export const PUBLISHED_AI_ORIGIN = 'https://juniors-hints.ai.studio';
+
+function isAuthGatedPreviewOrigin(origin: string): boolean {
+  return /^https:\/\/ais-(dev|pre)-[^/]+\.run\.app$/i.test(origin);
+}
+
 export function resolveDefaultAiEndpoint(explicitOrigin?: string): string {
   const origin = sanitizeApiOrigin(explicitOrigin);
-  return origin ? `${origin}/api/solve` : '';
+  if (!origin || isAuthGatedPreviewOrigin(origin)) {
+    return `${PUBLISHED_AI_ORIGIN}/api/solve`;
+  }
+  return `${origin}/api/solve`;
 }
 
 function buildManifestJson(apiOrigin: string): string {
@@ -45,6 +54,7 @@ function buildManifestJson(apiOrigin: string): string {
     'https://*.duolingo.com/*',
     'https://translate.googleapis.com/*',
     'https://api.mymemory.translated.net/*',
+    'https://*.ai.studio/*',
     'https://*.run.app/*',
   ];
   if (apiOrigin && !hostPermissions.includes(`${apiOrigin}/*`)) {
@@ -7041,7 +7051,7 @@ function buildPopupHtml(): string {
         <input
           id="ai-endpoint"
           type="url"
-          placeholder="https://.../api/solve"
+          placeholder="https://juniors-hints.ai.studio/api/solve"
           aria-label="Alamat server Fallback AI"
         />
         <div class="btn-row">
@@ -7793,7 +7803,7 @@ function buildOptionsHtml(): string {
 
           <div class="field">
             <label class="label" for="opt-endpoint">URL Server Fallback AI (/api/solve)</label>
-            <input id="opt-endpoint" type="url" placeholder="https://.../api/solve" />
+            <input id="opt-endpoint" type="url" placeholder="https://juniors-hints.ai.studio/api/solve" />
             <div class="btn-row">
               <button type="button" id="opt-endpoint-save" class="btn-primary">Simpan URL</button>
               <button type="button" id="opt-endpoint-test" class="btn-secondary">Tes Koneksi AI</button>

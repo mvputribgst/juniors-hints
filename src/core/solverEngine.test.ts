@@ -179,6 +179,22 @@ test('sanitizes extension Fallback AI server origins strictly', () => {
     resolveDefaultAiEndpoint('https://juniors-hints.run.app'),
     'https://juniors-hints.run.app/api/solve'
   );
+  assert.equal(
+    resolveDefaultAiEndpoint('https://juniors-hints.ai.studio'),
+    'https://juniors-hints.ai.studio/api/solve'
+  );
+  assert.equal(
+    resolveDefaultAiEndpoint('https://ais-dev-abc123.asia-northeast1.run.app'),
+    'https://juniors-hints.ai.studio/api/solve'
+  );
+  assert.equal(
+    resolveDefaultAiEndpoint('https://ais-pre-abc123.asia-northeast1.run.app'),
+    'https://juniors-hints.ai.studio/api/solve'
+  );
+  assert.equal(
+    resolveDefaultAiEndpoint(''),
+    'https://juniors-hints.ai.studio/api/solve'
+  );
 });
 
 test('Auto-Learn stores AI translations offline with deduplication and respects custom > learned priority', () => {
@@ -946,6 +962,7 @@ test('generates valid v2.1.0 Manifest V3 extension with Decision Trace, Official
     'https://*.duolingo.com/*',
     'https://translate.googleapis.com/*',
     'https://api.mymemory.translated.net/*',
+    'https://*.ai.studio/*',
     'https://*.run.app/*',
     'https://juniors-hints.run.app/*',
   ]);
