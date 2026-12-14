@@ -814,7 +814,7 @@ test('popupLayout detects Duolingo dark/light theme accurately and computes safe
   assert.ok(fallbackCoords.top >= 16);
 });
 
-test('generates valid v2.1.0 Manifest V3 extension with Decision Trace, Official Ground-Truth Capture, Verified-Only Auto-Learn, Confidence Gate, and Server Health Tester', () => {
+test('generates valid v2.1.0 Manifest V3 extension with Decision Trace, Official Ground-Truth Capture, Verified-Only Auto-Learn, Confidence Gate, and Server Health Tester', async () => {
   const testOrigin = 'https://juniors-hints.run.app';
   const files = getExtensionSourceFiles(testOrigin);
   const manifestFile = files.find((f) => f.path === 'manifest.json');
@@ -1084,6 +1084,48 @@ test('generates valid v2.1.0 Manifest V3 extension with Decision Trace, Official
   // Strictly enforce no API key input UI anywhere in extension HTML
   assert.equal(/api[-_\s]?key/i.test(optionsHtmlFile.content), false);
   assert.equal(/api[-_\s]?key/i.test(popupHtmlFile.content), false);
+
+  // Runtime execution test of background.js testAiServerHealth (catches ReferenceError / scoping bugs!)
+  const bgHarness = new Function(
+    'fetch',
+    'chrome',
+    `${backgroundFile.content}\nreturn { testAiServerHealth };`
+  );
+  const runHealthCheck = async (mockFetch: unknown) => {
+    const { testAiServerHealth } = bgHarness(mockFetch, undefined) as {
+      testAiServerHealth: (ep?: string) => Promise<{ ok: boolean; aiReady: boolean; status: string; serverOrigin?: string; message: string }>;
+    };
+    return testAiServerHealth('https://ais-pre-example.run.app/api/solve');
+  };
+  const okHealth = await runHealthCheck(async () => ({
+    type: 'basic',
+    status: 200,
+    ok: true,
+    headers: { get: () => 'application/json' },
+    json: async () => ({ ok: true, aiReady: true }),
+  }));
+  assert.equal(okHealth.ok, true);
+  assert.equal(okHealth.aiReady, true);
+  assert.equal(okHealth.status, 'ok');
+  assert.equal(okHealth.serverOrigin, 'https://ais-pre-example.run.app');
+
+  const redirectHealth = await runHealthCheck(async () => ({
+    type: 'opaqueredirect',
+    status: 0,
+    ok: false,
+    headers: { get: () => '' },
+  }));
+  assert.equal(redirectHealth.ok, false);
+  assert.equal(redirectHealth.status, 'auth_redirect');
+  assert.equal(redirectHealth.serverOrigin, 'https://ais-pre-example.run.app');
+
+  const netErrHealth = await runHealthCheck(async () => {
+    throw new TypeError('Failed to fetch');
+  });
+  assert.equal(netErrHealth.ok, false);
+  assert.equal(netErrHealth.status, 'network_error');
+  assert.equal(netErrHealth.serverOrigin, 'https://ais-pre-example.run.app');
+  assert.ok(netErrHealth.message.includes('Failed to fetch'));
 
   const zip = createExtensionZipBytes(testOrigin);
   assert.deepEqual(Array.from(zip.slice(0, 4)), [0x50, 0x4b, 0x03, 0x04]);

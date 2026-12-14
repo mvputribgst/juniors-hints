@@ -1888,9 +1888,11 @@ async function testAiServerHealth(overrideEndpoint) {
     };
   }
   let healthUrl = '';
+  let serverOrigin = '';
   try {
     const parsed = new URL(endpoint);
-    healthUrl = parsed.origin + '/api/health';
+    serverOrigin = parsed.origin;
+    healthUrl = serverOrigin + '/api/health';
   } catch {
     return {
       ok: false,
@@ -1915,7 +1917,7 @@ async function testAiServerHealth(overrideEndpoint) {
         aiReady: false,
         status: 'auth_redirect',
         httpStatus: resp.status || 302,
-        serverOrigin: parsed.origin,
+        serverOrigin,
         message:
           'Server meminta sesi login AI Studio (302). Klik "Buka Server" untuk membuka aplikasi sekali di tab baru agar sesi aktif, lalu klik "Tes Koneksi AI" lagi — atau gunakan URL publik hasil Deploy Cloud Run.',
       };
@@ -1927,7 +1929,7 @@ async function testAiServerHealth(overrideEndpoint) {
         aiReady: false,
         status: 'http_error',
         httpStatus: resp.status || 500,
-        serverOrigin: parsed.origin,
+        serverOrigin,
         message: 'Server merespons HTTP ' + (resp.status || 500) + ' (bukan JSON /api/health).',
       };
     }
@@ -1938,7 +1940,7 @@ async function testAiServerHealth(overrideEndpoint) {
         aiReady: true,
         status: 'ok',
         httpStatus: 200,
-        serverOrigin: parsed.origin,
+        serverOrigin,
         message: 'Terhubung! Server Gemini AI aktif dan siap melayani soal Duolingo.',
       };
     }
@@ -1947,7 +1949,7 @@ async function testAiServerHealth(overrideEndpoint) {
       aiReady: false,
       status: 'http_error',
       httpStatus: 200,
-      serverOrigin: parsed.origin,
+      serverOrigin,
       message: 'Server terjangkau, tetapi layanan Gemini AI belum aktif di sisi server.',
     };
   } catch (err) {
@@ -1957,7 +1959,7 @@ async function testAiServerHealth(overrideEndpoint) {
       ok: false,
       aiReady: false,
       status: isAbort ? 'timeout' : 'network_error',
-      serverOrigin: parsed.origin,
+      serverOrigin,
       message: isAbort
         ? 'Koneksi ke server AI timeout (7 detik).'
         : 'Server tidak terjangkau atau diblokir izin host' +
@@ -2007,7 +2009,18 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage)
       return false;
     }
     if (message.type === 'TEST_AI_SERVER') {
-      testAiServerHealth(message.apiEndpoint).then(sendResponse);
+      testAiServerHealth(message.apiEndpoint)
+        .then(sendResponse)
+        .catch((err) => {
+          sendResponse({
+            ok: false,
+            aiReady: false,
+            status: 'network_error',
+            message:
+              'Gagal menguji server AI: ' +
+              (err && err.message ? err.message : String(err)),
+          });
+        });
       return true;
     }
     if (message.type === 'CAPTURE_TAB_SCREENSHOT') {
@@ -7784,8 +7797,8 @@ function buildOptionsHtml(): string {
             <div class="btn-row">
               <button type="button" id="opt-endpoint-save" class="btn-primary">Simpan URL</button>
               <button type="button" id="opt-endpoint-test" class="btn-secondary">Tes Koneksi AI</button>
-              <button type="button" id="opt-endpoint-open" class="btn-secondary">Buka Server</button>
-              <button type="button" id="opt-endpoint-reset" class="btn-secondary">Reset Bawaan</button>
+              <button type="button" id="opt-endpoint-open" class="btn-subtle">Buka Server</button>
+              <button type="button" id="opt-endpoint-reset" class="btn-subtle">Reset Bawaan</button>
             </div>
             <p id="opt-endpoint-status" class="hint" role="status"></p>
           </div>
@@ -7893,9 +7906,9 @@ body {
 }
 .hero h1 { margin: 0; font-size: 22px; color: #0369a1; }
 .tagline { margin: 4px 0 0; font-size: 13px; font-weight: 600; color: #ea580c; }
-.hero-actions { display: flex; gap: 8px; }
+.hero-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .status { margin: 0; font-size: 13px; font-weight: 600; color: #0369a1; min-height: 18px; }
-.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; }
 .card {
   background: #ffffff;
   border: 1px solid #e2e8f0;
@@ -7904,14 +7917,16 @@ body {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-width: 0;
+  overflow: hidden;
 }
 .card h2 { margin: 0; font-size: 15px; color: #0f172a; }
-.card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.card-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
 .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 13px; cursor: pointer; }
-.row input[type="checkbox"] { accent-color: #0369a1; width: 16px; height: 16px; }
-.field { display: flex; flex-direction: column; gap: 6px; }
+.row input[type="checkbox"] { accent-color: #0369a1; width: 16px; height: 16px; flex-shrink: 0; }
+.field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .label { font-size: 12px; font-weight: 600; color: #475569; }
-.hint { margin: 0; font-size: 12px; color: #64748b; line-height: 1.5; }
+.hint { margin: 0; font-size: 12px; color: #64748b; line-height: 1.5; overflow-wrap: anywhere; }
 input[type="text"], input[type="url"], select {
   width: 100%;
   padding: 9px 11px;
@@ -7942,31 +7957,43 @@ input[type="text"], input[type="url"], select {
   cursor: pointer;
 }
 .seg-btn.active { background: #ffffff; color: #0369a1; box-shadow: 0 1px 2px rgba(2, 106, 167, 0.12); }
-.btn-row { display: flex; gap: 8px; }
+.btn-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .btn-primary {
   background: #0369a1;
   color: #ffffff;
-  border: none;
+  border: 1px solid #0369a1;
   border-radius: 8px;
-  padding: 9px 14px;
-  font-size: 13px;
+  padding: 8px 13px;
+  font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
 }
-.btn-primary:hover { background: #075985; }
+.btn-primary:hover { background: #075985; border-color: #075985; }
 .btn-secondary {
   background: #fff7ed;
   color: #c2410c;
   border: 1px solid #fed7aa;
   border-radius: 8px;
-  padding: 9px 14px;
-  font-size: 13px;
+  padding: 8px 13px;
+  font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
 }
 .btn-secondary:hover { background: #ffedd5; }
+.btn-subtle {
+  background: #f8fafc;
+  color: #334155;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn-subtle:hover { background: #f1f5f9; color: #0f172a; }
 .link-btn {
   background: transparent;
   border: none;
