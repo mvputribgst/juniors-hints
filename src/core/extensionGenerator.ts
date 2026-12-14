@@ -1432,8 +1432,9 @@ async function queryPublicTranslationFallback(payload) {
       }
 
       const recentLines = cleanStoryContext.slice(-6);
+      const promptForStory = blankTemplate || prompt;
       const [promptCands, translatedContext, translatedChoiceLists] = await Promise.all([
-        fetchOnlineCandidates(prompt, direction, controller.signal),
+        fetchOnlineCandidates(promptForStory, direction, controller.signal),
         Promise.all(
           recentLines.map(async (line) => {
             const stripped = line.replace(/^[^:]{1,24}:\\s*/, '').trim() || line;
@@ -1454,7 +1455,7 @@ async function queryPublicTranslationFallback(payload) {
 
       if (combinedContext.length > 0) {
         const scored = scoreStoryChoiceAgainstContext(
-          prompt,
+          promptForStory,
           cleanChoices,
           combinedContext,
           translatedChoiceLists,
@@ -1466,10 +1467,11 @@ async function queryPublicTranslationFallback(payload) {
             matchedTrans && !looseEqual(matchedTrans, scored.text)
               ? ' ("' + matchedTrans + '")'
               : '';
-          const contextHint =
-            translatedPrompt && !looseEqual(translatedPrompt, prompt)
-              ? 'Pertanyaan: ' + translatedPrompt
-              : undefined;
+          const contextHint = blankTemplate
+            ? 'Lengkapi: ' + blankTemplate
+            : translatedPrompt && !looseEqual(translatedPrompt, prompt)
+            ? 'Pertanyaan: ' + translatedPrompt
+            : undefined;
           return {
             ok: true,
             data: {
@@ -1489,10 +1491,15 @@ async function queryPublicTranslationFallback(payload) {
         }
       }
 
-      // Safety net: jika soal Story berupa Benar/Salah atau logika rumit tanpa server Gemini,
-      // tetap tampilkan terjemahan pertanyaan + seluruh opsi + dialog terakhir agar user selalu dapat petunjuk!
+      // Safety net: jika soal Story berupa Lengkapi Kalimat / Benar-Salah / logika rumit tanpa server Gemini,
+      // tetap tampilkan terjemahan kalimat/pertanyaan + seluruh opsi + dialog terakhir agar user selalu dapat petunjuk!
       const summaryLines = [];
-      if (translatedPrompt && !looseEqual(translatedPrompt, prompt)) {
+      if (blankTemplate) {
+        summaryLines.push('Lengkapi: ' + blankTemplate);
+        if (translatedPrompt && !looseEqual(translatedPrompt, blankTemplate)) {
+          summaryLines.push('Arti: ' + translatedPrompt);
+        }
+      } else if (translatedPrompt && !looseEqual(translatedPrompt, prompt)) {
         summaryLines.push('Soal: ' + translatedPrompt);
       } else if (prompt) {
         summaryLines.push('Soal: ' + prompt);
@@ -1517,7 +1524,7 @@ async function queryPublicTranslationFallback(payload) {
             ? 'Dialog terakhir: ' + lastTranslatedLine
             : undefined,
           grammarNote:
-            'Terjemahan pertanyaan & opsi Mode Story ditampilkan di atas. Untuk pemilihan otomatis penuh pada soal logika/Benar-Salah, aktifkan server Fallback AI.',
+            'Terjemahan soal & opsi Mode Story ditampilkan di atas. Untuk pemilihan otomatis penuh pada soal logika/lengkapi kalimat, pastikan server Fallback AI aktif.',
           source: 'Terjemahan Daring · Story',
         },
       };
@@ -1793,7 +1800,8 @@ async function queryGeminiServer(endpoint, payload) {
 
     const contentType = (resp.headers.get('content-type') || '').toLowerCase();
     if (!resp.ok || !contentType.includes('application/json')) {
-      return { result: null, aiStatus: 'http_error', httpStatus: resp.status || 500 };
+      const statusLabel = resp.status === 429 ? 'quota_exceeded' : 'http_error';
+      return { result: null, aiStatus: statusLabel, httpStatus: resp.status || 500 };
     }
 
     const json = await resp.json();
@@ -1807,7 +1815,7 @@ async function queryGeminiServer(endpoint, payload) {
     let blankParts = Array.isArray(json.blankParts) ? json.blankParts : undefined;
     let fullSentence = typeof json.fullSentence === 'string' ? json.fullSentence.trim() : undefined;
 
-    if (blankTemplate && (!blankParts || blankParts.length === 0)) {
+    if (blankTemplate && cleanChoices.length === 0 && (!blankParts || blankParts.length === 0)) {
       const extracted = extractMissingBlankParts(primaryAnswer, blankTemplate);
       if (extracted) {
         primaryAnswer = extracted.copyText;
@@ -3088,6 +3096,8 @@ function buildContentJs(defaultApiEndpoint: string): string {
     aiFallback: true,
     autoLearn: true,
     captureScreenshotOnDislike: true,
+    popupCollapsed: false,
+    studyModeAutoCollapse: false,
     popupPosition: 'bottom-right',
     customPosition: null,
     themeMode: 'auto',
@@ -3098,6 +3108,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
     dislikedAnswers: {},
     lastSignature: '',
     lastRenderedData: null,
+    pendingAiPayload: null,
     lastCapturedBannerSig: '',
     isDragging: false,
     wordBankSnapshot: { key: '', tiles: [] },
@@ -3777,6 +3788,8 @@ function buildContentJs(defaultApiEndpoint: string): string {
           aiFallback: true,
           autoLearn: true,
           captureScreenshotOnDislike: true,
+          popupCollapsed: false,
+          studyModeAutoCollapse: false,
           popupPosition: 'bottom-right',
           customPosition: null,
           themeMode: 'auto',
@@ -3793,6 +3806,8 @@ function buildContentJs(defaultApiEndpoint: string): string {
           state.aiFallback = Boolean(res.aiFallback);
           state.autoLearn = res.autoLearn !== false;
           state.captureScreenshotOnDislike = res.captureScreenshotOnDislike !== false;
+          state.studyModeAutoCollapse = Boolean(res.studyModeAutoCollapse);
+          state.popupCollapsed = Boolean(res.popupCollapsed || res.studyModeAutoCollapse);
           state.popupPosition = VALID_POSITIONS.has(res.popupPosition)
             ? res.popupPosition
             : 'bottom-right';
@@ -4050,8 +4065,12 @@ function buildContentJs(defaultApiEndpoint: string): string {
 
   function isElementVisible(el) {
     if (!el || !el.getBoundingClientRect) return false;
+    if (el.hasAttribute && el.hasAttribute('hidden')) return false;
     const style = window.getComputedStyle ? window.getComputedStyle(el) : null;
-    if (style && (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0)) {
+    if (
+      style &&
+      (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) < 0.05)
+    ) {
       return false;
     }
     const r = el.getBoundingClientRect();
@@ -4291,16 +4310,68 @@ function buildContentJs(defaultApiEndpoint: string): string {
     return null;
   }
 
-  function findStoryQuestionForGroup(root, groupContainer, choiceRows) {
-    if (!groupContainer) return { questionText: '', questionEl: null };
+  function extractStoryBlankTemplateFromElement(el) {
+    if (!el) return '';
+    const clone = el.cloneNode(true);
+    // Hapus daftar pilihan agar tidak ikut masuk template kalimat rumpang
+    clone
+      .querySelectorAll(
+        'ul, ol, [role="radiogroup"], [role="group"], [data-test="stories-choice"], [data-test*="stories-choice"], [data-test="challenge-choice"], [data-test="word-bank"]'
+      )
+      .forEach((n) => n.remove());
 
-    // 1. Cari teks pertanyaan di dalam container grup (atau pembungkus stories-element terdekat) di luar baris opsi
+    let foundBlank = false;
+    // Tandai slot input / blank eksplisit / tombol rumpang kosong
+    clone
+      .querySelectorAll(
+        'input[type="text"], input:not([type]), textarea, [data-test*="blank"], [data-test*="gap"], [data-test*="missing"], [aria-label*="blank" i]'
+      )
+      .forEach((n) => {
+        foundBlank = true;
+        const marker = document.createTextNode(' ___ ');
+        if (n.parentNode) n.parentNode.replaceChild(marker, n);
+      });
+
+    // Cek slot span/div/button bergaris bawah / kosong khusus Duolingo Story blank
+    clone.querySelectorAll('span, div, button').forEach((n) => {
+      if (!n.parentNode) return;
+      if (n.tagName === 'BUTTON' && (isAudioOrIconButton(n) || isFooterControlButton(n))) return;
+      const dt = (n.getAttribute('data-test') || '').toLowerCase();
+      const rawTxt = (n.textContent || '').trim();
+      if (/^[_—–\\-\\u00a0]{2,}$/.test(rawTxt) || dt.includes('blank') || dt.includes('slot')) {
+        foundBlank = true;
+        n.parentNode.replaceChild(document.createTextNode(' ___ '), n);
+      }
+    });
+
+    stripNonTextUiControls(clone);
+    const text = extractReadableText(clone)
+      .replace(/_{2,}/g, '___')
+      .replace(/\\s*___\\s*/g, ' ___ ')
+      .replace(/\\s+([.,!?;:])/g, '$1')
+      .replace(/\\s+/g, ' ')
+      .trim();
+
+    if ((foundBlank || /___+/.test(text)) && text.replace(/___+/g, '').replace(/[^a-zA-ZÀ-ÿ]/g, '').length >= 2) {
+      return text;
+    }
+    return '';
+  }
+
+  function findStoryQuestionForGroup(root, groupContainer, choiceRows) {
+    if (!groupContainer) return { questionText: '', blankTemplate: '', questionEl: null };
+
+    // 1. Cari teks pertanyaan / kalimat rumpang di dalam container grup (atau pembungkus stories-element terdekat)
     const wrapper = groupContainer.closest('[data-test="stories-element"]') || groupContainer;
-    const wrapperClone = wrapper.cloneNode(true);
-    // Hapus seluruh baris opsi atau daftar <ul>/<ol> yang memuat pilihan dari clone
     const choiceTextSet = new Set(
       choiceRows.map((r) => window.JuniorsHintsDict.normalize(r.text)).filter(Boolean)
     );
+    const wrapperBlank = extractStoryBlankTemplateFromElement(wrapper);
+    if (wrapperBlank && !choiceTextSet.has(window.JuniorsHintsDict.normalize(wrapperBlank))) {
+      return { questionText: wrapperBlank, blankTemplate: wrapperBlank, questionEl: wrapper };
+    }
+
+    const wrapperClone = wrapper.cloneNode(true);
     wrapperClone
       .querySelectorAll(
         'ul, ol, [role="radiogroup"], [role="group"], [data-test="stories-choice"], [data-test*="stories-choice"], [data-test="challenge-choice"]'
@@ -4308,22 +4379,25 @@ function buildContentJs(defaultApiEndpoint: string): string {
       .forEach((n) => n.remove());
     stripNonTextUiControls(wrapperClone);
     let qText = extractReadableText(wrapperClone);
-    // Pastikan teks pertanyaan bukan duplikat dari salah satu opsi
     if (qText && choiceTextSet.has(window.JuniorsHintsDict.normalize(qText))) {
       qText = '';
     }
     if (qText && qText.length >= 4 && qText.length <= 220) {
-      return { questionText: qText, questionEl: wrapper };
+      return { questionText: qText, blankTemplate: /___+/.test(qText) ? qText : '', questionEl: wrapper };
     }
 
-    // 2. Jika heading pertanyaan berada tepat di elemen saudara sebelumnya (mis. <div>Junior chiede a Lin di</div> sebelum <ul>)
+    // 2. Cek elemen saudara sebelumnya — TERMASUK gelembung dialog dengan tombol audio jika memuat slot rumpang (___)!
     let target = groupContainer;
-    for (let depth = 0; depth < 3 && target && target !== root; depth++) {
+    for (let depth = 0; depth < 4 && target && target !== root; depth++) {
       let prev = target.previousElementSibling;
       while (prev && !isElementVisible(prev)) {
         prev = prev.previousElementSibling;
       }
       if (prev) {
+        const prevBlank = extractStoryBlankTemplateFromElement(prev);
+        if (prevBlank && !choiceTextSet.has(window.JuniorsHintsDict.normalize(prevBlank))) {
+          return { questionText: prevBlank, blankTemplate: prevBlank, questionEl: prev };
+        }
         const hasAudioBtn = Boolean(
           prev.querySelector('[data-test*="audio"], [data-test*="speaker"]') ||
           Array.from(prev.querySelectorAll('button')).some((b) => {
@@ -4341,14 +4415,14 @@ function buildContentJs(defaultApiEndpoint: string): string {
             prevText.length <= 220 &&
             !choiceTextSet.has(window.JuniorsHintsDict.normalize(prevText))
           ) {
-            return { questionText: prevText, questionEl: prev };
+            return { questionText: prevText, blankTemplate: '', questionEl: prev };
           }
         }
       }
       target = target.parentElement;
     }
 
-    return { questionText: '', questionEl: null };
+    return { questionText: '', blankTemplate: '', questionEl: null };
   }
 
   function hasFollowingDialogueElement(root, groupContainer) {
@@ -4396,7 +4470,6 @@ function buildContentJs(defaultApiEndpoint: string): string {
     const candidateGroups = [];
 
     if (rawExplicit.length >= 2) {
-      // Kelompokkan kontrol berdasarkan container list induk terdekat (<ul>/<ol>/[role=radiogroup]/div)
       const byParent = new Map();
       for (const ctrl of rawExplicit) {
         const listParent =
@@ -4414,8 +4487,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
       }
     }
 
-    // Fallback struktural: jika Duolingo merender kotak centang tanpa data-test/role,
-    // cari <ul>/<ol>/<div> yang memiliki 2-5 baris anak dengan kotak tombol kosong (<= 56px) + teks opsi!
+    // Fallback struktural 1: daftar vertikal berisi kotak centang kosong (<= 56px) + teks opsi
     if (candidateGroups.length === 0) {
       const lists = Array.from(root.querySelectorAll('ul, ol, [role="list"], div')).filter((el) => {
         if (el.closest('#' + HOST_ID) || el.closest('header') || el.closest('footer') || el.closest('nav')) {
@@ -4430,7 +4502,6 @@ function buildContentJs(defaultApiEndpoint: string): string {
         const rows = Array.from(listEl.children).filter(isElementVisible);
         const matchedControls = [];
         for (const row of rows) {
-          // Jangan anggap baris dialog (yang punya avatar/audio speaker) sebagai pilihan ganda
           if (row.querySelector('[data-test*="audio"], [data-test*="speaker"], audio, img, canvas')) {
             break;
           }
@@ -4438,7 +4509,6 @@ function buildContentJs(defaultApiEndpoint: string): string {
             (b) => isElementVisible(b) && !isButtonDisabled(b) && !isFooterControlButton(b)
           );
           if (btns.length === 0) break;
-          // Cari tombol kotak centang kosong kecil (<= 56px) atau satu-satunya tombol pilihan di baris itu
           const squareCheckBtn = btns.find((b) => {
             const r = b.getBoundingClientRect ? b.getBoundingClientRect() : null;
             const isSmallSquare = r && r.width >= 14 && r.width <= 56 && r.height >= 14 && r.height <= 56;
@@ -4459,6 +4529,41 @@ function buildContentJs(defaultApiEndpoint: string): string {
       }
     }
 
+    // Fallback struktural 2: baris/tray pilihan tombol kata horizontal (Lengkapi Kalimat Mode Story)
+    // di dalam stories-element terakhir atau container bawah yang semua anak langsungnya tombol pilihan teks.
+    if (candidateGroups.length === 0) {
+      const trays = Array.from(root.querySelectorAll('div, ul, ol')).filter((el) => {
+        if (
+          el.closest('#' + HOST_ID) ||
+          el.closest('header') ||
+          el.closest('footer') ||
+          el.closest('nav') ||
+          el.closest('[data-test="stories-phrase"]')
+        ) {
+          return false;
+        }
+        if (!isElementVisible(el)) return false;
+        const kids = Array.from(el.children).filter(isElementVisible);
+        if (kids.length < 2 || kids.length > 5) return false;
+        return kids.every((k) => {
+          const btn = k.tagName === 'BUTTON' ? k : k.children.length === 1 && k.firstElementChild.tagName === 'BUTTON' ? k.firstElementChild : null;
+          if (!btn || isButtonDisabled(btn) || isAudioOrIconButton(btn) || isFooterControlButton(btn)) {
+            return false;
+          }
+          const dt = (btn.getAttribute('data-test') || '').toLowerCase();
+          if (dt.includes('hint-token')) return false;
+          const txt = window.JuniorsHintsDict.cleanChoiceText(extractReadableText(btn));
+          return txt.length >= 1 && txt.length <= 120;
+        });
+      });
+
+      for (const tray of trays) {
+        const kids = Array.from(tray.children).filter(isElementVisible);
+        const ctrls = kids.map((k) => (k.tagName === 'BUTTON' ? k : k.firstElementChild));
+        candidateGroups.push({ container: tray, controls: ctrls });
+      }
+    }
+
     // Pilih grup TERAKHIR (paling bawah di DOM) yang valid & tidak diikuti dialog baru di bawahnya
     for (let i = candidateGroups.length - 1; i >= 0; i--) {
       const grp = candidateGroups[i];
@@ -4474,17 +4579,32 @@ function buildContentJs(defaultApiEndpoint: string): string {
       if (hasFollowingDialogueElement(root, sharedContainer)) {
         continue;
       }
-      const { questionText, questionEl } = findStoryQuestionForGroup(root, sharedContainer, rows);
+      const { questionText, blankTemplate, questionEl } = findStoryQuestionForGroup(
+        root,
+        sharedContainer,
+        rows
+      );
       return {
         container: sharedContainer,
         questionEl,
-        questionText: questionText || 'Pilih jawaban yang tepat sesuai cerita',
+        questionText: questionText || blankTemplate || 'Pilih jawaban yang tepat sesuai cerita',
+        blankTemplate: blankTemplate || '',
         choices: rows.map((r) => r.text).slice(0, 8),
         rows,
       };
     }
 
     return null;
+  }
+
+  function hasActiveInteractiveControls(el) {
+    if (!el || !el.querySelectorAll) return false;
+    const ctrls = Array.from(
+      el.querySelectorAll(
+        '[data-test="stories-choice"], [data-test*="stories-choice"], [data-test="challenge-choice"], [role="checkbox"], [role="radio"], button[data-test*="challenge-tap-token"], input[type="text"], input:not([type]), textarea'
+      )
+    );
+    return ctrls.some((c) => isElementVisible(c) && !isButtonDisabled(c));
   }
 
   function extractStoryContextLines(root, stopBeforeEl, excludeEls, questionTextToSkip) {
@@ -4506,39 +4626,38 @@ function buildContentJs(defaultApiEndpoint: string): string {
     }
 
     const lines = [];
+    let lastElementNode = null;
     const storyElements = Array.from(root.querySelectorAll('[data-test="stories-element"]'));
     for (const el of storyElements) {
       if (isExcludedOrAfterStop(el)) continue;
       if (!isElementVisible(el)) continue;
-      if (
-        el.querySelector(
-          '[data-test="stories-choice"], [data-test*="stories-choice"], [data-test="challenge-choice"], [role="checkbox"], [role="radio"], button[data-test*="challenge-tap-token"]'
-        )
-      ) {
-        continue;
-      }
+      if (hasActiveInteractiveControls(el)) continue;
       const line = cleanStoryDialogueElement(el);
       if (!line) continue;
       if (normQuestion && window.JuniorsHintsDict.normalize(line) === normQuestion) continue;
+      lastElementNode = el;
       if (lines[lines.length - 1] !== line) {
         lines.push(line);
       }
     }
 
-    // Fallback 1: [data-test="stories-phrase"]
-    if (lines.length === 0) {
-      const phraseEls = Array.from(root.querySelectorAll('[data-test="stories-phrase"]'));
-      for (const p of phraseEls) {
-        if (isExcludedOrAfterStop(p)) continue;
-        if (!isElementVisible(p)) continue;
-        const c = p.cloneNode(true);
-        stripNonTextUiControls(c);
-        const txt = extractReadableText(c);
-        if (!txt) continue;
-        if (normQuestion && window.JuniorsHintsDict.normalize(txt) === normQuestion) continue;
-        if (lines[lines.length - 1] !== txt) {
-          lines.push(txt);
-        }
+    // Fallback 1 / Pelengkap progresif: [data-test="stories-phrase"] (tangkap baris baru yang muncul bertahap di luar stories-element)
+    const phraseEls = Array.from(root.querySelectorAll('[data-test="stories-phrase"]'));
+    for (const p of phraseEls) {
+      if (isExcludedOrAfterStop(p)) continue;
+      if (!isElementVisible(p)) continue;
+      if (lastElementNode && typeof Node !== 'undefined') {
+        if (lastElementNode.contains(p)) continue;
+        const pos = lastElementNode.compareDocumentPosition(p);
+        if ((pos & Node.DOCUMENT_POSITION_FOLLOWING) === 0 && lines.length > 0) continue;
+      }
+      const c = p.cloneNode(true);
+      stripNonTextUiControls(c);
+      const txt = extractReadableText(c);
+      if (!txt) continue;
+      if (normQuestion && window.JuniorsHintsDict.normalize(txt) === normQuestion) continue;
+      if (lines[lines.length - 1] !== txt) {
+        lines.push(txt);
       }
     }
 
@@ -4580,7 +4699,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
       }
     }
 
-    return lines.slice(-12);
+    return lines.slice(-14);
   }
 
   function getStoryTapTokenButtons(container) {
@@ -4702,10 +4821,60 @@ function buildContentJs(defaultApiEndpoint: string): string {
       };
     }
 
-    // 2. Mode Story — Pilihan Ganda / Pemahaman Cerita / Benar-Salah (mendukung kotak centang & label saudara!)
+    // 1b. Mode Story — Lengkapi Kalimat dengan Input Teks (input / textarea aktif di dalam Story)
+    const activeStoryInputs = Array.from(
+      root.querySelectorAll('input[type="text"], input:not([type]), textarea')
+    ).filter((inp) => {
+      if (inp.closest('#' + HOST_ID)) return false;
+      if (!isElementVisible(inp) || isButtonDisabled(inp)) return false;
+      const t = (inp.getAttribute('type') || 'text').toLowerCase();
+      return inp.tagName === 'TEXTAREA' || t === 'text' || t === 'search' || t === '';
+    });
+
+    if (activeStoryInputs.length > 0) {
+      const targetInput = activeStoryInputs[activeStoryInputs.length - 1];
+      const inputContainer =
+        targetInput.closest('[data-test="stories-element"]') ||
+        targetInput.closest('form') ||
+        targetInput.parentElement ||
+        activeEl;
+      const blankTemplate =
+        extractBlankTemplate(inputContainer, null, null) ||
+        extractStoryBlankTemplateFromElement(inputContainer) ||
+        extractBlankTemplate(root, null, null);
+      const questionText = extractStoryQuestionText(inputContainer);
+      const storyContext = extractStoryContextLines(root, inputContainer, [inputContainer], questionText);
+      const promptText = blankTemplate || questionText || 'Lengkapi kalimat Mode Story';
+      const contextSample = storyContext.slice(-4).join(' ');
+      const resolvedDirection = resolveEffectiveDirection({
+        prompt: blankTemplate || contextSample || promptText,
+        instruction: questionText,
+      });
+
+      return {
+        type: 'fill_blank',
+        typeLabel: 'Mode Story · Lengkapi Kalimat',
+        promptText,
+        blankTemplate: blankTemplate || undefined,
+        storyContext,
+        storyContextHint: blankTemplate
+          ? 'Lengkapi: ' + blankTemplate
+          : questionText
+          ? 'Soal: ' + questionText
+          : undefined,
+        resolvedDirection,
+        isTextInput: true,
+        answer: '',
+        note: 'Menyusun kata yang tepat untuk melengkapi kalimat Mode Story...',
+        exact: false,
+        source: 'Mode Story · Isian',
+      };
+    }
+
+    // 2. Mode Story — Pilihan Ganda / Lengkapi Kalimat / Pemahaman Cerita / Benar-Salah
     const activeChoiceGroup = findActiveStoryChoiceGroup(root);
     if (activeChoiceGroup && activeChoiceGroup.choices.length >= 2) {
-      const { questionText, questionEl, choices, container } = activeChoiceGroup;
+      const { questionText, blankTemplate, questionEl, choices, container } = activeChoiceGroup;
       const stopBefore = questionEl || container;
       const storyContext = extractStoryContextLines(
         root,
@@ -4713,10 +4882,16 @@ function buildContentJs(defaultApiEndpoint: string): string {
         [container, questionEl],
         questionText
       );
+      const effectiveBlank =
+        blankTemplate ||
+        (/___+/.test(questionText) ? questionText : '') ||
+        (storyElements.length >= 2
+          ? extractStoryBlankTemplateFromElement(storyElements[storyElements.length - 2])
+          : '');
       const quoted = window.JuniorsHintsDict.extractQuotedPromptFromInstruction(questionText);
       const contextSample = storyContext.slice(-4).join(' ');
       const resolvedDirection = resolveEffectiveDirection({
-        prompt: quoted || contextSample || questionText,
+        prompt: quoted || effectiveBlank || contextSample || questionText,
         instruction: questionText,
         choices,
       });
@@ -4751,57 +4926,71 @@ function buildContentJs(defaultApiEndpoint: string): string {
         }
       }
 
-      // Sub-kasus 2b: Pertanyaan pemahaman / pelengkap kalimat berdasarkan dialog cerita (IDF + sinonim + negasi)
-      const localStoryMatch = window.JuniorsHintsDict.scoreStoryChoiceAgainstContext(
-        questionText,
-        choices,
-        storyContext
-      );
-      if (localStoryMatch && localStoryMatch.score >= 35) {
-        return {
-          type: 'story_mode',
-          typeLabel: 'Mode Story · Pilihan',
-          promptText: questionText,
-          storyContext,
-          storyContextHint: 'Pertanyaan: ' + questionText,
-          resolvedDirection,
-          isTextInput: false,
-          answer: localStoryMatch.text,
-          choiceIndex: localStoryMatch.index,
-          note: 'Cocok dengan Opsi ' + (localStoryMatch.index + 1) + ' berdasarkan konteks dialog cerita.',
-          exact: true,
-          source: 'Konteks Story',
+      // Sub-kasus 2b: Pertanyaan pemahaman / lengkapi kalimat berdasarkan dialog cerita (IDF + sinonim + negasi)
+      if (!effectiveBlank) {
+        const localStoryMatch = window.JuniorsHintsDict.scoreStoryChoiceAgainstContext(
+          questionText,
           choices,
-        };
+          storyContext
+        );
+        if (localStoryMatch && localStoryMatch.score >= 35) {
+          return {
+            type: 'story_mode',
+            typeLabel: 'Mode Story · Pilihan',
+            promptText: questionText,
+            storyContext,
+            storyContextHint: 'Pertanyaan: ' + questionText,
+            resolvedDirection,
+            isTextInput: false,
+            answer: localStoryMatch.text,
+            choiceIndex: localStoryMatch.index,
+            note: 'Cocok dengan Opsi ' + (localStoryMatch.index + 1) + ' berdasarkan konteks dialog cerita.',
+            exact: true,
+            source: 'Konteks Story',
+            choices,
+          };
+        }
       }
 
       return {
         type: 'story_mode',
-        typeLabel: 'Mode Story · Pilihan',
-        promptText: questionText,
+        typeLabel: effectiveBlank ? 'Mode Story · Lengkapi Kalimat' : 'Mode Story · Pilihan',
+        promptText: effectiveBlank || questionText,
+        blankTemplate: effectiveBlank || undefined,
         storyContext,
-        storyContextHint: 'Pertanyaan: ' + questionText,
+        storyContextHint: effectiveBlank
+          ? 'Lengkapi: ' + effectiveBlank
+          : 'Pertanyaan: ' + questionText,
         resolvedDirection,
         isTextInput: false,
         answer: '',
         choiceIndex: undefined,
-        note: 'Membaca konteks dialog Mode Story untuk menentukan jawaban terbaik...',
+        note: effectiveBlank
+          ? 'Mencari pilihan kata yang tepat untuk melengkapi kalimat Mode Story...'
+          : 'Membaca konteks dialog Mode Story untuk menentukan jawaban terbaik...',
         exact: false,
-        source: 'Mode Story',
+        source: effectiveBlank ? 'Mode Story · Lengkapi' : 'Mode Story',
         choices,
       };
     }
 
     // 3. Mode Story — Inline Tap-the-Word / Susun Kata di dalam Story Element aktif
-    if (activeTapTokens.length >= 2) {
-      const questionText = extractStoryQuestionText(activeEl);
-      const storyContext = extractStoryContextLines(root, activeEl, [activeEl], questionText);
+    const allRootTapTokens =
+      activeTapTokens.length >= 2 ? activeTapTokens : getStoryTapTokenButtons(root);
+    if (allRootTapTokens.length >= 2) {
+      const tokenContainer =
+        activeTapTokens.length >= 2
+          ? activeEl
+          : allRootTapTokens[0].el.closest('[data-test="stories-element"]') || activeEl;
+      const questionText = extractStoryQuestionText(tokenContainer);
+      const blankTemplate = extractStoryBlankTemplateFromElement(tokenContainer);
+      const storyContext = extractStoryContextLines(root, tokenContainer, [tokenContainer], questionText);
       const quoted = window.JuniorsHintsDict.extractQuotedPromptFromInstruction(questionText);
       const isTapWordPrompt =
         Boolean(quoted) && /\\b(tap|select|means|word|phrase|pilih|arti)\\b/i.test(questionText);
 
       if (isTapWordPrompt && quoted) {
-        const inlineChoices = activeTapTokens.map((b) => b.text).slice(0, 8);
+        const inlineChoices = allRootTapTokens.map((b) => b.text).slice(0, 8);
         const resolvedDirection = resolveEffectiveDirection({
           prompt: quoted,
           instruction: questionText,
@@ -4846,8 +5035,33 @@ function buildContentJs(defaultApiEndpoint: string): string {
         };
       }
 
+      // Jika ada blankTemplate (Lengkapi Kalimat dengan pilihan token), selesaikan sebagai pilihan lengkapi kalimat!
+      if (blankTemplate && allRootTapTokens.length <= 5) {
+        const inlineChoices = allRootTapTokens.map((b) => b.text).slice(0, 8);
+        const resolvedDirection = resolveEffectiveDirection({
+          prompt: blankTemplate,
+          choices: inlineChoices,
+        });
+        return {
+          type: 'story_mode',
+          typeLabel: 'Mode Story · Lengkapi Kalimat',
+          promptText: blankTemplate,
+          blankTemplate,
+          storyContext,
+          storyContextHint: 'Lengkapi: ' + blankTemplate,
+          resolvedDirection,
+          isTextInput: false,
+          answer: '',
+          choiceIndex: undefined,
+          note: 'Memilih kata yang tepat untuk melengkapi kalimat Mode Story...',
+          exact: false,
+          source: 'Mode Story · Lengkapi',
+          choices: inlineChoices,
+        };
+      }
+
       // Susun Kata (Put the words in order / Arrange) di dalam Mode Story
-      const rawStoryWordBank = activeTapTokens.map((b) => b.text).slice(0, 24);
+      const rawStoryWordBank = allRootTapTokens.map((b) => b.text).slice(0, 24);
       const promptForArrange =
         questionText ||
         (storyContext.length > 0 ? storyContext[storyContext.length - 1] : 'Susun kalimat Mode Story');
@@ -4904,6 +5118,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
         promptText: strippedLine,
         originalLine: latestFullLine,
         storyContext: prevContext,
+        storyLineCount: allLines.length,
         resolvedDirection,
         isTextInput: false,
         answer: solved && solved.exact ? solved.answer : '',
@@ -5536,8 +5751,10 @@ function buildContentJs(defaultApiEndpoint: string): string {
     }
 
     const hostRect = host.getBoundingClientRect();
-    const popW = hostRect.width > 80 ? hostRect.width : 364;
-    const popH = hostRect.height > 60 ? hostRect.height : 220;
+    const fallbackW = state.popupCollapsed ? 52 : 364;
+    const fallbackH = state.popupCollapsed ? 52 : 220;
+    const popW = hostRect.width > 28 ? hostRect.width : fallbackW;
+    const popH = hostRect.height > 28 ? hostRect.height : fallbackH;
     const vpW = Math.max(320, window.innerWidth || 1280);
     const vpH = Math.max(320, window.innerHeight || 800);
 
@@ -5563,9 +5780,14 @@ function buildContentJs(defaultApiEndpoint: string): string {
   function applyThemeToHost() {
     const host = document.getElementById(HOST_ID);
     if (!host || !host.shadowRoot) return;
+    const effective = resolveEffectiveTheme();
     const card = host.shadowRoot.querySelector('.card');
     if (card) {
-      card.setAttribute('data-theme', resolveEffectiveTheme());
+      card.setAttribute('data-theme', effective);
+    }
+    const fab = host.shadowRoot.querySelector('.collapsed-fab');
+    if (fab) {
+      fab.setAttribute('data-theme', effective);
     }
     const posBtn = host.shadowRoot.getElementById('pd-cycle-pos');
     if (posBtn) {
@@ -5826,6 +6048,147 @@ function buildContentJs(defaultApiEndpoint: string): string {
 
     const shadow = ensureOverlay();
     const effectiveTheme = resolveEffectiveTheme();
+
+    // Mode Terlipat Jadi Ikon (untuk belajar mandiri tanpa spoiler; klik untuk membuka hint)
+    if (state.popupCollapsed && !opts.forceExpand) {
+      shadow.innerHTML = \`
+        <style>
+          .collapsed-fab {
+            position: relative;
+            width: 48px;
+            height: 48px;
+            border-radius: 15px;
+            border: 2px solid #7dd3fc;
+            background: linear-gradient(135deg, #0369a1 0%, #0284c7 100%);
+            color: #ffffff;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            box-shadow: 0 10px 26px rgba(2, 106, 167, 0.32);
+            padding: 0;
+            user-select: none;
+            touch-action: none;
+            transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+          }
+          .collapsed-fab:hover {
+            transform: scale(1.06);
+            box-shadow: 0 12px 30px rgba(2, 106, 167, 0.42);
+            border-color: #bae6fd;
+          }
+          .collapsed-fab[data-theme="dark"] {
+            background: linear-gradient(135deg, #0c4a6e 0%, #0369a1 100%);
+            border-color: #38bdf8;
+            box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
+          }
+          .fab-dot {
+            position: absolute;
+            top: -3px;
+            right: -3px;
+            width: 11px;
+            height: 11px;
+            border-radius: 999px;
+            background: #f97316;
+            border: 2px solid #ffffff;
+          }
+          .collapsed-fab[data-theme="dark"] .fab-dot {
+            border-color: #131f24;
+          }
+        </style>
+        <button
+          type="button"
+          id="pd-expand-fab"
+          class="collapsed-fab"
+          data-theme="\${effectiveTheme}"
+          aria-expanded="false"
+          aria-label="Buka Hint Junior's Hints"
+          title="Buka Hint Junior's Hints (seret untuk memindahkan)"
+        >
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/>
+            <path d="M9 18h6"/>
+            <path d="M10 22h4"/>
+          </svg>
+          <span class="fab-dot" aria-hidden="true"></span>
+        </button>
+      \`;
+
+      const fabBtn = shadow.getElementById('pd-expand-fab');
+      if (fabBtn) {
+        let dragMoved = false;
+        fabBtn.addEventListener('pointerdown', (ev) => {
+          if (ev.button !== 0) return;
+          const host = document.getElementById(HOST_ID);
+          if (!host) return;
+          dragMoved = false;
+          const startX = ev.clientX;
+          const startY = ev.clientY;
+          const rect = host.getBoundingClientRect();
+          const offsetX = ev.clientX - rect.left;
+          const offsetY = ev.clientY - rect.top;
+
+          const onMove = (moveEv) => {
+            const dx = moveEv.clientX - startX;
+            const dy = moveEv.clientY - startY;
+            if (!dragMoved && Math.hypot(dx, dy) < 5) return;
+            dragMoved = true;
+            state.isDragging = true;
+            const vpW = Math.max(320, window.innerWidth || 1280);
+            const vpH = Math.max(320, window.innerHeight || 800);
+            const left = clampNum(moveEv.clientX - offsetX, 10, Math.max(10, vpW - 58));
+            const top = clampNum(moveEv.clientY - offsetY, 10, Math.max(10, vpH - 58));
+            host.style.left = Math.round(left) + 'px';
+            host.style.top = Math.round(top) + 'px';
+            host.style.right = 'auto';
+            host.style.bottom = 'auto';
+            state.customPosition = { left: Math.round(left), top: Math.round(top) };
+          };
+
+          const onUp = () => {
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+            if (dragMoved) {
+              state.isDragging = false;
+              if (state.customPosition) {
+                state.popupPosition = 'custom';
+                if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.sync) {
+                  chrome.storage.sync.set({
+                    popupPosition: 'custom',
+                    customPosition: state.customPosition,
+                  });
+                }
+              }
+            }
+          };
+
+          window.addEventListener('pointermove', onMove);
+          window.addEventListener('pointerup', onUp);
+        });
+
+        fabBtn.addEventListener('click', () => {
+          if (dragMoved) return;
+          state.popupCollapsed = false;
+          if (!state.studyModeAutoCollapse && typeof chrome !== 'undefined' && chrome.storage && chrome.storage.sync) {
+            chrome.storage.sync.set({ popupCollapsed: false });
+          }
+          const pending = state.pendingAiPayload;
+          state.pendingAiPayload = null;
+          renderPopup(data, { ...opts, forceExpand: true });
+          if (
+            pending &&
+            pending.sig === state.lastSignature &&
+            pending.detected &&
+            !pending.detected.exact &&
+            state.aiFallback
+          ) {
+            triggerAiSolve(pending.detected, pending.sig, false);
+          }
+        });
+      }
+      window.requestAnimationFrame(() => applyOverlayPosition());
+      return;
+    }
+
     const activeDir = data.resolvedDirection || (state.direction === 'it-en' ? 'it-en' : 'en-it');
     const dirCore = activeDir === 'en-it' ? 'Inggris -> Italia' : 'Italia -> Inggris';
     const dirLabel = state.direction === 'auto' ? 'Otomatis (' + dirCore + ')' : dirCore;
@@ -6172,6 +6535,30 @@ function buildContentJs(defaultApiEndpoint: string): string {
         }
         .card[data-theme="dark"] .chip-btn:hover,
         .card[data-theme="dark"] .btn-correct-open:hover { background: #264252; }
+        .btn-collapse {
+          flex: 0 0 auto;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          width: 24px;
+          height: 22px;
+          padding: 0;
+          border-radius: 6px;
+          border: 1px solid #cbd5e1;
+          background: #f8fafc;
+          color: #334155;
+          cursor: pointer;
+        }
+        .btn-collapse:hover { background: #e2e8f0; color: #0f172a; }
+        .card[data-theme="dark"] .btn-collapse {
+          background: #20333e;
+          border-color: #365364;
+          color: #cbd5e1;
+        }
+        .card[data-theme="dark"] .btn-collapse:hover {
+          background: #2c4351;
+          color: #ffffff;
+        }
         .card[data-theme="dark"] .correct-saved {
           background: #0b3b2c;
           border-color: #34d399;
@@ -6188,6 +6575,9 @@ function buildContentJs(defaultApiEndpoint: string): string {
             <span class="attempt-tag" id="pd-attempt" style="display:none"></span>
             <button type="button" class="btn-pos" id="pd-cycle-pos" title="Klik untuk ganti posisi popup">\${posLabel}</button>
             <button type="button" class="btn-settings" id="pd-open-options">Pengaturan</button>
+            <button type="button" class="btn-collapse" id="pd-collapse-btn" aria-label="Lipat popup jadi ikon" title="Lipat jadi ikon (Mode Belajar Mandiri)">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            </button>
           </div>
         </div>
         <span class="meta" id="pd-meta"></span>
@@ -6222,6 +6612,17 @@ function buildContentJs(defaultApiEndpoint: string): string {
         if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
           chrome.runtime.sendMessage({ type: 'OPEN_OPTIONS' });
         }
+      });
+    }
+
+    const collapseBtn = shadow.getElementById('pd-collapse-btn');
+    if (collapseBtn) {
+      collapseBtn.addEventListener('click', () => {
+        state.popupCollapsed = true;
+        if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.sync) {
+          chrome.storage.sync.set({ popupCollapsed: true });
+        }
+        renderPopup(data, opts);
       });
     }
 
@@ -6805,6 +7206,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
           detected.type,
           detected.promptText,
           detected.blankTemplate || '',
+          detected.storyLineCount || 0,
           detected.resolvedDirection,
           Array.isArray(detected.choices) ? detected.choices : [],
           Array.isArray(detected.wordBank) ? [...detected.wordBank].sort() : [],
@@ -6822,6 +7224,20 @@ function buildContentJs(defaultApiEndpoint: string): string {
       : '';
     if (sig === state.lastSignature) return;
     state.lastSignature = sig;
+
+    // Jika Mode Belajar Mandiri aktif, otomatis lipat kembali ke ikon setiap kali soal/baris baru muncul
+    if (state.studyModeAutoCollapse && detected) {
+      state.popupCollapsed = true;
+    }
+
+    if (detected && !detected.exact && state.aiFallback && state.popupCollapsed) {
+      // Hemat kuota Gemini & jaga bebas spoiler: tunda panggilan AI sampai pengguna klik ikon hint!
+      state.pendingAiPayload = { detected, sig };
+      renderPopup(detected);
+      return;
+    }
+
+    state.pendingAiPayload = null;
     renderPopup(detected);
 
     if (detected && !detected.exact && state.aiFallback) {
@@ -6829,20 +7245,35 @@ function buildContentJs(defaultApiEndpoint: string): string {
     }
   }
 
-  function scheduleScan() {
+  let storyFollowupTimer = null;
+  function scheduleScan(delayMs) {
     if (scanTimer) clearTimeout(scanTimer);
     scanTimer = setTimeout(() => {
       scanTimer = null;
       scanAndRender();
-    }, 260);
+    }, typeof delayMs === 'number' ? delayMs : 220);
+  }
+
+  function scheduleStoryFollowupScan() {
+    if (!isStoryPage()) return;
+    if (storyFollowupTimer) clearTimeout(storyFollowupTimer);
+    storyFollowupTimer = setTimeout(() => {
+      storyFollowupTimer = null;
+      scanAndRender();
+    }, 680);
   }
 
   const observer = new MutationObserver((mutations) => {
     const isOwnOverlayOnly = mutations.every(
-      (m) => m.target && m.target.id === HOST_ID
+      (m) =>
+        m.target &&
+        (m.target.id === HOST_ID || (m.target.closest && m.target.closest('#' + HOST_ID)))
     );
     if (isOwnOverlayOnly) return;
     scheduleScan();
+    if (isStoryPage()) {
+      scheduleStoryFollowupScan();
+    }
     if (state.popupPosition === 'near-challenge') {
       scheduleReposition();
     }
@@ -6854,7 +7285,13 @@ function buildContentJs(defaultApiEndpoint: string): string {
 
   loadSettings(() => {
     scanAndRender();
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      characterData: true,
+      attributeFilter: ['class', 'style', 'disabled', 'aria-hidden', 'aria-disabled', 'hidden', 'data-test'],
+    });
     if (document.documentElement) {
       themeObserver.observe(document.documentElement, {
         attributes: true,
@@ -6867,6 +7304,31 @@ function buildContentJs(defaultApiEndpoint: string): string {
         attributeFilter: ['class', 'style', 'data-theme', 'data-color-scheme'],
       });
     }
+    document.addEventListener(
+      'click',
+      (ev) => {
+        if (ev.target && ev.target.closest && ev.target.closest('#' + HOST_ID)) return;
+        scheduleScan(180);
+        scheduleStoryFollowupScan();
+      },
+      true
+    );
+    document.addEventListener(
+      'keydown',
+      (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          scheduleScan(220);
+          scheduleStoryFollowupScan();
+        }
+      },
+      true
+    );
+    // Heartbeat ringan khusus halaman Mode Story agar baris bertahap / animasi reveal tidak pernah terlewat
+    setInterval(() => {
+      if (state.enabled && isStoryPage() && !state.isDragging) {
+        scanAndRender();
+      }
+    }, 1100);
     window.addEventListener('resize', scheduleReposition, { passive: true });
     window.addEventListener('scroll', scheduleReposition, { passive: true });
     if (window.matchMedia) {
@@ -6900,9 +7362,12 @@ function buildContentJs(defaultApiEndpoint: string): string {
             k === 'popupPosition' ||
             k === 'customPosition' ||
             k === 'themeMode' ||
-            k === 'captureScreenshotOnDislike'
+            k === 'captureScreenshotOnDislike' ||
+            k === 'popupCollapsed' ||
+            k === 'studyModeAutoCollapse'
         );
       if (onlyUiLayoutChanged) {
+        let collapseChanged = false;
         if (changes.popupPosition && VALID_POSITIONS.has(changes.popupPosition.newValue)) {
           state.popupPosition = changes.popupPosition.newValue;
         }
@@ -6924,8 +7389,23 @@ function buildContentJs(defaultApiEndpoint: string): string {
         if (changes.captureScreenshotOnDislike) {
           state.captureScreenshotOnDislike = changes.captureScreenshotOnDislike.newValue !== false;
         }
-        applyOverlayPosition();
-        applyThemeToHost();
+        if (changes.studyModeAutoCollapse) {
+          state.studyModeAutoCollapse = Boolean(changes.studyModeAutoCollapse.newValue);
+          if (state.studyModeAutoCollapse) {
+            state.popupCollapsed = true;
+          }
+          collapseChanged = true;
+        }
+        if (changes.popupCollapsed) {
+          state.popupCollapsed = Boolean(changes.popupCollapsed.newValue);
+          collapseChanged = true;
+        }
+        if (collapseChanged && state.lastRenderedData) {
+          renderPopup(state.lastRenderedData);
+        } else {
+          applyOverlayPosition();
+          applyThemeToHost();
+        }
         return;
       }
 
@@ -6976,6 +7456,10 @@ function buildPopupHtml(): string {
         <label class="row">
           <span>Screenshot Otomatis saat Dislike</span>
           <input type="checkbox" id="toggle-screenshot" checked />
+        </label>
+        <label class="row">
+          <span>Mode Belajar Mandiri (Lipat jadi Ikon tiap soal)</span>
+          <input type="checkbox" id="toggle-study-mode" />
         </label>
       </section>
 
@@ -7264,6 +7748,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const toggleAi = document.getElementById('toggle-ai');
   const toggleAutoLearn = document.getElementById('toggle-autolearn');
   const toggleScreenshot = document.getElementById('toggle-screenshot');
+  const toggleStudyMode = document.getElementById('toggle-study-mode');
 
   if (openOptionsLink) {
     openOptionsLink.addEventListener('click', (e) => {
@@ -7394,6 +7879,7 @@ document.addEventListener('DOMContentLoaded', () => {
         aiFallback: true,
         autoLearn: true,
         captureScreenshotOnDislike: true,
+        studyModeAutoCollapse: false,
         popupPosition: 'bottom-right',
         themeMode: 'auto',
         apiEndpoint: DEFAULT_API_ENDPOINT,
@@ -7405,6 +7891,7 @@ document.addEventListener('DOMContentLoaded', () => {
         toggleAi.checked = Boolean(res.aiFallback);
         toggleAutoLearn.checked = res.autoLearn !== false;
         if (toggleScreenshot) toggleScreenshot.checked = res.captureScreenshotOnDislike !== false;
+        if (toggleStudyMode) toggleStudyMode.checked = Boolean(res.studyModeAutoCollapse);
         currentEndpoint =
           typeof res.apiEndpoint === 'string' && res.apiEndpoint.trim()
             ? res.apiEndpoint.trim()
@@ -7437,6 +7924,14 @@ document.addEventListener('DOMContentLoaded', () => {
   if (toggleScreenshot) {
     toggleScreenshot.addEventListener('change', () =>
       saveSync({ captureScreenshotOnDislike: toggleScreenshot.checked })
+    );
+  }
+  if (toggleStudyMode) {
+    toggleStudyMode.addEventListener('change', () =>
+      saveSync({
+        studyModeAutoCollapse: toggleStudyMode.checked,
+        popupCollapsed: toggleStudyMode.checked,
+      })
     );
   }
   if (dirAuto) {
@@ -7769,6 +8264,10 @@ function buildOptionsHtml(): string {
           <label class="row">
             <span>Ambil Screenshot Layar Otomatis saat Klik Dislike (maks. 15 terbaru)</span>
             <input type="checkbox" id="opt-screenshot" checked />
+          </label>
+          <label class="row">
+            <span>Mode Belajar Mandiri (Mulai terlipat jadi ikon — klik ikon jika butuh hint)</span>
+            <input type="checkbox" id="opt-study-mode" />
           </label>
 
           <div class="field">
@@ -8187,6 +8686,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const optAi = document.getElementById('opt-ai');
   const optAutoLearn = document.getElementById('opt-autolearn');
   const optScreenshot = document.getElementById('opt-screenshot');
+  const optStudyMode = document.getElementById('opt-study-mode');
   const optDirAuto = document.getElementById('opt-dir-auto');
   const optDirEnIt = document.getElementById('opt-dir-en-it');
   const optDirItEn = document.getElementById('opt-dir-it-en');
@@ -8566,6 +9066,7 @@ document.addEventListener('DOMContentLoaded', () => {
           aiFallback: true,
           autoLearn: true,
           captureScreenshotOnDislike: true,
+          studyModeAutoCollapse: false,
           popupPosition: 'bottom-right',
           themeMode: 'auto',
           apiEndpoint: DEFAULT_API_ENDPOINT,
@@ -8577,6 +9078,7 @@ document.addEventListener('DOMContentLoaded', () => {
           optAi.checked = Boolean(res.aiFallback);
           optAutoLearn.checked = res.autoLearn !== false;
           if (optScreenshot) optScreenshot.checked = res.captureScreenshotOnDislike !== false;
+          if (optStudyMode) optStudyMode.checked = Boolean(res.studyModeAutoCollapse);
           currentEndpoint =
             typeof res.apiEndpoint === 'string' && res.apiEndpoint.trim()
               ? res.apiEndpoint.trim()
@@ -8630,6 +9132,19 @@ document.addEventListener('DOMContentLoaded', () => {
     optScreenshot.addEventListener('change', () => {
       saveSync({ captureScreenshotOnDislike: optScreenshot.checked });
       setStatus('Preferensi Screenshot saat Dislike disimpan.');
+    });
+  }
+  if (optStudyMode) {
+    optStudyMode.addEventListener('change', () => {
+      saveSync({
+        studyModeAutoCollapse: optStudyMode.checked,
+        popupCollapsed: optStudyMode.checked,
+      });
+      setStatus(
+        optStudyMode.checked
+          ? 'Mode Belajar Mandiri aktif — popup otomatis terlipat jadi ikon di setiap soal baru.'
+          : 'Mode Belajar Mandiri dimatikan — popup tampil penuh otomatis.'
+      );
     });
   }
 

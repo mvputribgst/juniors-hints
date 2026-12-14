@@ -11,7 +11,7 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-// Lightweight per-IP rate limiter for /api/solve (30 requests / minute)
+// Lightweight per-IP rate limiter for /api/solve (60 requests / minute)
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();
 
 function checkRateLimit(ip: string): boolean {
@@ -21,11 +21,37 @@ function checkRateLimit(ip: string): boolean {
     rateBuckets.set(ip, { count: 1, resetAt: now + 60_000 });
     return true;
   }
-  if (bucket.count >= 30) {
+  if (bucket.count >= 60) {
     return false;
   }
   bucket.count += 1;
   return true;
+}
+
+// Lightweight in-memory LRU cache to conserve Gemini API quota across repeated prompts
+const SOLVE_CACHE_MAX = 500;
+const SOLVE_CACHE_TTL_MS = 30 * 60 * 1000;
+const solveResponseCache = new Map<string, { expiresAt: number; payload: Record<string, unknown> }>();
+
+function getCachedSolve(key: string): Record<string, unknown> | null {
+  const hit = solveResponseCache.get(key);
+  if (!hit) return null;
+  if (Date.now() > hit.expiresAt) {
+    solveResponseCache.delete(key);
+    return null;
+  }
+  // Refresh LRU order
+  solveResponseCache.delete(key);
+  solveResponseCache.set(key, hit);
+  return hit.payload;
+}
+
+function setCachedSolve(key: string, payload: Record<string, unknown>): void {
+  if (solveResponseCache.size >= SOLVE_CACHE_MAX) {
+    const oldestKey = solveResponseCache.keys().next().value;
+    if (oldestKey !== undefined) solveResponseCache.delete(oldestKey);
+  }
+  solveResponseCache.set(key, { expiresAt: Date.now() + SOLVE_CACHE_TTL_MS, payload });
 }
 
 function isAllowedExtensionOrigin(origin: string | undefined): boolean {
@@ -60,6 +86,26 @@ function createGeminiClient() {
   });
 }
 
+function isQuotaOrTransientError(err: unknown): boolean {
+  const status = typeof (err as { status?: number })?.status === 'number' ? (err as { status: number }).status : 0;
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return (
+    status === 429 ||
+    status === 503 ||
+    status === 500 ||
+    msg.includes('429') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('503') ||
+    msg.includes('UNAVAILABLE') ||
+    msg.includes('overloaded')
+  );
+}
+
+const GEMINI_SOLVE_MODELS: Array<{ model: string; thinkingLevel: ThinkingLevel }> = [
+  { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
+  { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
+];
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
@@ -85,8 +131,9 @@ async function startServer() {
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
-      version: '2.1.0',
+      version: '2.2.0',
       aiReady: Boolean(createGeminiClient()),
+      models: GEMINI_SOLVE_MODELS.map((m) => m.model),
     });
   });
 
@@ -94,6 +141,7 @@ async function startServer() {
     const clientIp = req.ip || 'unknown';
     if (!checkRateLimit(clientIp)) {
       res.status(429).json({
+        errorCode: 'rate_limited',
         error: 'Terlalu banyak permintaan ke Fallback AI. Tunggu sebentar lalu coba lagi.',
       });
       return;
@@ -122,6 +170,7 @@ async function startServer() {
     const ai = createGeminiClient();
     if (!ai) {
       res.status(503).json({
+        errorCode: 'missing_key',
         error: 'Kunci API Gemini belum dikonfigurasi di server. Periksa panel Settings > Secrets.',
       });
       return;
@@ -148,6 +197,29 @@ async function startServer() {
     const sourceLang = direction === 'en-it' ? 'English' : 'Italian';
     const targetLang = direction === 'en-it' ? 'Italian' : 'English';
 
+    const cacheKey =
+      retryAttempt === 0 && (!rejectedAnswers || rejectedAnswers.length === 0)
+        ? JSON.stringify([
+            prompt,
+            direction,
+            challengeType,
+            choices ?? [],
+            wordBank ?? [],
+            leftColumn ?? [],
+            rightColumn ?? [],
+            storyContext?.slice(-6) ?? [],
+            blankTemplate ?? '',
+          ])
+        : '';
+
+    if (cacheKey) {
+      const cached = getCachedSolve(cacheKey);
+      if (cached) {
+        res.json({ ...cached, cached: true });
+        return;
+      }
+    }
+
     const userMessageLines = [
       `Course direction: ${sourceLang} to ${targetLang}`,
       `Duolingo challenge type: ${challengeType}`,
@@ -163,11 +235,17 @@ async function startServer() {
         );
       } else {
         userMessageLines.push(
-          'MANDATORY: This is a Duolingo Story Mode question. Base your answer strictly on the preceding story dialogue above (whether it is a comprehension question, Yes/No true-false check, inline tap-the-word question, or word-order prompt).'
+          'MANDATORY: This is a Duolingo Story Mode question. Base your answer strictly on the preceding story dialogue above (whether it is a comprehension question, fill-in-the-blank dialogue completion, Yes/No true-false check, inline tap-the-word question, or word-order prompt).'
         );
       }
     }
-    if (choices?.length) {
+    if (choices?.length && blankTemplate) {
+      userMessageLines.push(
+        `Sentence with missing blank: "${blankTemplate}"`,
+        `Choices (0-indexed): ${JSON.stringify(choices)}`,
+        'MANDATORY: This is a fill-in-the-blank choice question (often in Duolingo Story Mode). Choose the single option from Choices that grammatically and contextually completes the "___" blank in the sentence above. Copy the chosen option verbatim into primaryAnswer, set choiceIndex to its 0-based index, and set fullSentence to the completed sentence.'
+      );
+    } else if (choices?.length) {
       userMessageLines.push(
         `Choices (0-indexed): ${JSON.stringify(choices)}`,
         'MANDATORY: You MUST choose the single best answer exclusively from the Choices array above (even if another synonym exists). Copy the chosen option verbatim into primaryAnswer and set choiceIndex to its exact 0-based index.'
@@ -176,7 +254,7 @@ async function startServer() {
     if (wordBank?.length) {
       userMessageLines.push(
         `Available word tiles: ${JSON.stringify(wordBank)}`,
-        'MANDATORY: Construct wordOrder and primaryAnswer using ONLY tiles present in Available word tiles (respecting exact tile strings like "Un\'idea" or alternative synonyms present in the bank, e.g. "passata" instead of "vecchia"). Never invent a word not in the tile list.'
+        'MANDATORY: Construct wordOrder and primaryAnswer using ONLY tiles present in Available word tiles (respecting exact tile strings like "Un\'idea" or multi-word phrasing like "bank employee" for "bancario"). Never invent a word not in the tile list.'
       );
     }
     if (leftColumn?.length && rightColumn?.length) {
@@ -191,7 +269,7 @@ async function startServer() {
         `MANDATORY: This is a Duolingo Audio Match exercise where the other column is spoken audio in ${targetLang}. Translate every item in leftColumn accurately into natural Duolingo ${targetLang} (single word or short phrase). Return matchedPairs with exact left strings from leftColumn and their ${targetLang} translations in right.`
       );
     }
-    if (blankTemplate) {
+    if (blankTemplate && !choices?.length) {
       userMessageLines.push(
         `Blank template shown in Duolingo input box: "${blankTemplate}"`,
         'MANDATORY: This is a fill-in-the-blank exercise. Return ONLY the exact missing word(s) needed to fill the "___" blank in primaryAnswer (DO NOT return the entire sentence in primaryAnswer). Also return blankParts (array with each blank word in order) and fullSentence (the complete sentence with the blank filled).'
@@ -207,66 +285,94 @@ async function startServer() {
       userMessageLines.push(`Page DOM summary: ${domSummary}`);
     }
 
-    try {
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: userMessageLines.join('\n'),
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          systemInstruction:
-            'You are a precise Duolingo EN <-> IT language assistant supporting standard lessons and Duolingo Story Mode. Return the single most natural, Duolingo-accepted answer, up to 2 valid alternatives, and a concise 1-2 sentence explanation written in Indonesian. When preceding Story dialogue is provided, use that transcript to answer comprehension, true/false, tap-the-word, or contextual dialogue translation accurately. When Choices are provided, primaryAnswer MUST match one of the provided choices verbatim and choiceIndex MUST be its 0-based index—never propose a synonym outside the provided choices. When a Blank template with "___" is provided, primaryAnswer MUST contain ONLY the missing word(s) for the blank (not the surrounding fixed words), blankParts must list each blank answer in order, and fullSentence must contain the complete filled sentence. Keep answers faithful to Duolingo conventions (proper Italian accents and contractions like dov\'è, l\'acqua).',
-          responseMimeType: 'application/json',
-          responseSchema: {
+    const systemInstruction =
+      'You are a precise Duolingo EN <-> IT language assistant supporting standard lessons and Duolingo Story Mode. Return the single most natural, Duolingo-accepted answer, up to 2 valid alternatives, and a concise 1-2 sentence explanation written in Indonesian. When preceding Story dialogue is provided, use that transcript to answer comprehension, dialogue fill-in-the-blank, true/false, tap-the-word, or contextual dialogue translation accurately. When Choices are provided, primaryAnswer MUST match one of the provided choices verbatim and choiceIndex MUST be its 0-based index—never propose a synonym outside the provided choices. When a Blank template with "___" is provided without choices, primaryAnswer MUST contain ONLY the missing word(s) for the blank (not the surrounding fixed words), blankParts must list each blank answer in order, and fullSentence must contain the complete filled sentence. Keep answers faithful to Duolingo conventions (proper Italian accents and contractions like dov\'è, l\'acqua).';
+
+    const responseSchema = {
+      type: Type.OBJECT,
+      properties: {
+        primaryAnswer: {
+          type: Type.STRING,
+          description:
+            'The single best Duolingo-accepted answer. When choices are provided, must match one choice verbatim. When blankTemplate is provided without choices, must contain ONLY the missing word(s) for the blank.',
+        },
+        alternatives: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: 'Up to 2 valid alternative translations.',
+        },
+        grammarNote: {
+          type: Type.STRING,
+          description: 'Concise 1-2 sentence grammar note in Indonesian.',
+        },
+        choiceIndex: {
+          type: Type.INTEGER,
+          description: '0-based index of the best choice when choices are provided.',
+        },
+        wordOrder: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: 'Ordered list of tiles when wordBank is provided.',
+        },
+        blankParts: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: 'Ordered list of missing words/phrases when blankTemplate is provided.',
+        },
+        fullSentence: {
+          type: Type.STRING,
+          description: 'Complete translated sentence with blanks filled when blankTemplate is provided.',
+        },
+        matchedPairs: {
+          type: Type.ARRAY,
+          items: {
             type: Type.OBJECT,
             properties: {
-              primaryAnswer: {
-                type: Type.STRING,
-                description: 'The single best Duolingo-accepted answer. When choices are provided, must match one choice verbatim. When blankTemplate is provided, must contain ONLY the missing word(s) for the blank.',
-              },
-              alternatives: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: 'Up to 2 valid alternative translations.',
-              },
-              grammarNote: {
-                type: Type.STRING,
-                description: 'Concise 1-2 sentence grammar note in Indonesian.',
-              },
-              choiceIndex: {
-                type: Type.INTEGER,
-                description: '0-based index of the best choice when choices are provided.',
-              },
-              wordOrder: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: 'Ordered list of tiles when wordBank is provided.',
-              },
-              blankParts: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: 'Ordered list of missing words/phrases when blankTemplate is provided.',
-              },
-              fullSentence: {
-                type: Type.STRING,
-                description: 'Complete translated sentence with blanks filled when blankTemplate is provided.',
-              },
-              matchedPairs: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    left: { type: Type.STRING },
-                    right: { type: Type.STRING },
-                  },
-                  required: ['left', 'right'],
-                },
-                description: 'Exact 1-to-1 pairs from leftColumn and rightColumn when match_pairs is provided.',
-              },
+              left: { type: Type.STRING },
+              right: { type: Type.STRING },
             },
-            required: ['primaryAnswer', 'alternatives', 'grammarNote'],
+            required: ['left', 'right'],
           },
+          description: 'Exact 1-to-1 pairs from leftColumn and rightColumn when match_pairs is provided.',
         },
-      });
+      },
+      required: ['primaryAnswer', 'alternatives', 'grammarNote'],
+    };
+
+    try {
+      let response = null;
+      let modelUsed = GEMINI_SOLVE_MODELS[0].model;
+      let lastErr: unknown = null;
+
+      for (let i = 0; i < GEMINI_SOLVE_MODELS.length; i += 1) {
+        const candidate = GEMINI_SOLVE_MODELS[i];
+        try {
+          response = await ai.models.generateContent({
+            model: candidate.model,
+            contents: userMessageLines.join('\n'),
+            config: {
+              thinkingConfig: { thinkingLevel: candidate.thinkingLevel },
+              systemInstruction,
+              responseMimeType: 'application/json',
+              responseSchema,
+            },
+          });
+          modelUsed = candidate.model;
+          lastErr = null;
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (i < GEMINI_SOLVE_MODELS.length - 1 && isQuotaOrTransientError(err)) {
+            await new Promise((r) => setTimeout(r, 350));
+            continue;
+          }
+          throw err;
+        }
+      }
+
+      if (!response) {
+        throw lastErr ?? new Error('No response from Gemini model');
+      }
 
       const rawText = (response.text ?? '').trim();
       const parsed = JSON.parse(rawText) as {
@@ -282,6 +388,7 @@ async function startServer() {
 
       if (!parsed.primaryAnswer || typeof parsed.primaryAnswer !== 'string') {
         res.status(502).json({
+          errorCode: 'invalid_response',
           error: 'Respons AI tidak berisi jawaban yang valid. Silakan coba ulang.',
         });
         return;
@@ -317,7 +424,9 @@ async function startServer() {
       const rawCandidates = [
         parsed.primaryAnswer.trim(),
         ...(Array.isArray(parsed.alternatives)
-          ? parsed.alternatives.filter((a): a is string => typeof a === 'string' && a.trim().length > 0).map((a) => a.trim())
+          ? parsed.alternatives
+              .filter((a): a is string => typeof a === 'string' && a.trim().length > 0)
+              .map((a) => a.trim())
           : []),
       ].slice(0, 4);
       let confidenceLevel: 'high' | 'medium' | 'low' = 'high';
@@ -377,10 +486,8 @@ async function startServer() {
           resolvedChoiceIndex = undefined;
           confidenceLevel = 'low';
         }
-      }
-
-      // Server-side guardrail: if blankTemplate is provided, ensure primaryAnswer is ONLY the missing word(s)
-      if (blankTemplate) {
+      } else if (blankTemplate) {
+        // Server-side guardrail: if blankTemplate (without choices) is provided, ensure primaryAnswer is ONLY the missing word(s)
         const extracted = extractMissingBlankParts(resolvedAnswer, blankTemplate);
         if (extracted) {
           resolvedAnswer = extracted.copyText;
@@ -395,7 +502,7 @@ async function startServer() {
         }
       }
 
-      res.json({
+      const responsePayload = {
         primaryAnswer: resolvedAnswer,
         alternatives: Array.isArray(parsed.alternatives)
           ? parsed.alternatives.filter((a) => typeof a === 'string').slice(0, 2)
@@ -411,22 +518,32 @@ async function startServer() {
         matchedPairs: resolvedMatchedPairs,
         confidenceLevel,
         rawCandidates,
-      });
+        modelUsed,
+      };
+
+      if (cacheKey && confidenceLevel !== 'low') {
+        setCachedSolve(cacheKey, responsePayload);
+      }
+
+      res.json(responsePayload);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
       if (msg.includes('403') || msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED')) {
         res.status(502).json({
+          errorCode: 'auth_error',
           error: 'Kunci API Gemini tidak valid atau belum aktif. Periksa panel Settings > Secrets.',
         });
         return;
       }
       if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')) {
         res.status(429).json({
+          errorCode: 'quota_exceeded',
           error: 'Kuota API Gemini sementara tercapai. Coba lagi sebentar lagi.',
         });
         return;
       }
       res.status(502).json({
+        errorCode: 'upstream_error',
         error: 'Gagal menghubungi layanan Fallback AI. Kamus lokal dan kamus kustom tetap tersedia.',
       });
     }

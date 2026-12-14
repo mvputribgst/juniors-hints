@@ -1,0 +1,186 @@
+{
+  "app": "Junior's Hints",
+  "reportType": "feedback-analysis",
+  "schemaVersion": "1.1.0",
+  "extensionVersion": "2.1.0",
+  "exportedAt": "2026-12-14T13:43:51.397Z",
+  "compactExport": true,
+  "summary": {
+    "totalVotes": 1,
+    "totalLikes": 0,
+    "totalDislikes": 1,
+    "totalGaveUp": 0,
+    "totalWithCorrection": 0,
+    "totalOfficialCaptured": 1,
+    "totalAiServerHits": 0,
+    "totalWithScreenshot": 0,
+    "likeRatePercent": 0,
+    "uniqueDislikedChallenges": 1,
+    "byChallengeType": [
+      {
+        "challengeType": "word_bank",
+        "likes": 0,
+        "dislikes": 1,
+        "gaveUps": 0
+      }
+    ],
+    "bySource": [
+      {
+        "source": "Terjemahan Daring",
+        "likes": 0,
+        "dislikes": 1
+      }
+    ],
+    "byAiStatus": [
+      {
+        "status": "http_error",
+        "count": 1
+      }
+    ],
+    "byFailureCategory": [
+      {
+        "category": "ai_unreachable",
+        "count": 1
+      }
+    ]
+  },
+  "dislikedAnswers": {
+    "word_bank|un bancario gentile": [
+      "a kind bank"
+    ]
+  },
+  "recentGaveUpCases": [],
+  "recentCorrectionCases": [],
+  "recentOfficialCaptureCases": [
+    {
+      "aiStatus": "http_error",
+      "attemptNumber": 1,
+      "challengeType": "word_bank",
+      "confidenceLevel": "high",
+      "directionMode": "auto",
+      "domSnapshot": {
+        "challengeTestAttr": "challenge challenge-translate",
+        "elementCounts": {
+          "audioTokens": 0,
+          "choices": 0,
+          "storyLines": 0,
+          "textInputs": 0,
+          "textTokens": 3
+        },
+        "headerText": "Write this in English",
+        "inputKinds": [
+          "word-bank",
+          "text-tokens:3"
+        ],
+        "sampleDataTests": [
+          "challenge-header",
+          "hint-token",
+          "a-challenge-tap-token",
+          "challenge-tap-token-text",
+          "kind-challenge-tap-token",
+          "bank-challenge-tap-token",
+          "word-bank",
+          "cases-challenge-tap-token",
+          "employee-challenge-tap-token",
+          "going-challenge-tap-token",
+          "from-challenge-tap-token"
+        ],
+        "urlPath": "/lesson"
+      },
+      "duolingoOfficialAnswer": "a kind bank employee",
+      "duolingoVerdict": "incorrect",
+      "extensionVersion": "2.1.0",
+      "failureCategory": "ai_unreachable",
+      "gaveUp": false,
+      "id": "fb-1797255293629-6z00v",
+      "promptText": "un bancario gentile",
+      "rawCandidates": [
+        "a kind banker",
+        "a friendly banker"
+      ],
+      "rejectedAnswers": [
+        "a kind bank"
+      ],
+      "resolvedDirection": "it-en",
+      "source": "Terjemahan Daring",
+      "suggestedAnswer": "a kind bank",
+      "timestamp": "2026-12-14T13:34:53.629Z",
+      "vote": "dislike",
+      "wordBank": [
+        "cases",
+        "kind",
+        "a",
+        "employee",
+        "going",
+        "bank",
+        "from"
+      ]
+    }
+  ],
+  "feedbackLogs": [
+    {
+      "aiStatus": "http_error",
+      "attemptNumber": 1,
+      "challengeType": "word_bank",
+      "confidenceLevel": "high",
+      "directionMode": "auto",
+      "domSnapshot": {
+        "challengeTestAttr": "challenge challenge-translate",
+        "elementCounts": {
+          "audioTokens": 0,
+          "choices": 0,
+          "storyLines": 0,
+          "textInputs": 0,
+          "textTokens": 3
+        },
+        "headerText": "Write this in English",
+        "inputKinds": [
+          "word-bank",
+          "text-tokens:3"
+        ],
+        "sampleDataTests": [
+          "challenge-header",
+          "hint-token",
+          "a-challenge-tap-token",
+          "challenge-tap-token-text",
+          "kind-challenge-tap-token",
+          "bank-challenge-tap-token",
+          "word-bank",
+          "cases-challenge-tap-token",
+          "employee-challenge-tap-token",
+          "going-challenge-tap-token",
+          "from-challenge-tap-token"
+        ],
+        "urlPath": "/lesson"
+      },
+      "duolingoOfficialAnswer": "a kind bank employee",
+      "duolingoVerdict": "incorrect",
+      "extensionVersion": "2.1.0",
+      "failureCategory": "ai_unreachable",
+      "gaveUp": false,
+      "id": "fb-1797255293629-6z00v",
+      "promptText": "un bancario gentile",
+      "rawCandidates": [
+        "a kind banker",
+        "a friendly banker"
+      ],
+      "rejectedAnswers": [
+        "a kind bank"
+      ],
+      "resolvedDirection": "it-en",
+      "source": "Terjemahan Daring",
+      "suggestedAnswer": "a kind bank",
+      "timestamp": "2026-12-14T13:34:53.629Z",
+      "vote": "dislike",
+      "wordBank": [
+        "cases",
+        "kind",
+        "a",
+        "employee",
+        "going",
+        "bank",
+        "from"
+      ]
+    }
+  ]
+}

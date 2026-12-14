@@ -6,11 +6,11 @@ import {
   BarChart3,
   BookmarkPlus,
   Check,
-  ChevronDown,
-  ChevronUp,
   Copy,
   CornerDownLeft,
+  Lightbulb,
   Loader2,
+  Minus,
   Move,
   Pencil,
   RefreshCw,
@@ -320,6 +320,39 @@ export function AutoSuggestPopup({
     );
   };
 
+  if (collapsed) {
+    return (
+      <div
+        data-testid="auto-suggest-popup"
+        data-theme={resolvedTheme}
+        data-position={popupPosition}
+        className="flex justify-end"
+      >
+        <button
+          type="button"
+          data-testid="popup-collapsed-icon"
+          onClick={() => setCollapsed(false)}
+          aria-expanded={false}
+          aria-label="Buka detail saran jawaban Junior's Hints"
+          title="Buka Hint Junior's Hints (Mode Belajar Mandiri)"
+          className={`relative w-12 h-12 rounded-2xl border-2 inline-flex items-center justify-center shadow-lg transition-transform duration-150 hover:scale-105 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 ${
+            isDark
+              ? 'bg-sky-800 border-sky-400 text-white hover:bg-sky-700'
+              : 'bg-sky-700 border-sky-300 text-white hover:bg-sky-800'
+          }`}
+        >
+          <Lightbulb className="w-5 h-5" aria-hidden="true" />
+          <span
+            className={`absolute -top-1 -right-1 w-3 h-3 rounded-full bg-orange-500 border-2 ${
+              isDark ? 'border-[#131f24]' : 'border-white'
+            }`}
+            aria-hidden="true"
+          />
+        </button>
+      </div>
+    );
+  }
+
   return (
     <aside
       aria-label="Popup saran jawaban otomatis Junior's Hints"
@@ -434,20 +467,17 @@ export function AutoSuggestPopup({
           )}
           <button
             type="button"
-            onClick={() => setCollapsed((prev) => !prev)}
+            onClick={() => setCollapsed(true)}
             aria-expanded={!collapsed}
-            aria-label={collapsed ? 'Buka detail saran jawaban' : 'Lipat saran jawaban'}
+            aria-label="Lipat saran jawaban jadi ikon"
+            title="Lipat jadi ikon (Mode Belajar Mandiri)"
             className={`p-1 rounded-md transition-colors cursor-pointer shrink-0 ${
               isDark
                 ? 'text-slate-300 hover:text-white hover:bg-[#223540]'
                 : 'text-slate-500 hover:text-sky-900 hover:bg-sky-200/50'
             }`}
           >
-            {collapsed ? (
-              <ChevronDown className="w-4 h-4" aria-hidden="true" />
-            ) : (
-              <ChevronUp className="w-4 h-4" aria-hidden="true" />
-            )}
+            <Minus className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
       </div>

@@ -1408,3 +1408,54 @@ test('v2.1.0 Golden Replay Benchmark passes 100%, classifies failures, captures 
   assert.equal(fullReport.compactExport, undefined);
   assert.equal(fullReport.feedbackLogs[0].screenshotDataUrl, dummyShot);
 });
+
+test('Story Mode progressive reveal, fill-in-the-blank, collapsible icon mode, quota_exceeded, and JS syntax validity', () => {
+  const files = getExtensionSourceFiles('https://juniors-hints.ai.studio');
+  const byPath = new Map(files.map((f) => [f.path, f.content]));
+
+  // Verify every generated JS file parses with zero syntax errors
+  for (const jsPath of ['background.js', 'content.js', 'dictionary.js', 'popup.js', 'options.js']) {
+    const code = byPath.get(jsPath) || '';
+    assert.ok(code.length > 200, `${jsPath} should be non-empty`);
+    assert.doesNotThrow(() => new Function(code), `${jsPath} must have valid JavaScript syntax`);
+  }
+
+  const contentJs = byPath.get('content.js') || '';
+  const backgroundJs = byPath.get('background.js') || '';
+  const popupHtml = byPath.get('popup.html') || '';
+  const optionsHtml = byPath.get('options.html') || '';
+
+  // Story Mode progressive reveal & fill-in-the-blank
+  assert.ok(contentJs.includes('extractStoryBlankTemplateFromElement'));
+  assert.ok(contentJs.includes('hasActiveInteractiveControls'));
+  assert.ok(contentJs.includes('Mode Story · Lengkapi Kalimat'));
+  assert.ok(contentJs.includes('storyLineCount'));
+  assert.ok(contentJs.includes('scheduleStoryFollowupScan'));
+  assert.ok(contentJs.includes('attributes: true'));
+  assert.ok(contentJs.includes('characterData: true'));
+
+  // Collapsible icon-only popup & lazy AI solve on expand
+  assert.ok(contentJs.includes('pd-collapse-btn'));
+  assert.ok(contentJs.includes('pd-expand-fab'));
+  assert.ok(contentJs.includes('collapsed-fab'));
+  assert.ok(contentJs.includes('popupCollapsed'));
+  assert.ok(contentJs.includes('studyModeAutoCollapse'));
+  assert.ok(contentJs.includes('pendingAiPayload'));
+  assert.ok(popupHtml.includes('toggle-study-mode'));
+  assert.ok(optionsHtml.includes('opt-study-mode'));
+
+  // 429 quota_exceeded telemetry
+  assert.ok(backgroundJs.includes("resp.status === 429 ? 'quota_exceeded' : 'http_error'"));
+  assert.equal(
+    classifyFailureCategory({
+      vote: 'dislike',
+      challengeType: 'word_bank',
+      resolvedDirection: 'it-en',
+      promptText: 'un bancario gentile',
+      suggestedAnswer: 'a kind bank',
+      aiStatus: 'quota_exceeded',
+      source: 'Terjemahan Daring',
+    }),
+    'ai_unreachable'
+  );
+});

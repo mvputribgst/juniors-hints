@@ -13,6 +13,7 @@ export type FeedbackVote = 'like' | 'dislike';
 export type AiTraceStatus =
   | 'ok'
   | 'auth_redirect'
+  | 'quota_exceeded'
   | 'http_error'
   | 'network_error'
   | 'timeout'
@@ -213,6 +214,7 @@ export function getRejectedAnswersForKey(
 const VALID_AI_STATUSES = new Set<string>([
   'ok',
   'auth_redirect',
+  'quota_exceeded',
   'http_error',
   'network_error',
   'timeout',
@@ -291,6 +293,7 @@ export function classifyFailureCategory(input: {
 
   if (
     input.aiStatus === 'auth_redirect' ||
+    input.aiStatus === 'quota_exceeded' ||
     input.aiStatus === 'http_error' ||
     input.aiStatus === 'network_error' ||
     input.aiStatus === 'timeout'
