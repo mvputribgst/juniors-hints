@@ -3,6 +3,8 @@
  * Produces real Chrome/Brave Manifest V3 extension ZIP bundles in the browser or Node.
  */
 
+import { EXTENSION_ICON_PNG_BASE64, decodeBase64ToBytes } from './extensionIcons';
+
 export interface ZipEntryInput {
   name: string;
   content: string | Uint8Array;
@@ -63,6 +65,11 @@ function makePngChunk(type: string, data: Uint8Array): Uint8Array {
  * light-to-deep blue palette with a tangerine orange accent dot.
  */
 export function generateExtensionIconPng(size: number): Uint8Array {
+  const embedded = EXTENSION_ICON_PNG_BASE64[size];
+  if (embedded) {
+    return decodeBase64ToBytes(embedded);
+  }
+
   const rowStride = 1 + size * 4;
   const raw = new Uint8Array(rowStride * size);
 

@@ -449,6 +449,92 @@ export function fillBlankTemplate(blankTemplate: string, parts: string[]): strin
     .trim();
 }
 
+export function countTemplateBlanks(template: string | undefined | null): number {
+  if (!template) return 0;
+  const str = String(template);
+  const underscoreMatches = str.match(/___+/g);
+  if (underscoreMatches && underscoreMatches.length > 0) return underscoreMatches.length;
+  const ellipsisMatches = str.match(/(?:\.{3,}|…)/g);
+  if (ellipsisMatches && ellipsisMatches.length >= 2) return ellipsisMatches.length;
+  if (ellipsisMatches && ellipsisMatches.length === 1 && /\S\s+(?:\.{3,}|…)\s+\S/.test(str)) {
+    return 1;
+  }
+  return 0;
+}
+
+export function formatMultiBlankDisplay(parts: string[]): string {
+  const clean = parts.map((p) => String(p || '').trim()).filter(Boolean);
+  if (clean.length === 0) return '';
+  if (clean.length === 1) return clean[0];
+  return clean.map((p, i) => `${i + 1}. ${p}`).join(' · ');
+}
+
+export function splitMultiBlankAnswerParts(
+  rawAnswer: string,
+  blankCount: number
+): string[] | null {
+  const raw = String(rawAnswer || '').trim();
+  if (!raw || blankCount < 2) return null;
+
+  const cleanPart = (p: string) =>
+    p
+      .replace(/^\s*(?:#?\d+[.)]\s*|\(\d+\)\s*)/, '')
+      .replace(/^[.,!?;:"()\s]+|[.,!?;:"()\s]+$/g, '')
+      .trim();
+
+  // Pattern 1: explicit multi-blank delimiters ("...", "…", "·", "|", "/", ";", "—", "–", newlines)
+  const delimPatterns = [
+    /\s*(?:\.{2,}|…)\s*/,
+    /\s*[·•|]\s*/,
+    /\s*\/\s*/,
+    /\s*[;—–]\s*/,
+    /\s*\n+\s*/,
+  ];
+  for (const pat of delimPatterns) {
+    if (pat.test(raw)) {
+      const split = raw.split(pat).map(cleanPart).filter(Boolean);
+      if (split.length === blankCount) return split;
+    }
+  }
+
+  // Pattern 2: numbered inline format ("1. bevo 2. mangio")
+  const numberedMatches = Array.from(
+    raw.matchAll(/(?:^|\s)\d+[.)]\s*([^0-9]+?)(?=(?:\s+\d+[.)]\s)|$)/g)
+  )
+    .map((m) => cleanPart(m[1] || ''))
+    .filter(Boolean);
+  if (numberedMatches.length === blankCount) {
+    return numberedMatches;
+  }
+
+  // Pattern 3: comma-separated short words ("bevo, mangio")
+  if (raw.includes(',')) {
+    const commaParts = raw.split(/\s*,\s*/).map(cleanPart).filter(Boolean);
+    if (
+      commaParts.length === blankCount &&
+      commaParts.every((p) => p.split(/\s+/).length <= 4)
+    ) {
+      return commaParts;
+    }
+  }
+
+  return null;
+}
+
+export function choicesLookLikePairedBlanks(
+  choices: string[] | undefined,
+  blankCount: number
+): boolean {
+  if (!Array.isArray(choices) || choices.length === 0 || blankCount < 2) return false;
+  let pairedCount = 0;
+  for (const ch of choices) {
+    if (splitMultiBlankAnswerParts(ch, blankCount)) {
+      pairedCount += 1;
+    }
+  }
+  return pairedCount >= Math.max(2, Math.ceil(choices.length * 0.5));
+}
+
 export function extractMissingBlankParts(
   fullTranslation: string,
   blankTemplate: string
@@ -603,6 +689,18 @@ export function extractMissingBlankParts(
     cursor = foundAt + seg.length;
   }
 
+  // If the candidate already looks like direct multi-blank parts (e.g. "bevo ... mangio" or "1. bevo · 2. mangio")
+  if (blankCount >= 2 && overlapWithFixed === 0) {
+    const directParts = splitMultiBlankAnswerParts(cleanFull, blankCount);
+    if (directParts && directParts.length === blankCount) {
+      return {
+        missingParts: directParts,
+        copyText: formatMultiBlankDisplay(directParts),
+        filledSentence: fillBlankTemplate(cleanTemplate, directParts),
+      };
+    }
+  }
+
   if (allAnchored && anchors.length === blankCount + 1) {
     const parts: string[] = [];
     for (let b = 0; b < blankCount; b++) {
@@ -612,7 +710,7 @@ export function extractMissingBlankParts(
     if (parts.every((p) => p.length > 0)) {
       return {
         missingParts: parts,
-        copyText: parts[0],
+        copyText: formatMultiBlankDisplay(parts),
         filledSentence: fillBlankTemplate(cleanTemplate, parts),
       };
     }

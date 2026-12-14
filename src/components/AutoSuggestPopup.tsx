@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -25,6 +25,10 @@ import {
   MAX_DISLIKES_BEFORE_GIVE_UP,
 } from '../core/feedbackStore';
 import {
+  POPUP_MAX_HEIGHT,
+  POPUP_MAX_WIDTH,
+  POPUP_MIN_HEIGHT,
+  POPUP_MIN_WIDTH,
   PopupPositionMode,
   ResolvedTheme,
   getPopupPositionLabel,
@@ -40,6 +44,9 @@ interface AutoSuggestPopupProps {
   compactMode: boolean;
   resolvedTheme?: ResolvedTheme;
   popupPosition?: PopupPositionMode;
+  popupWidth?: number | null;
+  popupHeight?: number | null;
+  onResizePopup?: (size: { width: number | null; height: number | null }) => void;
   onCyclePosition?: () => void;
   aiLoading?: boolean;
   aiError?: string | null;
@@ -95,6 +102,9 @@ export function AutoSuggestPopup({
   compactMode,
   resolvedTheme = 'light',
   popupPosition = 'near-challenge',
+  popupWidth = null,
+  popupHeight = null,
+  onResizePopup,
   onCyclePosition,
   aiLoading = false,
   aiError = null,
@@ -120,6 +130,88 @@ export function AutoSuggestPopup({
   const [collapsed, setCollapsed] = useState(false);
   const [showCorrectionForm, setShowCorrectionForm] = useState(false);
   const [correctionDraft, setCorrectionDraft] = useState('');
+  const asideRef = useRef<HTMLElement | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = asideRef.current;
+    if (!el) return;
+    el.style.width = popupWidth ? `${popupWidth}px` : '';
+    el.style.maxWidth = '100%';
+    el.style.height = popupHeight ? `${popupHeight}px` : '';
+  }, [popupWidth, popupHeight, collapsed]);
+
+  const startResize = (axis: 'e' | 's' | 'se', ev: React.PointerEvent<HTMLDivElement>) => {
+    const el = asideRef.current;
+    if (!el || !onResizePopup) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+
+    const startX = ev.clientX;
+    const startY = ev.clientY;
+    const rect = el.getBoundingClientRect();
+    const startW = rect.width;
+    const startH = rect.height;
+    let nextW: number | null = popupWidth ?? null;
+    let nextH: number | null = popupHeight ?? null;
+
+    const onMove = (moveEv: PointerEvent) => {
+      const dx = moveEv.clientX - startX;
+      const dy = moveEv.clientY - startY;
+
+      if (axis === 'e') {
+        const clampedW = Math.round(
+          Math.max(POPUP_MIN_WIDTH, Math.min(POPUP_MAX_WIDTH, startW + dx))
+        );
+        nextW = clampedW;
+        // Tinggi menyesuaikan otomatis ketika lebar diubah
+        nextH = null;
+        el.style.width = `${clampedW}px`;
+        el.style.height = '';
+      } else if (axis === 's') {
+        const clampedH = Math.round(
+          Math.max(POPUP_MIN_HEIGHT, Math.min(POPUP_MAX_HEIGHT, startH + dy))
+        );
+        nextH = clampedH;
+        el.style.height = `${clampedH}px`;
+        // Lebar menyesuaikan otomatis jika tinggi diperpendek dan konten meluap
+        const bodyEl = bodyRef.current;
+        if (bodyEl && bodyEl.scrollHeight > bodyEl.clientHeight + 8) {
+          const grownW = Math.round(
+            Math.max(
+              POPUP_MIN_WIDTH,
+              Math.min(
+                POPUP_MAX_WIDTH,
+                Math.max(el.getBoundingClientRect().width, startW + Math.max(0, startH - clampedH) * 0.65)
+              )
+            )
+          );
+          nextW = grownW;
+          el.style.width = `${grownW}px`;
+        }
+      } else {
+        const clampedW = Math.round(
+          Math.max(POPUP_MIN_WIDTH, Math.min(POPUP_MAX_WIDTH, startW + dx))
+        );
+        const clampedH = Math.round(
+          Math.max(POPUP_MIN_HEIGHT, Math.min(POPUP_MAX_HEIGHT, startH + dy))
+        );
+        nextW = clampedW;
+        nextH = clampedH;
+        el.style.width = `${clampedW}px`;
+        el.style.height = `${clampedH}px`;
+      }
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      onResizePopup({ width: nextW, height: nextH });
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
 
   useEffect(() => {
     setCopied(false);
@@ -355,11 +447,12 @@ export function AutoSuggestPopup({
 
   return (
     <aside
+      ref={asideRef}
       aria-label="Popup saran jawaban otomatis Junior's Hints"
       data-testid="auto-suggest-popup"
       data-theme={resolvedTheme}
       data-position={popupPosition}
-      className={`border rounded-xl overflow-hidden transition-colors duration-150 ${
+      className={`relative flex flex-col border rounded-xl overflow-hidden transition-colors duration-150 ${
         gaveUp
           ? isDark
             ? 'bg-[#2a2115] border-amber-500/60 text-slate-100'
@@ -371,7 +464,7 @@ export function AutoSuggestPopup({
     >
       {/* Popup header */}
       <div
-        className={`px-4 py-2.5 border-b flex items-center justify-between gap-2 ${
+        className={`px-4 py-2.5 border-b flex items-center justify-between gap-2 shrink-0 ${
           gaveUp
             ? isDark
               ? 'border-amber-500/40 bg-[#352817]'
@@ -483,7 +576,10 @@ export function AutoSuggestPopup({
       </div>
 
       {!collapsed && (
-        <div className={compactMode ? 'p-3.5' : 'p-4'}>
+        <div
+          ref={bodyRef}
+          className={`${compactMode ? 'p-3.5' : 'p-4'} flex-1 min-h-0 overflow-y-auto`}
+        >
           {gaveUp ? (
             <div
               role="status"
@@ -986,6 +1082,43 @@ export function AutoSuggestPopup({
             </>
           )}
         </div>
+      )}
+
+      {onResizePopup && (
+        <>
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Atur lebar popup (klik ganda untuk reset)"
+            title="Seret untuk atur lebar (tinggi menyesuaikan · klik ganda untuk reset)"
+            onPointerDown={(ev) => startResize('e', ev)}
+            onDoubleClick={() => onResizePopup({ width: null, height: null })}
+            className="absolute top-2 bottom-3 right-0 w-2 cursor-ew-resize hover:bg-sky-400/30 transition-colors"
+          />
+          <div
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label="Atur tinggi popup (klik ganda untuk reset)"
+            title="Seret untuk atur tinggi (lebar menyesuaikan · klik ganda untuk reset)"
+            onPointerDown={(ev) => startResize('s', ev)}
+            onDoubleClick={() => onResizePopup({ width: null, height: null })}
+            className="absolute left-2 right-3 bottom-0 h-2 cursor-ns-resize hover:bg-sky-400/30 transition-colors"
+          />
+          <div
+            role="separator"
+            aria-label="Atur lebar dan tinggi popup (klik ganda untuk reset)"
+            title="Seret sudut untuk atur lebar & tinggi (klik ganda untuk reset)"
+            onPointerDown={(ev) => startResize('se', ev)}
+            onDoubleClick={() => onResizePopup({ width: null, height: null })}
+            className={`absolute right-0 bottom-0 w-3.5 h-3.5 cursor-nwse-resize flex items-end justify-end p-0.5 ${
+              isDark ? 'text-sky-400/70 hover:text-sky-300' : 'text-sky-600/60 hover:text-sky-800'
+            }`}
+          >
+            <svg width="9" height="9" viewBox="0 0 10 10" aria-hidden="true">
+              <path d="M9 1L1 9M9 5L5 9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+          </div>
+        </>
       )}
     </aside>
   );

@@ -100,6 +100,45 @@ const VALID_POSITIONS = new Set<string>([
   'custom',
 ]);
 
+export const POPUP_MIN_WIDTH = 260;
+export const POPUP_MAX_WIDTH = 640;
+export const POPUP_DEFAULT_WIDTH = 364;
+export const POPUP_MIN_HEIGHT = 150;
+export const POPUP_MAX_HEIGHT = 560;
+
+export interface PopupCustomCoords {
+  left: number;
+  top: number;
+}
+
+export function sanitizePopupDimension(
+  value: unknown,
+  min: number,
+  max: number
+): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  const rounded = Math.round(value);
+  if (rounded <= 0) return null;
+  return Math.max(min, Math.min(max, rounded));
+}
+
+export function sanitizeCustomPosition(value: unknown): PopupCustomCoords | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const rec = value as Record<string, unknown>;
+  if (
+    typeof rec.left === 'number' &&
+    Number.isFinite(rec.left) &&
+    typeof rec.top === 'number' &&
+    Number.isFinite(rec.top)
+  ) {
+    return {
+      left: Math.max(0, Math.round(rec.left)),
+      top: Math.max(0, Math.round(rec.top)),
+    };
+  }
+  return null;
+}
+
 export function sanitizePopupPosition(
   value: unknown,
   fallback: PopupPositionMode = 'bottom-right'

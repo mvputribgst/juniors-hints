@@ -7,8 +7,15 @@ import {
 } from './feedbackStore';
 
 import {
+  POPUP_MAX_HEIGHT,
+  POPUP_MAX_WIDTH,
+  POPUP_MIN_HEIGHT,
+  POPUP_MIN_WIDTH,
+  PopupCustomCoords,
   PopupPositionMode,
   ThemeMode,
+  sanitizeCustomPosition,
+  sanitizePopupDimension,
   sanitizePopupPosition,
   sanitizeThemeMode,
 } from './popupLayout';
@@ -33,6 +40,9 @@ export interface BackupPreferences {
   autoLearn: boolean;
   direction: DirectionMode;
   popupPosition?: PopupPositionMode;
+  customPosition?: PopupCustomCoords | null;
+  popupWidth?: number | null;
+  popupHeight?: number | null;
   themeMode?: ThemeMode;
   captureScreenshotOnDislike?: boolean;
   apiEndpoint?: string;
@@ -288,6 +298,35 @@ export function buildBackupPayload(params: {
         params.preferences.popupPosition,
         'bottom-right'
       ),
+      ...(sanitizeCustomPosition(params.preferences.customPosition)
+        ? { customPosition: sanitizeCustomPosition(params.preferences.customPosition) }
+        : {}),
+      ...(sanitizePopupDimension(
+        params.preferences.popupWidth,
+        POPUP_MIN_WIDTH,
+        POPUP_MAX_WIDTH
+      ) !== null
+        ? {
+            popupWidth: sanitizePopupDimension(
+              params.preferences.popupWidth,
+              POPUP_MIN_WIDTH,
+              POPUP_MAX_WIDTH
+            ),
+          }
+        : {}),
+      ...(sanitizePopupDimension(
+        params.preferences.popupHeight,
+        POPUP_MIN_HEIGHT,
+        POPUP_MAX_HEIGHT
+      ) !== null
+        ? {
+            popupHeight: sanitizePopupDimension(
+              params.preferences.popupHeight,
+              POPUP_MIN_HEIGHT,
+              POPUP_MAX_HEIGHT
+            ),
+          }
+        : {}),
       themeMode: sanitizeThemeMode(params.preferences.themeMode, 'auto'),
       captureScreenshotOnDislike:
         typeof params.preferences.captureScreenshotOnDislike === 'boolean'
@@ -406,6 +445,26 @@ export function parseAndValidateBackupJson(rawText: string): ParsedBackupResult 
     }
     if (typeof p.popupPosition === 'string') {
       preferences.popupPosition = sanitizePopupPosition(p.popupPosition);
+    }
+    const sanitizedCustomPos = sanitizeCustomPosition(p.customPosition);
+    if (sanitizedCustomPos) {
+      preferences.customPosition = sanitizedCustomPos;
+    }
+    const sanitizedWidth = sanitizePopupDimension(
+      p.popupWidth,
+      POPUP_MIN_WIDTH,
+      POPUP_MAX_WIDTH
+    );
+    if (sanitizedWidth !== null) {
+      preferences.popupWidth = sanitizedWidth;
+    }
+    const sanitizedHeight = sanitizePopupDimension(
+      p.popupHeight,
+      POPUP_MIN_HEIGHT,
+      POPUP_MAX_HEIGHT
+    );
+    if (sanitizedHeight !== null) {
+      preferences.popupHeight = sanitizedHeight;
     }
     if (typeof p.themeMode === 'string') {
       preferences.themeMode = sanitizeThemeMode(p.themeMode);

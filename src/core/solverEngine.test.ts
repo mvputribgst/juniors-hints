@@ -40,16 +40,20 @@ import {
 } from './languageDetector';
 import {
   alignWordBankToTiles,
+  choicesLookLikePairedBlanks,
   cleanDuolingoChoiceText,
+  countTemplateBlanks,
   detectMatchPairsDirection,
   evaluateAnswer,
   extractMissingBlankParts,
+  formatMultiBlankDisplay,
   matchPairsBipartite,
   pickBestChoiceByReverseTranslations,
   pickBestChoiceFromCandidates,
   scoreStoryChoiceAgainstContext,
   solveChallenge,
   solveCustomPrompt,
+  splitMultiBlankAnswerParts,
 } from './solverEngine';
 import {
   createExtensionZipBytes,
@@ -63,6 +67,8 @@ import {
   getNextPopupPosition,
   parseRgbLuminance,
   resolveEffectiveTheme,
+  sanitizeCustomPosition,
+  sanitizePopupDimension,
   sanitizePopupPosition,
   sanitizeThemeMode,
 } from './popupLayout';
@@ -1078,8 +1084,30 @@ test('generates valid v2.1.0 Manifest V3 extension with Decision Trace, Official
   assert.equal(autoBackup.valid, true);
   assert.equal(autoBackup.preferences?.direction, 'auto');
 
-  const png = generateExtensionIconPng(16);
-  assert.deepEqual(Array.from(png.slice(0, 8)), [137, 80, 78, 71, 13, 10, 26, 10]);
+  for (const iconSize of [16, 48, 128]) {
+    const png = generateExtensionIconPng(iconSize);
+    assert.deepEqual(Array.from(png.slice(0, 8)), [137, 80, 78, 71, 13, 10, 26, 10]);
+    const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
+    assert.equal(view.getUint32(16, false), iconSize);
+    assert.equal(view.getUint32(20, false), iconSize);
+  }
+  const parsedManifestJson = JSON.parse(manifestFile.content) as {
+    web_accessible_resources?: Array<{ resources?: string[]; matches?: string[] }>;
+  };
+  assert.ok(Array.isArray(parsedManifestJson.web_accessible_resources));
+  assert.ok(
+    parsedManifestJson.web_accessible_resources.some(
+      (r) =>
+        Array.isArray(r.resources) &&
+        r.resources.includes('icons/icon128.png') &&
+        !r.resources.includes('icons/icon48.png')
+    )
+  );
+  assert.ok(contentFile.content.includes("getExtensionIconUrl('icon128.png')"));
+  assert.ok(contentFile.content.includes('class="fab-logo"'));
+  assert.equal(contentFile.content.includes('class="brand-logo"'), false);
+  assert.equal(popupHtmlFile.content.includes('src="icons/icon48.png"'), false);
+  assert.equal(optionsHtmlFile.content.includes('src="icons/icon48.png"'), false);
 
   assert.ok(backgroundFile.content.includes('CAPTURE_TAB_SCREENSHOT'));
   assert.ok(backgroundFile.content.includes('TEST_AI_SERVER'));
@@ -1459,3 +1487,82 @@ test('Story Mode progressive reveal, fill-in-the-blank, collapsible icon mode, q
     'ai_unreachable'
   );
 });
+
+test('Story Mode multi-blank (aaa ... bbb ... ccc) and resizable popup size/position persistence', () => {
+  // 1. Multi-blank template & answer helpers
+  assert.equal(countTemplateBlanks('Io ___ acqua e ___ una mela.'), 2);
+  assert.equal(countTemplateBlanks('aaa ... bbb ... ccc'), 2);
+  assert.equal(countTemplateBlanks('La settimana ___ è stata noiosa?'), 1);
+
+  assert.deepEqual(splitMultiBlankAnswerParts('bevo ... mangio', 2), ['bevo', 'mangio']);
+  assert.deepEqual(splitMultiBlankAnswerParts('1. bevo · 2. mangio', 2), ['bevo', 'mangio']);
+  assert.deepEqual(splitMultiBlankAnswerParts('bevo / mangio', 2), ['bevo', 'mangio']);
+  assert.equal(formatMultiBlankDisplay(['bevo', 'mangio']), '1. bevo · 2. mangio');
+
+  assert.equal(choicesLookLikePairedBlanks(['bevo ... mangio', 'vedo ... prendo'], 2), true);
+  assert.equal(choicesLookLikePairedBlanks(['bevo', 'mangio', 'dormo', 'leggo'], 2), false);
+
+  // Direct multi-blank answer extraction (when AI returns "bevo ... mangio" instead of full sentence)
+  const directMulti = extractMissingBlankParts('bevo ... mangio', 'Io ___ acqua e ___ una mela');
+  assert.deepEqual(directMulti?.missingParts, ['bevo', 'mangio']);
+  assert.equal(directMulti?.copyText, '1. bevo · 2. mangio');
+  assert.equal(directMulti?.filledSentence, 'Io bevo acqua e mangio una mela');
+
+  // 2. Resizable popup dimension & customPosition sanitization + backup JSON round-trip
+  assert.equal(sanitizePopupDimension(420, 260, 640), 420);
+  assert.equal(sanitizePopupDimension(120, 260, 640), 260);
+  assert.equal(sanitizePopupDimension(999, 260, 640), 640);
+  assert.equal(sanitizePopupDimension(null, 260, 640), null);
+  assert.deepEqual(sanitizeCustomPosition({ left: 120.4, top: 88.6 }), { left: 120, top: 89 });
+  assert.deepEqual(sanitizeCustomPosition({ left: -20, top: 10 }), { left: 0, top: 10 });
+  assert.equal(sanitizeCustomPosition('invalid'), null);
+
+  const backupPayload = buildBackupPayload({
+    preferences: {
+      autoSuggest: true,
+      showGrammar: true,
+      compactMode: false,
+      aiFallback: true,
+      autoLearn: true,
+      direction: 'auto',
+      popupPosition: 'custom',
+      customPosition: { left: 140, top: 96 },
+      popupWidth: 440,
+      popupHeight: 280,
+      themeMode: 'auto',
+    },
+    customEntries: [],
+    learnedEntries: [],
+  });
+  const parsedBackup = parseAndValidateBackupJson(JSON.stringify(backupPayload));
+  assert.equal(parsedBackup.valid, true);
+  assert.deepEqual(parsedBackup.preferences?.customPosition, { left: 140, top: 96 });
+  assert.equal(parsedBackup.preferences?.popupWidth, 440);
+  assert.equal(parsedBackup.preferences?.popupHeight, 280);
+
+  // 3. Generated extension bundle exposes multi-blank helpers & resizable popup handles
+  const files = getExtensionSourceFiles('https://juniors-hints.ai.studio');
+  const byPath = new Map(files.map((f) => [f.path, f.content]));
+  const dictJs = byPath.get('dictionary.js') || '';
+  const contentJs = byPath.get('content.js') || '';
+  const popupHtml = byPath.get('popup.html') || '';
+  const optionsHtml = byPath.get('options.html') || '';
+
+  const sandbox: { JuniorsHintsDict?: Record<string, (...args: unknown[]) => unknown> } = {};
+  new Function('window', dictJs)(sandbox);
+  assert.ok(sandbox.JuniorsHintsDict);
+  assert.equal(sandbox.JuniorsHintsDict.countTemplateBlanks('aaa ... bbb ... ccc'), 2);
+  assert.deepEqual(
+    sandbox.JuniorsHintsDict.splitMultiBlankAnswerParts('uno ... due', 2),
+    ['uno', 'due']
+  );
+
+  assert.ok(contentJs.includes('initCardResize'));
+  assert.ok(contentJs.includes('data-resize="se"'));
+  assert.ok(contentJs.includes('isLiveUnderlinedBlankSlot'));
+  assert.ok(contentJs.includes('popupWidth'));
+  assert.ok(contentJs.includes('popupHeight'));
+  assert.ok(popupHtml.includes('popup-layout-reset'));
+  assert.ok(optionsHtml.includes('opt-popup-layout-reset'));
+});
+

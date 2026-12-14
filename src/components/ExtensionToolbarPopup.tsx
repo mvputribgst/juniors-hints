@@ -40,6 +40,8 @@ export interface ExtensionSettings {
   autoLearn: boolean;
   direction: DirectionMode;
   popupPosition: PopupPositionMode;
+  popupWidth?: number | null;
+  popupHeight?: number | null;
   themeMode: ThemeMode;
   captureScreenshotOnDislike: boolean;
 }

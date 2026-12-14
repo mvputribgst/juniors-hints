@@ -40,6 +40,11 @@ import {
 } from './core/feedbackStore';
 import { createExtensionZipBytes } from './core/extensionGenerator';
 import {
+  POPUP_MAX_HEIGHT,
+  POPUP_MAX_WIDTH,
+  POPUP_MIN_HEIGHT,
+  POPUP_MIN_WIDTH,
+  sanitizePopupDimension,
   sanitizePopupPosition,
   sanitizeThemeMode,
 } from './core/popupLayout';
@@ -81,6 +86,8 @@ export default function App() {
       autoLearn: true,
       direction: 'auto',
       popupPosition: 'near-challenge',
+      popupWidth: null,
+      popupHeight: null,
       themeMode: 'auto',
       captureScreenshotOnDislike: true,
     };
@@ -93,6 +100,16 @@ export default function App() {
         popupPosition: sanitizePopupPosition(
           parsed?.popupPosition,
           defaults.popupPosition
+        ),
+        popupWidth: sanitizePopupDimension(
+          parsed?.popupWidth,
+          POPUP_MIN_WIDTH,
+          POPUP_MAX_WIDTH
+        ),
+        popupHeight: sanitizePopupDimension(
+          parsed?.popupHeight,
+          POPUP_MIN_HEIGHT,
+          POPUP_MAX_HEIGHT
         ),
         themeMode: sanitizeThemeMode(parsed?.themeMode, defaults.themeMode),
         captureScreenshotOnDislike:
@@ -128,6 +145,8 @@ export default function App() {
         'juniors_hints_ui_prefs_v1',
         JSON.stringify({
           popupPosition: settings.popupPosition,
+          popupWidth: settings.popupWidth ?? null,
+          popupHeight: settings.popupHeight ?? null,
           themeMode: settings.themeMode,
           captureScreenshotOnDislike: settings.captureScreenshotOnDislike,
         })
@@ -137,6 +156,8 @@ export default function App() {
     }
   }, [
     settings.popupPosition,
+    settings.popupWidth,
+    settings.popupHeight,
     settings.themeMode,
     settings.captureScreenshotOnDislike,
   ]);
@@ -533,6 +554,14 @@ export default function App() {
             autoLearn: parsed.preferences?.autoLearn ?? prev.autoLearn,
             direction: parsed.preferences?.direction ?? prev.direction,
             popupPosition: parsed.preferences?.popupPosition ?? prev.popupPosition,
+            popupWidth:
+              parsed.preferences?.popupWidth !== undefined
+                ? parsed.preferences.popupWidth
+                : prev.popupWidth,
+            popupHeight:
+              parsed.preferences?.popupHeight !== undefined
+                ? parsed.preferences.popupHeight
+                : prev.popupHeight,
             themeMode: parsed.preferences?.themeMode ?? prev.themeMode,
             captureScreenshotOnDislike:
               parsed.preferences?.captureScreenshotOnDislike ??

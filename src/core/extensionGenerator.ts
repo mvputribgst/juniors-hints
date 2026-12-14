@@ -99,6 +99,12 @@ function buildManifestJson(apiOrigin: string): string {
           run_at: 'document_idle',
         },
       ],
+      web_accessible_resources: [
+        {
+          resources: ['icons/icon128.png'],
+          matches: ['https://*.duolingo.com/*'],
+        },
+      ],
     },
     null,
     2
@@ -508,6 +514,82 @@ function fillBlankTemplate(blankTemplate, parts) {
     .trim();
 }
 
+function countTemplateBlanks(template) {
+  if (!template) return 0;
+  const str = String(template);
+  const underscoreMatches = str.match(/___+/g);
+  if (underscoreMatches && underscoreMatches.length > 0) return underscoreMatches.length;
+  const ellipsisMatches = str.match(/(?:\\.{3,}|…)/g);
+  if (ellipsisMatches && ellipsisMatches.length >= 2) return ellipsisMatches.length;
+  if (ellipsisMatches && ellipsisMatches.length === 1 && /\\S\\s+(?:\\.{3,}|…)\\s+\\S/.test(str)) {
+    return 1;
+  }
+  return 0;
+}
+
+function formatMultiBlankDisplay(parts) {
+  const clean = (Array.isArray(parts) ? parts : [])
+    .map((p) => String(p || '').trim())
+    .filter(Boolean);
+  if (clean.length === 0) return '';
+  if (clean.length === 1) return clean[0];
+  return clean.map((p, i) => (i + 1) + '. ' + p).join(' · ');
+}
+
+function splitMultiBlankAnswerParts(rawAnswer, blankCount) {
+  const raw = String(rawAnswer || '').trim();
+  if (!raw || blankCount < 2) return null;
+
+  const cleanPart = (p) =>
+    p
+      .replace(/^\\s*(?:#?\\d+[.)]\\s*|\\(\\d+\\)\\s*)/, '')
+      .replace(/^[.,!?;:"()\\s]+|[.,!?;:"()\\s]+$/g, '')
+      .trim();
+
+  const delimPatterns = [
+    /\\s*(?:\\.{2,}|…)\\s*/,
+    /\\s*[·•|]\\s*/,
+    /\\s*\\/\\s*/,
+    /\\s*[;—–]\\s*/,
+    /\\s*\\n+\\s*/,
+  ];
+  for (const pat of delimPatterns) {
+    if (pat.test(raw)) {
+      const split = raw.split(pat).map(cleanPart).filter(Boolean);
+      if (split.length === blankCount) return split;
+    }
+  }
+
+  const numbered = [];
+  const numRe = /(?:^|\\s)\\d+[.)]\\s*([^0-9]+?)(?=(?:\\s+\\d+[.)]\\s)|$)/g;
+  let nm;
+  while ((nm = numRe.exec(raw)) !== null) {
+    const c = cleanPart(nm[1] || '');
+    if (c) numbered.push(c);
+  }
+  if (numbered.length === blankCount) return numbered;
+
+  if (raw.includes(',')) {
+    const commaParts = raw.split(/\\s*,\\s*/).map(cleanPart).filter(Boolean);
+    if (
+      commaParts.length === blankCount &&
+      commaParts.every((p) => p.split(/\\s+/).length <= 4)
+    ) {
+      return commaParts;
+    }
+  }
+  return null;
+}
+
+function choicesLookLikePairedBlanks(choices, blankCount) {
+  if (!Array.isArray(choices) || choices.length === 0 || blankCount < 2) return false;
+  let pairedCount = 0;
+  for (const ch of choices) {
+    if (splitMultiBlankAnswerParts(ch, blankCount)) pairedCount += 1;
+  }
+  return pairedCount >= Math.max(2, Math.ceil(choices.length * 0.5));
+}
+
 function extractMissingBlankParts(fullTranslation, blankTemplate) {
   const cleanFull = String(fullTranslation || '').trim();
   const cleanTemplate = String(blankTemplate || '').trim();
@@ -534,6 +616,17 @@ function extractMissingBlankParts(fullTranslation, blankTemplate) {
       copyText: cleanWord,
       filledSentence: fillBlankTemplate(cleanTemplate, [cleanWord]),
     };
+  }
+
+  if (blankCount >= 2 && overlapWithFixed === 0) {
+    const directParts = splitMultiBlankAnswerParts(cleanFull, blankCount);
+    if (directParts && directParts.length === blankCount) {
+      return {
+        missingParts: directParts,
+        copyText: formatMultiBlankDisplay(directParts),
+        filledSentence: fillBlankTemplate(cleanTemplate, directParts),
+      };
+    }
   }
 
   if (blankCount === 1) {
@@ -636,7 +729,7 @@ function extractMissingBlankParts(fullTranslation, blankTemplate) {
   if (parts.length !== blankCount) return null;
   return {
     missingParts: parts,
-    copyText: parts.join(' | '),
+    copyText: formatMultiBlankDisplay(parts),
     filledSentence: fillBlankTemplate(cleanTemplate, parts),
   };
 }
@@ -1433,6 +1526,7 @@ async function queryPublicTranslationFallback(payload) {
 
       const recentLines = cleanStoryContext.slice(-6);
       const promptForStory = blankTemplate || prompt;
+      const storyBlankCount = countTemplateBlanks(blankTemplate);
       const [promptCands, translatedContext, translatedChoiceLists] = await Promise.all([
         fetchOnlineCandidates(promptForStory, direction, controller.signal),
         Promise.all(
@@ -1443,7 +1537,7 @@ async function queryPublicTranslationFallback(payload) {
           })
         ),
         Promise.all(
-          cleanChoices.slice(0, 6).map((ch) =>
+          cleanChoices.slice(0, 10).map((ch) =>
             fetchOnlineCandidates(ch, direction, controller.signal)
           )
         ),
@@ -1453,7 +1547,84 @@ async function queryPublicTranslationFallback(payload) {
       const translatedChoices = translatedChoiceLists.map((list) => (list && list[0]) || '');
       const combinedContext = [...recentLines, ...translatedContext.filter(Boolean)];
 
-      if (combinedContext.length > 0) {
+      // Sub-kasus khusus Mode Story Multi-Blank (aaa ___ bbb ___ ccc): tangani opsi berpasangan maupun kepingan kata satuan!
+      if (blankTemplate && storyBlankCount >= 2) {
+        const isPaired = choicesLookLikePairedBlanks(cleanChoices, storyBlankCount);
+        if (isPaired) {
+          const filledChoices = cleanChoices.map((ch) => {
+            const split = splitMultiBlankAnswerParts(ch, storyBlankCount);
+            return split ? fillBlankTemplate(blankTemplate, split) : ch;
+          });
+          if (combinedContext.length > 0) {
+            const scoredPaired = scoreStoryChoiceAgainstContext(
+              blankTemplate,
+              filledChoices,
+              combinedContext,
+              translatedChoiceLists,
+              rejectedList
+            );
+            if (scoredPaired) {
+              const rawChoice = cleanChoices[scoredPaired.index];
+              const parts = splitMultiBlankAnswerParts(rawChoice, storyBlankCount) || [];
+              return {
+                ok: true,
+                data: {
+                  primaryAnswer: rawChoice,
+                  alternatives: [],
+                  choiceIndex: scoredPaired.index,
+                  choiceMatched: true,
+                  blankParts: parts.length === storyBlankCount ? parts : undefined,
+                  fullSentence: filledChoices[scoredPaired.index],
+                  storyContextHint: 'Lengkapi (' + storyBlankCount + ' isian): ' + blankTemplate,
+                  grammarNote:
+                    'Cocok dengan Opsi ' +
+                    (scoredPaired.index + 1) +
+                    ' untuk melengkapi ' +
+                    storyBlankCount +
+                    ' bagian kosong di Mode Story.',
+                  source: 'Terjemahan Daring · Story',
+                },
+              };
+            }
+          }
+        } else {
+          // Opsi berupa kata-kata satuan untuk 2+ isian berurutan: cocokkan dengan kalimat di konteks dialog!
+          for (const ctxLine of [...recentLines].reverse()) {
+            const strippedCtx = ctxLine.replace(/^[^:]{1,24}:\\s*/, '').trim() || ctxLine;
+            const extracted = extractMissingBlankParts(strippedCtx, blankTemplate);
+            if (extracted && extracted.missingParts.length === storyBlankCount) {
+              const snapped = extracted.missingParts.map((part) => {
+                const idx = cleanChoices.findIndex((c) => looseEqual(c, part));
+                return idx >= 0 ? cleanChoices[idx] : null;
+              });
+              if (snapped.every(Boolean)) {
+                const formatted = formatMultiBlankDisplay(snapped);
+                if (!isRejectedAnswer(formatted, rejectedList)) {
+                  return {
+                    ok: true,
+                    data: {
+                      primaryAnswer: formatted,
+                      alternatives: [],
+                      choiceIndex: undefined,
+                      choiceMatched: true,
+                      blankParts: snapped,
+                      fullSentence: fillBlankTemplate(blankTemplate, snapped),
+                      storyContextHint: 'Lengkapi (' + storyBlankCount + ' isian): ' + blankTemplate,
+                      grammarNote:
+                        'Semua ' +
+                        storyBlankCount +
+                        ' bagian kosong dicocokkan berurutan dari opsi Mode Story.',
+                      source: 'Terjemahan Daring · Story',
+                    },
+                  };
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (combinedContext.length > 0 && !(blankTemplate && storyBlankCount >= 2)) {
         const scored = scoreStoryChoiceAgainstContext(
           promptForStory,
           cleanChoices,
@@ -1495,7 +1666,10 @@ async function queryPublicTranslationFallback(payload) {
       // tetap tampilkan terjemahan kalimat/pertanyaan + seluruh opsi + dialog terakhir agar user selalu dapat petunjuk!
       const summaryLines = [];
       if (blankTemplate) {
-        summaryLines.push('Lengkapi: ' + blankTemplate);
+        summaryLines.push(
+          (storyBlankCount >= 2 ? 'Lengkapi (' + storyBlankCount + ' isian): ' : 'Lengkapi: ') +
+            blankTemplate
+        );
         if (translatedPrompt && !looseEqual(translatedPrompt, blankTemplate)) {
           summaryLines.push('Arti: ' + translatedPrompt);
         }
@@ -1504,7 +1678,7 @@ async function queryPublicTranslationFallback(payload) {
       } else if (prompt) {
         summaryLines.push('Soal: ' + prompt);
       }
-      cleanChoices.slice(0, 6).forEach((ch, idx) => {
+      cleanChoices.slice(0, 10).forEach((ch, idx) => {
         const tr = translatedChoices[idx] || '';
         const suffix = tr && !looseEqual(tr, ch) ? ' (' + tr + ')' : '';
         summaryLines.push((idx + 1) + '. ' + ch + suffix);
@@ -1524,7 +1698,7 @@ async function queryPublicTranslationFallback(payload) {
             ? 'Dialog terakhir: ' + lastTranslatedLine
             : undefined,
           grammarNote:
-            'Terjemahan soal & opsi Mode Story ditampilkan di atas. Untuk pemilihan otomatis penuh pada soal logika/lengkapi kalimat, pastikan server Fallback AI aktif.',
+            'Terjemahan soal & opsi Mode Story ditampilkan di atas. Untuk pemilihan otomatis penuh pada soal logika/lengkapi kalimat ganda, pastikan server Fallback AI aktif.',
           source: 'Terjemahan Daring · Story',
         },
       };
@@ -1812,19 +1986,55 @@ async function queryGeminiServer(endpoint, payload) {
     let primaryAnswer = json.primaryAnswer.trim();
     let choiceIndex = typeof json.choiceIndex === 'number' ? json.choiceIndex : undefined;
     let choiceMatched = true;
-    let blankParts = Array.isArray(json.blankParts) ? json.blankParts : undefined;
+    let blankParts = Array.isArray(json.blankParts)
+      ? json.blankParts.filter((p) => typeof p === 'string' && p.trim()).map((p) => p.trim())
+      : undefined;
     let fullSentence = typeof json.fullSentence === 'string' ? json.fullSentence.trim() : undefined;
+    const serverBlankCount = countTemplateBlanks(blankTemplate);
+    const isMultiBlankIndividual =
+      serverBlankCount >= 2 &&
+      cleanChoices.length > 0 &&
+      !choicesLookLikePairedBlanks(cleanChoices, serverBlankCount);
 
-    if (blankTemplate && cleanChoices.length === 0 && (!blankParts || blankParts.length === 0)) {
-      const extracted = extractMissingBlankParts(primaryAnswer, blankTemplate);
-      if (extracted) {
-        primaryAnswer = extracted.copyText;
-        blankParts = extracted.missingParts;
-        fullSentence = fullSentence || extracted.filledSentence;
+    if (blankTemplate && cleanChoices.length === 0) {
+      if (serverBlankCount >= 2 && blankParts && blankParts.length === serverBlankCount) {
+        primaryAnswer = formatMultiBlankDisplay(blankParts);
+        fullSentence = fullSentence || fillBlankTemplate(blankTemplate, blankParts);
+      } else if (!blankParts || blankParts.length === 0) {
+        const extracted =
+          extractMissingBlankParts(primaryAnswer, blankTemplate) ||
+          (fullSentence ? extractMissingBlankParts(fullSentence, blankTemplate) : null);
+        if (extracted) {
+          primaryAnswer = extracted.copyText;
+          blankParts = extracted.missingParts;
+          fullSentence = fullSentence || extracted.filledSentence;
+        }
       }
     }
 
-    if (cleanChoices.length > 0) {
+    if (isMultiBlankIndividual) {
+      let parts =
+        blankParts && blankParts.length === serverBlankCount
+          ? blankParts
+          : splitMultiBlankAnswerParts(primaryAnswer, serverBlankCount) ||
+            (fullSentence
+              ? (extractMissingBlankParts(fullSentence, blankTemplate) || {}).missingParts
+              : undefined) ||
+            (extractMissingBlankParts(primaryAnswer, blankTemplate) || {}).missingParts;
+      if (parts && parts.length === serverBlankCount) {
+        blankParts = parts.map((p) => {
+          const idx = cleanChoices.findIndex((c) => looseEqual(c, p));
+          return idx >= 0 ? cleanChoices[idx] : p;
+        });
+        primaryAnswer = formatMultiBlankDisplay(blankParts);
+        fullSentence = fullSentence || fillBlankTemplate(blankTemplate, blankParts);
+        choiceIndex = undefined;
+        choiceMatched = true;
+      } else {
+        choiceIndex = undefined;
+        choiceMatched = false;
+      }
+    } else if (cleanChoices.length > 0) {
       const snapped = pickBestChoice(
         [primaryAnswer, ...(Array.isArray(json.alternatives) ? json.alternatives : [])],
         cleanChoices,
@@ -1845,6 +2055,13 @@ async function queryGeminiServer(endpoint, payload) {
       } else {
         choiceIndex = undefined;
         choiceMatched = false;
+      }
+      if (blankTemplate && serverBlankCount >= 2 && (!blankParts || blankParts.length === 0)) {
+        const pairedParts = splitMultiBlankAnswerParts(primaryAnswer, serverBlankCount);
+        if (pairedParts) {
+          blankParts = pairedParts;
+          fullSentence = fullSentence || fillBlankTemplate(blankTemplate, pairedParts);
+        }
       }
     }
 
@@ -2166,6 +2383,61 @@ window.JuniorsHintsDict = (() => {
       .trim();
   }
 
+  function countTemplateBlanks(template) {
+    if (!template) return 0;
+    const str = String(template);
+    const underscoreMatches = str.match(/___+/g);
+    if (underscoreMatches && underscoreMatches.length > 0) return underscoreMatches.length;
+    const ellipsisMatches = str.match(/(?:\\.{3,}|…)/g);
+    if (ellipsisMatches && ellipsisMatches.length >= 2) return ellipsisMatches.length;
+    if (ellipsisMatches && ellipsisMatches.length === 1 && /\\S\\s+(?:\\.{3,}|…)\\s+\\S/.test(str)) {
+      return 1;
+    }
+    return 0;
+  }
+
+  function formatMultiBlankDisplay(parts) {
+    const clean = (Array.isArray(parts) ? parts : [])
+      .map((p) => String(p || '').trim())
+      .filter(Boolean);
+    if (clean.length === 0) return '';
+    if (clean.length === 1) return clean[0];
+    return clean.map((p, i) => (i + 1) + '. ' + p).join(' · ');
+  }
+
+  function splitMultiBlankAnswerParts(rawAnswer, blankCount) {
+    const raw = String(rawAnswer || '').trim();
+    if (!raw || blankCount < 2) return null;
+    const cleanPart = (p) =>
+      p
+        .replace(/^\\s*(?:#?\\d+[.)]\\s*|\\(\\d+\\)\\s*)/, '')
+        .replace(/^[.,!?;:"()\\s]+|[.,!?;:"()\\s]+$/g, '')
+        .trim();
+    const delimPatterns = [
+      /\\s*(?:\\.{2,}|…)\\s*/,
+      /\\s*[·•|]\\s*/,
+      /\\s*\\/\\s*/,
+      /\\s*[;—–]\\s*/,
+      /\\s*\\n+\\s*/,
+    ];
+    for (const pat of delimPatterns) {
+      if (pat.test(raw)) {
+        const split = raw.split(pat).map(cleanPart).filter(Boolean);
+        if (split.length === blankCount) return split;
+      }
+    }
+    if (raw.includes(',')) {
+      const commaParts = raw.split(/\\s*,\\s*/).map(cleanPart).filter(Boolean);
+      if (
+        commaParts.length === blankCount &&
+        commaParts.every((p) => p.split(/\\s+/).length <= 4)
+      ) {
+        return commaParts;
+      }
+    }
+    return null;
+  }
+
   function extractMissingBlankParts(fullTranslation, blankTemplate) {
     const cleanFull = String(fullTranslation || '').trim();
     const cleanTemplate = String(blankTemplate || '').trim();
@@ -2191,6 +2463,17 @@ window.JuniorsHintsDict = (() => {
         copyText: cleanWord,
         filledSentence: fillBlankTemplate(cleanTemplate, [cleanWord]),
       };
+    }
+
+    if (blankCount >= 2 && overlapWithFixed === 0) {
+      const directParts = splitMultiBlankAnswerParts(cleanFull, blankCount);
+      if (directParts && directParts.length === blankCount) {
+        return {
+          missingParts: directParts,
+          copyText: formatMultiBlankDisplay(directParts),
+          filledSentence: fillBlankTemplate(cleanTemplate, directParts),
+        };
+      }
     }
 
     if (blankCount === 1) {
@@ -2289,7 +2572,7 @@ window.JuniorsHintsDict = (() => {
     if (parts.length !== blankCount) return null;
     return {
       missingParts: parts,
-      copyText: parts.join(' | '),
+      copyText: formatMultiBlankDisplay(parts),
       filledSentence: fillBlankTemplate(cleanTemplate, parts),
     };
   }
@@ -3036,6 +3319,9 @@ window.JuniorsHintsDict = (() => {
     normalize,
     cleanChoiceText,
     extractQuotedPromptFromInstruction,
+    countTemplateBlanks,
+    formatMultiBlankDisplay,
+    splitMultiBlankAnswerParts,
     fillBlankTemplate,
     extractMissingBlankParts,
     isRejectedAnswer,
@@ -3064,6 +3350,11 @@ function buildContentJs(defaultApiEndpoint: string): string {
   const MAX_SCREENSHOTS_STORED = 15;
   const MAX_DISLIKED_KEYS = 400;
   const MAX_DISLIKES = 3;
+  const POPUP_MIN_WIDTH = 260;
+  const POPUP_MAX_WIDTH = 640;
+  const POPUP_DEFAULT_WIDTH = 364;
+  const POPUP_MIN_HEIGHT = 150;
+  const POPUP_MAX_HEIGHT = 560;
   const VALID_POSITIONS = new Set([
     'bottom-right',
     'bottom-left',
@@ -3088,6 +3379,11 @@ function buildContentJs(defaultApiEndpoint: string): string {
     custom: 'Geser Bebas',
   };
 
+  function sanitizePopupDim(val, min, max) {
+    if (typeof val !== 'number' || !Number.isFinite(val)) return null;
+    return Math.round(Math.max(min, Math.min(max, val)));
+  }
+
   let state = {
     enabled: true,
     direction: 'auto',
@@ -3100,6 +3396,8 @@ function buildContentJs(defaultApiEndpoint: string): string {
     studyModeAutoCollapse: false,
     popupPosition: 'bottom-right',
     customPosition: null,
+    popupWidth: null,
+    popupHeight: null,
     themeMode: 'auto',
     apiEndpoint: DEFAULT_API_ENDPOINT,
     customEntries: [],
@@ -3111,6 +3409,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
     pendingAiPayload: null,
     lastCapturedBannerSig: '',
     isDragging: false,
+    isResizing: false,
     wordBankSnapshot: { key: '', tiles: [] },
     challengeSession: {
       key: '',
@@ -3792,6 +4091,8 @@ function buildContentJs(defaultApiEndpoint: string): string {
           studyModeAutoCollapse: false,
           popupPosition: 'bottom-right',
           customPosition: null,
+          popupWidth: null,
+          popupHeight: null,
           themeMode: 'auto',
           apiEndpoint: DEFAULT_API_ENDPOINT,
           customEntries: [],
@@ -3818,6 +4119,8 @@ function buildContentJs(defaultApiEndpoint: string): string {
             typeof res.customPosition.top === 'number'
               ? { left: res.customPosition.left, top: res.customPosition.top }
               : null;
+          state.popupWidth = sanitizePopupDim(res.popupWidth, POPUP_MIN_WIDTH, POPUP_MAX_WIDTH);
+          state.popupHeight = sanitizePopupDim(res.popupHeight, POPUP_MIN_HEIGHT, POPUP_MAX_HEIGHT);
           state.themeMode =
             res.themeMode === 'light' || res.themeMode === 'dark' || res.themeMode === 'auto'
               ? res.themeMode
@@ -4310,42 +4613,94 @@ function buildContentJs(defaultApiEndpoint: string): string {
     return null;
   }
 
+  function isLiveUnderlinedBlankSlot(node) {
+    if (!node || node.nodeType !== 1) return false;
+    const tag = node.tagName;
+    if (tag !== 'SPAN' && tag !== 'DIV' && tag !== 'BUTTON') return false;
+    if (tag === 'BUTTON' && (isAudioOrIconButton(node) || isFooterControlButton(node))) return false;
+    const dt = (node.getAttribute('data-test') || '').toLowerCase();
+    const aria = (node.getAttribute('aria-label') || '').toLowerCase();
+    if (
+      dt.includes('blank') ||
+      dt.includes('gap') ||
+      dt.includes('missing') ||
+      dt.includes('slot') ||
+      aria.includes('blank')
+    ) {
+      return true;
+    }
+    if (node.querySelector && node.querySelector('input, textarea, ul, ol, img, svg')) return false;
+    const rawTxt = (node.textContent || '').replace(/\\u00a0/g, ' ').trim();
+    if (/^[_—–\\-\\.…]{2,}$/.test(rawTxt)) return true;
+    if (rawTxt.length === 0 && typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      const rect = node.getBoundingClientRect ? node.getBoundingClientRect() : null;
+      if (rect && rect.width >= 18 && rect.width <= 260 && rect.height >= 1 && rect.height <= 48) {
+        const cs = window.getComputedStyle(node);
+        const bw = parseFloat(cs.borderBottomWidth || '0');
+        if (bw >= 1 && cs.borderBottomStyle && cs.borderBottomStyle !== 'none') {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   function extractStoryBlankTemplateFromElement(el) {
     if (!el) return '';
-    const clone = el.cloneNode(true);
-    // Hapus daftar pilihan agar tidak ikut masuk template kalimat rumpang
-    clone
-      .querySelectorAll(
-        'ul, ol, [role="radiogroup"], [role="group"], [data-test="stories-choice"], [data-test*="stories-choice"], [data-test="challenge-choice"], [data-test="word-bank"]'
-      )
-      .forEach((n) => n.remove());
-
     let foundBlank = false;
-    // Tandai slot input / blank eksplisit / tombol rumpang kosong
-    clone
-      .querySelectorAll(
-        'input[type="text"], input:not([type]), textarea, [data-test*="blank"], [data-test*="gap"], [data-test*="missing"], [aria-label*="blank" i]'
-      )
-      .forEach((n) => {
-        foundBlank = true;
-        const marker = document.createTextNode(' ___ ');
-        if (n.parentNode) n.parentNode.replaceChild(marker, n);
-      });
+    const parts = [];
+    const skipSelector =
+      'ul, ol, [role="radiogroup"], [role="group"], [data-test="stories-choice"], [data-test*="stories-choice"], [data-test="challenge-choice"], [data-test="word-bank"], script, style, svg, img, audio';
 
-    // Cek slot span/div/button bergaris bawah / kosong khusus Duolingo Story blank
-    clone.querySelectorAll('span, div, button').forEach((n) => {
-      if (!n.parentNode) return;
-      if (n.tagName === 'BUTTON' && (isAudioOrIconButton(n) || isFooterControlButton(n))) return;
-      const dt = (n.getAttribute('data-test') || '').toLowerCase();
-      const rawTxt = (n.textContent || '').trim();
-      if (/^[_—–\\-\\u00a0]{2,}$/.test(rawTxt) || dt.includes('blank') || dt.includes('slot')) {
-        foundBlank = true;
-        n.parentNode.replaceChild(document.createTextNode(' ___ '), n);
+    function walk(node) {
+      if (!node) return;
+      if (node.nodeType === 3) {
+        const t = String(node.nodeValue || '');
+        if (t) parts.push(t);
+        return;
       }
-    });
+      if (node.nodeType !== 1) return;
+      if (node.matches && node.matches(skipSelector)) return;
+      if (node.getAttribute && node.getAttribute('aria-hidden') === 'true') {
+        if (!isLiveUnderlinedBlankSlot(node)) return;
+      }
+      if (node.tagName === 'BUTTON' && (isAudioOrIconButton(node) || isFooterControlButton(node))) {
+        return;
+      }
+      if (
+        node.tagName === 'INPUT' ||
+        node.tagName === 'TEXTAREA' ||
+        isLiveUnderlinedBlankSlot(node)
+      ) {
+        foundBlank = true;
+        parts.push(' ___ ');
+        return;
+      }
+      const children = node.childNodes;
+      for (let i = 0; i < children.length; i++) {
+        walk(children[i]);
+      }
+    }
 
-    stripNonTextUiControls(clone);
-    const text = extractReadableText(clone)
+    walk(el);
+    let text = parts
+      .join('')
+      .replace(/\\u00a0/g, ' ')
+      .replace(/_{2,}/g, '___')
+      .replace(/\\s+/g, ' ')
+      .trim();
+
+    // Deteksi pola isian ganda eksplisit berbentuk "aaa ... bbb ... ccc" atau "aaa … bbb … ccc"
+    const ellipsisMatches = text.match(/(?:\\.{3,}|…)/g) || [];
+    if (!foundBlank && ellipsisMatches.length >= 2) {
+      text = text.replace(/(?:\\.{3,}|…)/g, ' ___ ');
+      foundBlank = true;
+    } else if (!foundBlank && ellipsisMatches.length === 1 && /\\S\\s+(?:\\.{3,}|…)\\s+\\S/.test(text)) {
+      text = text.replace(/(?:\\.{3,}|…)/g, ' ___ ');
+      foundBlank = true;
+    }
+
+    text = text
       .replace(/_{2,}/g, '___')
       .replace(/\\s*___\\s*/g, ' ___ ')
       .replace(/\\s+([.,!?;:])/g, '$1')
@@ -4386,39 +4741,47 @@ function buildContentJs(defaultApiEndpoint: string): string {
       return { questionText: qText, blankTemplate: /___+/.test(qText) ? qText : '', questionEl: wrapper };
     }
 
-    // 2. Cek elemen saudara sebelumnya — TERMASUK gelembung dialog dengan tombol audio jika memuat slot rumpang (___)!
+    // 2. Cek hingga 2 elemen saudara sebelumnya — TERMASUK gelembung dialog dengan tombol audio jika memuat slot rumpang (___)!
     let target = groupContainer;
+    let fallbackTextCandidate = null;
     for (let depth = 0; depth < 4 && target && target !== root; depth++) {
       let prev = target.previousElementSibling;
-      while (prev && !isElementVisible(prev)) {
-        prev = prev.previousElementSibling;
-      }
-      if (prev) {
+      let checked = 0;
+      while (prev && checked < 2) {
+        if (!isElementVisible(prev)) {
+          prev = prev.previousElementSibling;
+          continue;
+        }
+        checked += 1;
         const prevBlank = extractStoryBlankTemplateFromElement(prev);
         if (prevBlank && !choiceTextSet.has(window.JuniorsHintsDict.normalize(prevBlank))) {
           return { questionText: prevBlank, blankTemplate: prevBlank, questionEl: prev };
         }
-        const hasAudioBtn = Boolean(
-          prev.querySelector('[data-test*="audio"], [data-test*="speaker"]') ||
-          Array.from(prev.querySelectorAll('button')).some((b) => {
-            const aria = (b.getAttribute('aria-label') || '').toLowerCase();
-            return aria.includes('audio') || aria.includes('speak') || aria.includes('listen') || Boolean(b.querySelector('svg'));
-          })
-        );
-        if (!hasAudioBtn) {
-          const prevClone = prev.cloneNode(true);
-          stripNonTextUiControls(prevClone);
-          const prevText = extractReadableText(prevClone);
-          if (
-            prevText &&
-            prevText.length >= 4 &&
-            prevText.length <= 220 &&
-            !choiceTextSet.has(window.JuniorsHintsDict.normalize(prevText))
-          ) {
-            return { questionText: prevText, blankTemplate: '', questionEl: prev };
+        if (!fallbackTextCandidate) {
+          const hasAudioBtn = Boolean(
+            prev.querySelector('[data-test*="audio"], [data-test*="speaker"]') ||
+            Array.from(prev.querySelectorAll('button')).some((b) => {
+              const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+              return aria.includes('audio') || aria.includes('speak') || aria.includes('listen') || Boolean(b.querySelector('svg'));
+            })
+          );
+          if (!hasAudioBtn) {
+            const prevClone = prev.cloneNode(true);
+            stripNonTextUiControls(prevClone);
+            const prevText = extractReadableText(prevClone);
+            if (
+              prevText &&
+              prevText.length >= 4 &&
+              prevText.length <= 220 &&
+              !choiceTextSet.has(window.JuniorsHintsDict.normalize(prevText))
+            ) {
+              fallbackTextCandidate = { questionText: prevText, blankTemplate: '', questionEl: prev };
+            }
           }
         }
+        prev = prev.previousElementSibling;
       }
+      if (fallbackTextCandidate) return fallbackTextCandidate;
       target = target.parentElement;
     }
 
@@ -4589,7 +4952,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
         questionEl,
         questionText: questionText || blankTemplate || 'Pilih jawaban yang tepat sesuai cerita',
         blankTemplate: blankTemplate || '',
-        choices: rows.map((r) => r.text).slice(0, 8),
+        choices: rows.map((r) => r.text).slice(0, 10),
         rows,
       };
     }
@@ -4833,15 +5196,20 @@ function buildContentJs(defaultApiEndpoint: string): string {
 
     if (activeStoryInputs.length > 0) {
       const targetInput = activeStoryInputs[activeStoryInputs.length - 1];
+      const closestStoryEl = targetInput.closest('[data-test="stories-element"]');
+      const allInputsInClosest =
+        closestStoryEl && activeStoryInputs.every((inp) => closestStoryEl.contains(inp));
       const inputContainer =
-        targetInput.closest('[data-test="stories-element"]') ||
+        (allInputsInClosest ? closestStoryEl : null) ||
+        (activeStoryInputs.length >= 2 ? findSharedListContainer(activeStoryInputs) : null) ||
         targetInput.closest('form') ||
         targetInput.parentElement ||
         activeEl;
       const blankTemplate =
-        extractBlankTemplate(inputContainer, null, null) ||
         extractStoryBlankTemplateFromElement(inputContainer) ||
+        extractBlankTemplate(inputContainer, null, null) ||
         extractBlankTemplate(root, null, null);
+      const blankCount = window.JuniorsHintsDict.countTemplateBlanks(blankTemplate);
       const questionText = extractStoryQuestionText(inputContainer);
       const storyContext = extractStoryContextLines(root, inputContainer, [inputContainer], questionText);
       const promptText = blankTemplate || questionText || 'Lengkapi kalimat Mode Story';
@@ -4853,7 +5221,10 @@ function buildContentJs(defaultApiEndpoint: string): string {
 
       return {
         type: 'fill_blank',
-        typeLabel: 'Mode Story · Lengkapi Kalimat',
+        typeLabel:
+          blankCount >= 2
+            ? 'Mode Story · Lengkapi Kalimat (' + blankCount + ' Isian)'
+            : 'Mode Story · Lengkapi Kalimat',
         promptText,
         blankTemplate: blankTemplate || undefined,
         storyContext,
@@ -4865,7 +5236,10 @@ function buildContentJs(defaultApiEndpoint: string): string {
         resolvedDirection,
         isTextInput: true,
         answer: '',
-        note: 'Menyusun kata yang tepat untuk melengkapi kalimat Mode Story...',
+        note:
+          blankCount >= 2
+            ? 'Menyusun ' + blankCount + ' bagian isian yang tepat untuk melengkapi kalimat Mode Story...'
+            : 'Menyusun kata yang tepat untuk melengkapi kalimat Mode Story...',
         exact: false,
         source: 'Mode Story · Isian',
       };
@@ -4952,9 +5326,14 @@ function buildContentJs(defaultApiEndpoint: string): string {
         }
       }
 
+      const blankCount = window.JuniorsHintsDict.countTemplateBlanks(effectiveBlank);
       return {
         type: 'story_mode',
-        typeLabel: effectiveBlank ? 'Mode Story · Lengkapi Kalimat' : 'Mode Story · Pilihan',
+        typeLabel: effectiveBlank
+          ? blankCount >= 2
+            ? 'Mode Story · Lengkapi Kalimat (' + blankCount + ' Isian)'
+            : 'Mode Story · Lengkapi Kalimat'
+          : 'Mode Story · Pilihan',
         promptText: effectiveBlank || questionText,
         blankTemplate: effectiveBlank || undefined,
         storyContext,
@@ -4966,11 +5345,13 @@ function buildContentJs(defaultApiEndpoint: string): string {
         answer: '',
         choiceIndex: undefined,
         note: effectiveBlank
-          ? 'Mencari pilihan kata yang tepat untuk melengkapi kalimat Mode Story...'
+          ? blankCount >= 2
+            ? 'Mencari ' + blankCount + ' bagian isian yang tepat untuk melengkapi kalimat Mode Story...'
+            : 'Mencari pilihan kata yang tepat untuk melengkapi kalimat Mode Story...'
           : 'Membaca konteks dialog Mode Story untuk menentukan jawaban terbaik...',
         exact: false,
         source: effectiveBlank ? 'Mode Story · Lengkapi' : 'Mode Story',
-        choices,
+        choices: choices.slice(0, 10),
       };
     }
 
@@ -5035,16 +5416,21 @@ function buildContentJs(defaultApiEndpoint: string): string {
         };
       }
 
-      // Jika ada blankTemplate (Lengkapi Kalimat dengan pilihan token), selesaikan sebagai pilihan lengkapi kalimat!
-      if (blankTemplate && allRootTapTokens.length <= 5) {
-        const inlineChoices = allRootTapTokens.map((b) => b.text).slice(0, 8);
+      // Jika ada blankTemplate (termasuk isian ganda aaa ... bbb ... ccc dengan hingga 10 token),
+      // selesaikan sebagai Lengkapi Kalimat Mode Story (bukan susun kalimat utuh)!
+      if (blankTemplate && allRootTapTokens.length <= 10) {
+        const inlineChoices = allRootTapTokens.map((b) => b.text).slice(0, 10);
+        const blankCount = window.JuniorsHintsDict.countTemplateBlanks(blankTemplate);
         const resolvedDirection = resolveEffectiveDirection({
           prompt: blankTemplate,
           choices: inlineChoices,
         });
         return {
           type: 'story_mode',
-          typeLabel: 'Mode Story · Lengkapi Kalimat',
+          typeLabel:
+            blankCount >= 2
+              ? 'Mode Story · Lengkapi Kalimat (' + blankCount + ' Isian)'
+              : 'Mode Story · Lengkapi Kalimat',
           promptText: blankTemplate,
           blankTemplate,
           storyContext,
@@ -5053,7 +5439,10 @@ function buildContentJs(defaultApiEndpoint: string): string {
           isTextInput: false,
           answer: '',
           choiceIndex: undefined,
-          note: 'Memilih kata yang tepat untuk melengkapi kalimat Mode Story...',
+          note:
+            blankCount >= 2
+              ? 'Memilih ' + blankCount + ' kata secara berurutan untuk melengkapi kalimat Mode Story...'
+              : 'Memilih kata yang tepat untuk melengkapi kalimat Mode Story...',
           exact: false,
           source: 'Mode Story · Lengkapi',
           choices: inlineChoices,
@@ -5717,7 +6106,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
 
   function applyOverlayPosition() {
     const host = document.getElementById(HOST_ID);
-    if (!host || state.isDragging) return;
+    if (!host || state.isDragging || state.isResizing) return;
     const mode = state.popupPosition || 'bottom-right';
     const margin = 20;
 
@@ -5751,8 +6140,8 @@ function buildContentJs(defaultApiEndpoint: string): string {
     }
 
     const hostRect = host.getBoundingClientRect();
-    const fallbackW = state.popupCollapsed ? 52 : 364;
-    const fallbackH = state.popupCollapsed ? 52 : 220;
+    const fallbackW = state.popupCollapsed ? 52 : state.popupWidth || POPUP_DEFAULT_WIDTH;
+    const fallbackH = state.popupCollapsed ? 52 : state.popupHeight || 220;
     const popW = hostRect.width > 28 ? hostRect.width : fallbackW;
     const popH = hostRect.height > 28 ? hostRect.height : fallbackH;
     const vpW = Math.max(320, window.innerWidth || 1280);
@@ -5797,7 +6186,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
 
   let repositionRaf = null;
   function scheduleReposition() {
-    if (state.isDragging) return;
+    if (state.isDragging || state.isResizing) return;
     if (repositionRaf) return;
     repositionRaf = window.requestAnimationFrame(() => {
       repositionRaf = null;
@@ -5823,8 +6212,8 @@ function buildContentJs(defaultApiEndpoint: string): string {
       const onMove = (moveEv) => {
         const vpW = Math.max(320, window.innerWidth || 1280);
         const vpH = Math.max(320, window.innerHeight || 800);
-        const popW = rect.width || 364;
-        const popH = rect.height || 200;
+        const popW = rect.width || state.popupWidth || POPUP_DEFAULT_WIDTH;
+        const popH = rect.height || state.popupHeight || 200;
         const left = clampNum(moveEv.clientX - offsetX, 10, Math.max(10, vpW - popW - 10));
         const top = clampNum(moveEv.clientY - offsetY, 10, Math.max(10, vpH - popH - 10));
         host.style.left = Math.round(left) + 'px';
@@ -5853,6 +6242,145 @@ function buildContentJs(defaultApiEndpoint: string): string {
 
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
+    });
+  }
+
+  function initCardResize(cardEl, shadow) {
+    if (!cardEl || !shadow) return;
+    const handles = shadow.querySelectorAll('.resize-handle');
+    if (!handles || handles.length === 0) return;
+
+    const resetDimensions = () => {
+      state.popupWidth = null;
+      state.popupHeight = null;
+      cardEl.style.width = POPUP_DEFAULT_WIDTH + 'px';
+      cardEl.style.height = '';
+      if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.sync) {
+        chrome.storage.sync.set({ popupWidth: null, popupHeight: null });
+      }
+      window.requestAnimationFrame(() => applyOverlayPosition());
+    };
+
+    handles.forEach((handle) => {
+      const axis = handle.getAttribute('data-resize') || 'e';
+      handle.addEventListener('dblclick', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        resetDimensions();
+      });
+
+      handle.addEventListener('pointerdown', (ev) => {
+        if (ev.button !== 0) return;
+        const host = document.getElementById(HOST_ID);
+        if (!host) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+
+        const startX = ev.clientX;
+        const startY = ev.clientY;
+        const cardRect = cardEl.getBoundingClientRect();
+        const hostRect = host.getBoundingClientRect();
+        const startW = Math.round(cardRect.width || state.popupWidth || POPUP_DEFAULT_WIDTH);
+        const startH = Math.round(cardRect.height || state.popupHeight || 220);
+        const startLeft = Math.round(hostRect.left);
+        const startTop = Math.round(hostRect.top);
+        const startRight = startLeft + startW;
+        const bodyEl = shadow.getElementById('pd-card-body');
+        let nextW = state.popupWidth;
+        let nextH = state.popupHeight;
+        let shiftedLeft = false;
+
+        state.isResizing = true;
+
+        const onMove = (moveEv) => {
+          const vpW = Math.max(320, window.innerWidth || 1280);
+          const vpH = Math.max(320, window.innerHeight || 800);
+          const maxW = Math.min(POPUP_MAX_WIDTH, vpW - 24);
+          const maxH = Math.min(POPUP_MAX_HEIGHT, vpH - 24);
+          const dx = moveEv.clientX - startX;
+          const dy = moveEv.clientY - startY;
+
+          if (axis === 'e') {
+            nextW = Math.round(clampNum(startW + dx, POPUP_MIN_WIDTH, maxW));
+            nextH = null; // Lebar diubah -> tinggi menyesuaikan isi otomatis
+            cardEl.style.width = nextW + 'px';
+            cardEl.style.height = '';
+          } else if (axis === 'w') {
+            nextW = Math.round(clampNum(startW - dx, POPUP_MIN_WIDTH, maxW));
+            nextH = null; // Lebar diubah -> tinggi menyesuaikan isi otomatis
+            cardEl.style.width = nextW + 'px';
+            cardEl.style.height = '';
+            if (state.popupPosition === 'custom' || state.popupPosition === 'near-challenge' || state.popupPosition === 'bottom-left' || state.popupPosition === 'top-left') {
+              const newLeft = Math.round(clampNum(startRight - nextW, 12, Math.max(12, vpW - nextW - 12)));
+              host.style.left = newLeft + 'px';
+              host.style.top = Math.round(clampNum(startTop, 12, Math.max(12, vpH - 120))) + 'px';
+              host.style.right = 'auto';
+              host.style.bottom = 'auto';
+              state.customPosition = { left: newLeft, top: Math.round(clampNum(startTop, 12, Math.max(12, vpH - 120))) };
+              shiftedLeft = true;
+            }
+          } else if (axis === 's') {
+            nextH = Math.round(clampNum(startH + dy, POPUP_MIN_HEIGHT, maxH));
+            cardEl.style.height = nextH + 'px';
+            // Tinggi diperpendek & konten meluap -> perlebar otomatis agar isi tetap nyaman dibaca
+            if (bodyEl && bodyEl.scrollHeight > bodyEl.clientHeight + 6 && nextH < startH) {
+              const ratio = Math.min(1.65, bodyEl.scrollHeight / Math.max(60, bodyEl.clientHeight));
+              const adaptedW = Math.round(clampNum(Math.round(startW * Math.sqrt(ratio)), POPUP_MIN_WIDTH, Math.min(600, maxW)));
+              if (adaptedW > startW) {
+                nextW = adaptedW;
+                cardEl.style.width = adaptedW + 'px';
+              }
+            } else if (nextH >= startH && state.popupWidth === null) {
+              nextW = null;
+              cardEl.style.width = POPUP_DEFAULT_WIDTH + 'px';
+            }
+          } else if (axis === 'se') {
+            nextW = Math.round(clampNum(startW + dx, POPUP_MIN_WIDTH, maxW));
+            nextH = Math.round(clampNum(startH + dy, POPUP_MIN_HEIGHT, maxH));
+            cardEl.style.width = nextW + 'px';
+            cardEl.style.height = nextH + 'px';
+          } else if (axis === 'sw') {
+            nextW = Math.round(clampNum(startW - dx, POPUP_MIN_WIDTH, maxW));
+            nextH = Math.round(clampNum(startH + dy, POPUP_MIN_HEIGHT, maxH));
+            cardEl.style.width = nextW + 'px';
+            cardEl.style.height = nextH + 'px';
+            if (state.popupPosition === 'custom' || state.popupPosition === 'near-challenge' || state.popupPosition === 'bottom-left' || state.popupPosition === 'top-left') {
+              const newLeft = Math.round(clampNum(startRight - nextW, 12, Math.max(12, vpW - nextW - 12)));
+              host.style.left = newLeft + 'px';
+              host.style.top = Math.round(clampNum(startTop, 12, Math.max(12, vpH - nextH - 12))) + 'px';
+              host.style.right = 'auto';
+              host.style.bottom = 'auto';
+              state.customPosition = { left: newLeft, top: Math.round(clampNum(startTop, 12, Math.max(12, vpH - nextH - 12))) };
+              shiftedLeft = true;
+            }
+          }
+        };
+
+        const onUp = () => {
+          state.isResizing = false;
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          state.popupWidth = sanitizePopupDim(nextW, POPUP_MIN_WIDTH, POPUP_MAX_WIDTH);
+          state.popupHeight = sanitizePopupDim(nextH, POPUP_MIN_HEIGHT, POPUP_MAX_HEIGHT);
+          const patch = {
+            popupWidth: state.popupWidth,
+            popupHeight: state.popupHeight,
+          };
+          if (shiftedLeft && state.customPosition) {
+            state.popupPosition = 'custom';
+            patch.popupPosition = 'custom';
+            patch.customPosition = state.customPosition;
+            applyThemeToHost();
+          }
+          if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.sync) {
+            chrome.storage.sync.set(patch);
+          }
+          window.requestAnimationFrame(() => applyOverlayPosition());
+        };
+
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+      });
     });
   }
 
@@ -6049,24 +6577,38 @@ function buildContentJs(defaultApiEndpoint: string): string {
     const shadow = ensureOverlay();
     const effectiveTheme = resolveEffectiveTheme();
 
+    const getExtensionIconUrl = (file) =>
+      typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.getURL === 'function'
+        ? chrome.runtime.getURL('icons/' + file)
+        : '';
+    const fabIconUrl = getExtensionIconUrl('icon128.png');
+
     // Mode Terlipat Jadi Ikon (untuk belajar mandiri tanpa spoiler; klik untuk membuka hint)
     if (state.popupCollapsed && !opts.forceExpand) {
+      const fabVisualHtml = fabIconUrl
+        ? \`<img src="\${fabIconUrl}" alt="" class="fab-logo" draggable="false" />\`
+        : \`<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/>
+            <path d="M9 18h6"/>
+            <path d="M10 22h4"/>
+          </svg>\`;
       shadow.innerHTML = \`
         <style>
           .collapsed-fab {
             position: relative;
-            width: 48px;
-            height: 48px;
+            width: 52px;
+            height: 52px;
             border-radius: 15px;
-            border: 2px solid #7dd3fc;
-            background: linear-gradient(135deg, #0369a1 0%, #0284c7 100%);
-            color: #ffffff;
+            border: 2px solid #0284c7;
+            background: #ffffff;
+            color: #0369a1;
             display: inline-flex;
             align-items: center;
             justify-content: center;
             cursor: pointer;
             box-shadow: 0 10px 26px rgba(2, 106, 167, 0.32);
             padding: 0;
+            overflow: visible;
             user-select: none;
             touch-action: none;
             transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
@@ -6074,12 +6616,20 @@ function buildContentJs(defaultApiEndpoint: string): string {
           .collapsed-fab:hover {
             transform: scale(1.06);
             box-shadow: 0 12px 30px rgba(2, 106, 167, 0.42);
-            border-color: #bae6fd;
+            border-color: #38bdf8;
           }
           .collapsed-fab[data-theme="dark"] {
-            background: linear-gradient(135deg, #0c4a6e 0%, #0369a1 100%);
+            background: #131f24;
             border-color: #38bdf8;
             box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
+          }
+          .fab-logo {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            border-radius: 13px;
+            display: block;
+            pointer-events: none;
           }
           .fab-dot {
             position: absolute;
@@ -6104,11 +6654,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
           aria-label="Buka Hint Junior's Hints"
           title="Buka Hint Junior's Hints (seret untuk memindahkan)"
         >
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/>
-            <path d="M9 18h6"/>
-            <path d="M10 22h4"/>
-          </svg>
+          \${fabVisualHtml}
           <span class="fab-dot" aria-hidden="true"></span>
         </button>
       \`;
@@ -6194,11 +6740,20 @@ function buildContentJs(defaultApiEndpoint: string): string {
     const dirLabel = state.direction === 'auto' ? 'Otomatis (' + dirCore + ')' : dirCore;
     const posLabel = POSITION_LABELS[state.popupPosition] || 'Kanan Bawah';
 
+    const cardWidth = state.popupWidth || POPUP_DEFAULT_WIDTH;
+    const cardHeightCss = state.popupHeight ? 'height: ' + state.popupHeight + 'px;' : '';
+
     shadow.innerHTML = \`
       <style>
         .card {
-          width: 364px;
+          position: relative;
+          display: flex;
+          flex-direction: column;
+          width: \${cardWidth}px;
+          \${cardHeightCss}
+          min-width: 260px;
           max-width: calc(100vw - 24px);
+          max-height: calc(100vh - 24px);
           box-sizing: border-box;
           font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
           background: #ffffff;
@@ -6209,7 +6764,14 @@ function buildContentJs(defaultApiEndpoint: string): string {
           padding: 15px 16px;
           transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease;
         }
+        .card-body {
+          flex: 1 1 auto;
+          min-height: 0;
+          overflow-y: auto;
+          padding-right: 2px;
+        }
         .head {
+          flex-shrink: 0;
           display: flex;
           justify-content: space-between;
           align-items: center;
@@ -6220,7 +6782,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
         }
         .brand-wrap { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
         .drag-dots { font-size: 11px; color: #94a3b8; letter-spacing: -1px; }
-        .brand { font-size: 13px; font-weight: 700; color: #0369a1; }
+        .brand { font-size: 13px; font-weight: 700; color: #0369a1; white-space: nowrap; }
         .head-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
         .attempt-tag {
           font-size: 10px;
@@ -6564,8 +7126,33 @@ function buildContentJs(defaultApiEndpoint: string): string {
           border-color: #34d399;
           color: #a7f3d0;
         }
+        .actions { flex-shrink: 0; }
+        .resize-handle {
+          position: absolute;
+          z-index: 4;
+          touch-action: none;
+          user-select: none;
+        }
+        .resize-e { top: 14px; right: -3px; bottom: 14px; width: 8px; cursor: ew-resize; }
+        .resize-w { top: 14px; left: -3px; bottom: 14px; width: 8px; cursor: ew-resize; }
+        .resize-s { left: 14px; right: 14px; bottom: -3px; height: 8px; cursor: ns-resize; }
+        .resize-se {
+          right: 2px;
+          bottom: 2px;
+          width: 14px;
+          height: 14px;
+          cursor: nwse-resize;
+          border-right: 2px solid rgba(3, 105, 161, 0.35);
+          border-bottom: 2px solid rgba(3, 105, 161, 0.35);
+          border-bottom-right-radius: 5px;
+        }
+        .resize-sw { left: 2px; bottom: 2px; width: 14px; height: 14px; cursor: nesw-resize; }
+        .card[data-theme="dark"] .resize-se {
+          border-right-color: rgba(125, 211, 252, 0.42);
+          border-bottom-color: rgba(125, 211, 252, 0.42);
+        }
       </style>
-      <div class="card" data-theme="\${effectiveTheme}" role="dialog" aria-label="Saran Jawaban Junior's Hints">
+      <div class="card" id="pd-card" data-theme="\${effectiveTheme}" role="dialog" aria-label="Saran Jawaban Junior's Hints">
         <div class="head" id="pd-drag-head" title="Seret untuk memindahkan popup">
           <span class="brand-wrap">
             <span class="drag-dots" aria-hidden="true">⋮⋮</span>
@@ -6580,17 +7167,25 @@ function buildContentJs(defaultApiEndpoint: string): string {
             </button>
           </div>
         </div>
-        <span class="meta" id="pd-meta"></span>
-        <div class="answer" id="pd-answer"></div>
-        <div class="context" id="pd-context"></div>
-        <p class="note" id="pd-note"></p>
-        <div class="feedback-bar" id="pd-feedback" style="display:none"></div>
-        <div id="pd-correction-slot"></div>
+        <div class="card-body" id="pd-card-body">
+          <span class="meta" id="pd-meta"></span>
+          <div class="answer" id="pd-answer"></div>
+          <div class="context" id="pd-context"></div>
+          <p class="note" id="pd-note"></p>
+          <div class="feedback-bar" id="pd-feedback" style="display:none"></div>
+          <div id="pd-correction-slot"></div>
+        </div>
         <div class="actions" id="pd-actions"></div>
+        <div class="resize-handle resize-e" data-resize="e" title="Seret untuk atur lebar (klik 2x untuk reset)"></div>
+        <div class="resize-handle resize-w" data-resize="w" title="Seret untuk atur lebar (klik 2x untuk reset)"></div>
+        <div class="resize-handle resize-s" data-resize="s" title="Seret untuk atur tinggi (klik 2x untuk reset)"></div>
+        <div class="resize-handle resize-se" data-resize="se" title="Seret sudut untuk atur lebar & tinggi (klik 2x untuk reset)"></div>
+        <div class="resize-handle resize-sw" data-resize="sw" title="Seret sudut untuk atur lebar & tinggi (klik 2x untuk reset)"></div>
       </div>
     \`;
 
     initHeaderDrag(shadow.getElementById('pd-drag-head'));
+    initCardResize(shadow.getElementById('pd-card'), shadow);
 
     const cyclePosBtn = shadow.getElementById('pd-cycle-pos');
     if (cyclePosBtn) {
@@ -6756,6 +7351,21 @@ function buildContentJs(defaultApiEndpoint: string): string {
         ')...';
     } else if (isMcWithChoices && typeof data.choiceIndex === 'number') {
       answerEl.textContent = 'Opsi ' + (data.choiceIndex + 1) + ' · ' + data.answer;
+    } else if (blankParts.length >= 2) {
+      answerEl.className = 'answer answer-pairs';
+      const formattedLines = blankParts.map((part, idx) => {
+        if (Array.isArray(data.choices) && data.choices.length > 0) {
+          const normPart = window.JuniorsHintsDict.normalize(part);
+          const chIdx = data.choices.findIndex(
+            (c) => window.JuniorsHintsDict.normalize(c) === normPart
+          );
+          if (chIdx >= 0) {
+            return 'Isian ' + (idx + 1) + ': ' + part + ' (Opsi ' + (chIdx + 1) + ')';
+          }
+        }
+        return 'Isian ' + (idx + 1) + ': ' + part;
+      });
+      answerEl.textContent = formattedLines.join('\\n');
     } else if (isMcWithChoices && data.storyHintSummary) {
       answerEl.className = 'answer answer-pairs';
       answerEl.textContent = data.storyHintSummary;
@@ -6796,7 +7406,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
       contextEl.textContent = 'Solusi resmi Duolingo: ' + session.duolingoOfficialAnswer;
       contextEl.style.borderLeftColor = '#10b981';
       contextEl.style.color = effectiveTheme === 'dark' ? '#6ee7b7' : '#065f46';
-    } else if (data.type === 'fill_blank' && data.fullSentence) {
+    } else if ((data.type === 'fill_blank' || data.type === 'story_mode') && data.fullSentence) {
       contextEl.textContent = 'Kalimat lengkap: ' + data.fullSentence;
     } else if (data.type === 'story_line' && data.originalLine) {
       contextEl.textContent = 'Dialog asli: ' + data.originalLine;
@@ -7163,7 +7773,10 @@ function buildContentJs(defaultApiEndpoint: string): string {
           retryAttempt > 0 && isRejectedFinal
             ? 'Belum ditemukan alternatif berbeda dari jawaban sebelumnya. Klik Dislike lagi jika masih belum tepat.'
             : resp.data.grammarNote,
-        exact: hasChoices ? typeof matchedChoiceIndex === 'number' : true,
+        exact: hasChoices
+          ? typeof matchedChoiceIndex === 'number' ||
+            (Array.isArray(resp.data.blankParts) && resp.data.blankParts.length >= 2)
+          : true,
         source: savedAutoLearn ? baseSource + ' · Auto-Learn' : baseSource,
       };
       if (rejectedAnswers.length === 0) {
@@ -7325,7 +7938,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
     );
     // Heartbeat ringan khusus halaman Mode Story agar baris bertahap / animasi reveal tidak pernah terlewat
     setInterval(() => {
-      if (state.enabled && isStoryPage() && !state.isDragging) {
+      if (state.enabled && isStoryPage() && !state.isDragging && !state.isResizing) {
         scanAndRender();
       }
     }, 1100);
@@ -7361,6 +7974,8 @@ function buildContentJs(defaultApiEndpoint: string): string {
           (k) =>
             k === 'popupPosition' ||
             k === 'customPosition' ||
+            k === 'popupWidth' ||
+            k === 'popupHeight' ||
             k === 'themeMode' ||
             k === 'captureScreenshotOnDislike' ||
             k === 'popupCollapsed' ||
@@ -7368,6 +7983,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
         );
       if (onlyUiLayoutChanged) {
         let collapseChanged = false;
+        let sizeChanged = false;
         if (changes.popupPosition && VALID_POSITIONS.has(changes.popupPosition.newValue)) {
           state.popupPosition = changes.popupPosition.newValue;
         }
@@ -7377,6 +7993,22 @@ function buildContentJs(defaultApiEndpoint: string): string {
             cp && typeof cp.left === 'number' && typeof cp.top === 'number'
               ? { left: cp.left, top: cp.top }
               : null;
+        }
+        if (changes.popupWidth) {
+          state.popupWidth = sanitizePopupDim(
+            changes.popupWidth.newValue,
+            POPUP_MIN_WIDTH,
+            POPUP_MAX_WIDTH
+          );
+          sizeChanged = true;
+        }
+        if (changes.popupHeight) {
+          state.popupHeight = sanitizePopupDim(
+            changes.popupHeight.newValue,
+            POPUP_MIN_HEIGHT,
+            POPUP_MAX_HEIGHT
+          );
+          sizeChanged = true;
         }
         if (
           changes.themeMode &&
@@ -7400,7 +8032,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
           state.popupCollapsed = Boolean(changes.popupCollapsed.newValue);
           collapseChanged = true;
         }
-        if (collapseChanged && state.lastRenderedData) {
+        if ((collapseChanged || sizeChanged) && state.lastRenderedData) {
           renderPopup(state.lastRenderedData);
         } else {
           applyOverlayPosition();
@@ -7488,7 +8120,11 @@ function buildPopupHtml(): string {
           <button type="button" id="theme-light" class="seg-btn">Terang</button>
           <button type="button" id="theme-dark" class="seg-btn">Gelap</button>
         </div>
-        <p class="hint">Popup juga bisa digeser bebas dengan menyeret bagian judulnya di Duolingo.</p>
+        <div class="panel-head">
+          <span id="popup-size-info" class="hint">Ukuran popup: Otomatis</span>
+          <button type="button" id="popup-layout-reset" class="link-btn">Reset Ukuran &amp; Posisi</button>
+        </div>
+        <p class="hint">Seret judul untuk memindahkan, atau seret tepi/sudut popup untuk mengatur lebar &amp; tinggi secara otomatis.</p>
       </section>
 
       <section class="panel">
@@ -7762,6 +8398,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const dirEnIt = document.getElementById('dir-en-it');
   const dirItEn = document.getElementById('dir-it-en');
   const popupPosSelect = document.getElementById('popup-position');
+  const popupSizeInfo = document.getElementById('popup-size-info');
+  const popupLayoutReset = document.getElementById('popup-layout-reset');
   const themeAutoBtn = document.getElementById('theme-auto');
   const themeLightBtn = document.getElementById('theme-light');
   const themeDarkBtn = document.getElementById('theme-dark');
@@ -7788,10 +8426,28 @@ document.addEventListener('DOMContentLoaded', () => {
 
   let currentDirection = 'auto';
   let currentPopupPosition = 'bottom-right';
+  let currentCustomPosition = null;
+  let currentPopupWidth = null;
+  let currentPopupHeight = null;
   let currentThemeMode = 'auto';
   let customEntries = [];
   let learnedEntries = [];
   let currentEndpoint = DEFAULT_API_ENDPOINT;
+
+  function sanitizeDim(val, min, max) {
+    if (typeof val !== 'number' || !Number.isFinite(val)) return null;
+    return Math.round(Math.max(min, Math.min(max, val)));
+  }
+
+  function renderPopupSizeInfo() {
+    if (!popupSizeInfo) return;
+    const wLabel = currentPopupWidth ? currentPopupWidth + 'px' : 'Auto';
+    const hLabel = currentPopupHeight ? currentPopupHeight + 'px' : 'Auto';
+    popupSizeInfo.textContent =
+      !currentPopupWidth && !currentPopupHeight
+        ? 'Ukuran popup: Otomatis'
+        : 'Ukuran popup: ' + wLabel + ' × ' + hLabel;
+  }
 
   function renderCounts() {
     customCount.textContent = customEntries.length + ' entri tersimpan di kamus kustom.';
@@ -7881,6 +8537,9 @@ document.addEventListener('DOMContentLoaded', () => {
         captureScreenshotOnDislike: true,
         studyModeAutoCollapse: false,
         popupPosition: 'bottom-right',
+        customPosition: null,
+        popupWidth: null,
+        popupHeight: null,
         themeMode: 'auto',
         apiEndpoint: DEFAULT_API_ENDPOINT,
         customEntries: [],
@@ -7898,7 +8557,16 @@ document.addEventListener('DOMContentLoaded', () => {
             : DEFAULT_API_ENDPOINT;
         aiEndpointInput.value = currentEndpoint;
         customEntries = Array.isArray(res.customEntries) ? res.customEntries : [];
+        currentCustomPosition =
+          res.customPosition &&
+          typeof res.customPosition.left === 'number' &&
+          typeof res.customPosition.top === 'number'
+            ? { left: Math.round(res.customPosition.left), top: Math.round(res.customPosition.top) }
+            : null;
+        currentPopupWidth = sanitizeDim(res.popupWidth, 260, 640);
+        currentPopupHeight = sanitizeDim(res.popupHeight, 150, 560);
         renderCounts();
+        renderPopupSizeInfo();
         updateDirectionUI(res.direction);
         updatePopupPositionUI(res.popupPosition);
         updateThemeModeUI(res.themeMode);
@@ -7907,6 +8575,7 @@ document.addEventListener('DOMContentLoaded', () => {
   } else {
     aiEndpointInput.value = DEFAULT_API_ENDPOINT;
     renderCounts();
+    renderPopupSizeInfo();
   }
 
   if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
@@ -7952,6 +8621,21 @@ document.addEventListener('DOMContentLoaded', () => {
     popupPosSelect.addEventListener('change', () => {
       updatePopupPositionUI(popupPosSelect.value);
       saveSync({ popupPosition: currentPopupPosition });
+    });
+  }
+  if (popupLayoutReset) {
+    popupLayoutReset.addEventListener('click', () => {
+      currentPopupWidth = null;
+      currentPopupHeight = null;
+      currentCustomPosition = null;
+      updatePopupPositionUI('bottom-right');
+      renderPopupSizeInfo();
+      saveSync({
+        popupPosition: 'bottom-right',
+        customPosition: null,
+        popupWidth: null,
+        popupHeight: null,
+      });
     });
   }
   if (themeAutoBtn) {
@@ -8010,6 +8694,9 @@ document.addEventListener('DOMContentLoaded', () => {
         captureScreenshotOnDislike: toggleScreenshot ? toggleScreenshot.checked : true,
         direction: currentDirection,
         popupPosition: currentPopupPosition,
+        customPosition: currentCustomPosition,
+        popupWidth: currentPopupWidth,
+        popupHeight: currentPopupHeight,
         themeMode: currentThemeMode,
         ...(isValidEndpointUrl(currentEndpoint) ? { apiEndpoint: currentEndpoint } : {}),
       },
@@ -8096,6 +8783,30 @@ document.addEventListener('DOMContentLoaded', () => {
         if (typeof p.popupPosition === 'string') {
           updatePopupPositionUI(p.popupPosition);
           syncPatch.popupPosition = currentPopupPosition;
+        }
+        if (
+          p.customPosition &&
+          typeof p.customPosition.left === 'number' &&
+          typeof p.customPosition.top === 'number'
+        ) {
+          currentCustomPosition = {
+            left: Math.round(p.customPosition.left),
+            top: Math.round(p.customPosition.top),
+          };
+          syncPatch.customPosition = currentCustomPosition;
+        } else if (p.customPosition === null) {
+          currentCustomPosition = null;
+          syncPatch.customPosition = null;
+        }
+        if (typeof p.popupWidth === 'number' || p.popupWidth === null) {
+          currentPopupWidth = sanitizeDim(p.popupWidth, 260, 640);
+          syncPatch.popupWidth = currentPopupWidth;
+          renderPopupSizeInfo();
+        }
+        if (typeof p.popupHeight === 'number' || p.popupHeight === null) {
+          currentPopupHeight = sanitizeDim(p.popupHeight, 150, 560);
+          syncPatch.popupHeight = currentPopupHeight;
+          renderPopupSizeInfo();
         }
         if (p.themeMode === 'auto' || p.themeMode === 'light' || p.themeMode === 'dark') {
           updateThemeModeUI(p.themeMode);
@@ -8298,6 +9009,14 @@ function buildOptionsHtml(): string {
               <button type="button" id="opt-theme-light" class="seg-btn">Terang</button>
               <button type="button" id="opt-theme-dark" class="seg-btn">Gelap</button>
             </div>
+          </div>
+
+          <div class="field">
+            <div class="card-head">
+              <span id="opt-popup-size-info" class="label">Ukuran Popup Tersimpan: Otomatis</span>
+              <button type="button" id="opt-popup-layout-reset" class="btn-subtle">Reset Ukuran &amp; Posisi</button>
+            </div>
+            <p class="hint">Seret tepi/sudut popup di halaman Duolingo untuk mengatur lebar &amp; tinggi. Preferensi posisi dan ukuran otomatis tersimpan.</p>
           </div>
 
           <div class="field">
@@ -8691,6 +9410,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const optDirEnIt = document.getElementById('opt-dir-en-it');
   const optDirItEn = document.getElementById('opt-dir-it-en');
   const optPopupPos = document.getElementById('opt-popup-position');
+  const optPopupSizeInfo = document.getElementById('opt-popup-size-info');
+  const optPopupLayoutReset = document.getElementById('opt-popup-layout-reset');
   const optThemeAuto = document.getElementById('opt-theme-auto');
   const optThemeLight = document.getElementById('opt-theme-light');
   const optThemeDark = document.getElementById('opt-theme-dark');
@@ -8742,12 +9463,30 @@ document.addEventListener('DOMContentLoaded', () => {
 
   let direction = 'auto';
   let popupPosition = 'bottom-right';
+  let customPosition = null;
+  let popupWidth = null;
+  let popupHeight = null;
   let themeMode = 'auto';
   let currentEndpoint = DEFAULT_API_ENDPOINT;
   let customEntries = [];
   let learnedEntries = [];
   let feedbackLogs = [];
   let dislikedAnswers = {};
+
+  function sanitizeDim(val, min, max) {
+    if (typeof val !== 'number' || !Number.isFinite(val)) return null;
+    return Math.round(Math.max(min, Math.min(max, val)));
+  }
+
+  function renderPopupSizeInfo() {
+    if (!optPopupSizeInfo) return;
+    const wLabel = popupWidth ? popupWidth + 'px' : 'Auto';
+    const hLabel = popupHeight ? popupHeight + 'px' : 'Auto';
+    optPopupSizeInfo.textContent =
+      !popupWidth && !popupHeight
+        ? 'Ukuran Popup Tersimpan: Otomatis'
+        : 'Ukuran Popup Tersimpan: ' + wLabel + ' × ' + hLabel;
+  }
 
   function setStatus(msg) {
     optStatus.textContent = msg;
@@ -9068,6 +9807,9 @@ document.addEventListener('DOMContentLoaded', () => {
           captureScreenshotOnDislike: true,
           studyModeAutoCollapse: false,
           popupPosition: 'bottom-right',
+          customPosition: null,
+          popupWidth: null,
+          popupHeight: null,
           themeMode: 'auto',
           apiEndpoint: DEFAULT_API_ENDPOINT,
           customEntries: [],
@@ -9085,14 +9827,24 @@ document.addEventListener('DOMContentLoaded', () => {
               : DEFAULT_API_ENDPOINT;
           optEndpoint.value = currentEndpoint;
           customEntries = Array.isArray(res.customEntries) ? res.customEntries : [];
+          customPosition =
+            res.customPosition &&
+            typeof res.customPosition.left === 'number' &&
+            typeof res.customPosition.top === 'number'
+              ? { left: Math.round(res.customPosition.left), top: Math.round(res.customPosition.top) }
+              : null;
+          popupWidth = sanitizeDim(res.popupWidth, 260, 640);
+          popupHeight = sanitizeDim(res.popupHeight, 150, 560);
           renderDirection(res.direction);
           renderPopupPosition(res.popupPosition);
+          renderPopupSizeInfo();
           renderThemeMode(res.themeMode);
           renderAllLists();
         }
       );
     } else {
       optEndpoint.value = DEFAULT_API_ENDPOINT;
+      renderPopupSizeInfo();
       renderAllLists();
     }
 
@@ -9170,6 +9922,22 @@ document.addEventListener('DOMContentLoaded', () => {
       renderPopupPosition(optPopupPos.value);
       saveSync({ popupPosition });
       setStatus('Posisi popup hints disimpan.');
+    });
+  }
+  if (optPopupLayoutReset) {
+    optPopupLayoutReset.addEventListener('click', () => {
+      popupWidth = null;
+      popupHeight = null;
+      customPosition = null;
+      renderPopupPosition('bottom-right');
+      renderPopupSizeInfo();
+      saveSync({
+        popupPosition: 'bottom-right',
+        customPosition: null,
+        popupWidth: null,
+        popupHeight: null,
+      });
+      setStatus('Ukuran dan posisi popup dikembalikan ke bawaan otomatis.');
     });
   }
   if (optThemeAuto) {
@@ -9386,6 +10154,9 @@ document.addEventListener('DOMContentLoaded', () => {
         captureScreenshotOnDislike: optScreenshot ? optScreenshot.checked : true,
         direction,
         popupPosition,
+        customPosition,
+        popupWidth,
+        popupHeight,
         themeMode,
         ...(isValidEndpointUrl(currentEndpoint) ? { apiEndpoint: currentEndpoint } : {}),
       },
@@ -9466,6 +10237,30 @@ document.addEventListener('DOMContentLoaded', () => {
         if (typeof p.popupPosition === 'string') {
           renderPopupPosition(p.popupPosition);
           syncPatch.popupPosition = popupPosition;
+        }
+        if (
+          p.customPosition &&
+          typeof p.customPosition.left === 'number' &&
+          typeof p.customPosition.top === 'number'
+        ) {
+          customPosition = {
+            left: Math.round(p.customPosition.left),
+            top: Math.round(p.customPosition.top),
+          };
+          syncPatch.customPosition = customPosition;
+        } else if (p.customPosition === null) {
+          customPosition = null;
+          syncPatch.customPosition = null;
+        }
+        if (typeof p.popupWidth === 'number' || p.popupWidth === null) {
+          popupWidth = sanitizeDim(p.popupWidth, 260, 640);
+          syncPatch.popupWidth = popupWidth;
+          renderPopupSizeInfo();
+        }
+        if (typeof p.popupHeight === 'number' || p.popupHeight === null) {
+          popupHeight = sanitizeDim(p.popupHeight, 150, 560);
+          syncPatch.popupHeight = popupHeight;
+          renderPopupSizeInfo();
         }
         if (p.themeMode === 'auto' || p.themeMode === 'light' || p.themeMode === 'dark') {
           renderThemeMode(p.themeMode);

@@ -3,7 +3,15 @@ import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
-import { alignWordBankToTiles, extractMissingBlankParts } from './src/core/solverEngine.ts';
+import {
+  alignWordBankToTiles,
+  choicesLookLikePairedBlanks,
+  countTemplateBlanks,
+  extractMissingBlankParts,
+  fillBlankTemplate,
+  formatMultiBlankDisplay,
+  splitMultiBlankAnswerParts,
+} from './src/core/solverEngine.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -176,7 +184,7 @@ async function startServer() {
       return;
     }
 
-    const choices = sanitizeStringList(body?.choices, 8);
+    const choices = sanitizeStringList(body?.choices, 10);
     const wordBank = sanitizeStringList(body?.wordBank, 24);
     const leftColumn = sanitizeStringList(body?.leftColumn, 12);
     const rightColumn = sanitizeStringList(body?.rightColumn, 12);
@@ -194,6 +202,11 @@ async function startServer() {
       typeof body?.blankTemplate === 'string' && /___+/.test(body.blankTemplate)
         ? body.blankTemplate.trim().slice(0, 400)
         : undefined;
+    const blankCount = countTemplateBlanks(blankTemplate);
+    const isMultiBlankIndividualChoices =
+      blankCount >= 2 &&
+      Boolean(choices?.length) &&
+      !choicesLookLikePairedBlanks(choices, blankCount);
     const sourceLang = direction === 'en-it' ? 'English' : 'Italian';
     const targetLang = direction === 'en-it' ? 'Italian' : 'English';
 
@@ -240,11 +253,25 @@ async function startServer() {
       }
     }
     if (choices?.length && blankTemplate) {
-      userMessageLines.push(
-        `Sentence with missing blank: "${blankTemplate}"`,
-        `Choices (0-indexed): ${JSON.stringify(choices)}`,
-        'MANDATORY: This is a fill-in-the-blank choice question (often in Duolingo Story Mode). Choose the single option from Choices that grammatically and contextually completes the "___" blank in the sentence above. Copy the chosen option verbatim into primaryAnswer, set choiceIndex to its 0-based index, and set fullSentence to the completed sentence.'
-      );
+      if (isMultiBlankIndividualChoices) {
+        userMessageLines.push(
+          `Sentence with ${blankCount} missing blanks ("___") in order: "${blankTemplate}"`,
+          `Available word/phrase choices (0-indexed): ${JSON.stringify(choices)}`,
+          `MANDATORY: This is a multi-blank fill-in-the-blank question (often in Duolingo Story Mode) with ${blankCount} separate blanks ("___"). Pick the exact ${blankCount} options from Available word/phrase choices that grammatically and contextually fill blank #1, blank #2${blankCount > 2 ? ', etc.' : ''} in exact left-to-right order! Return all ${blankCount} chosen options verbatim in blankParts (length ${blankCount}), set primaryAnswer to "1. <blank1> · 2. <blank2>" (numbered in order), and set fullSentence to the completed sentence.`
+        );
+      } else if (blankCount >= 2) {
+        userMessageLines.push(
+          `Sentence with ${blankCount} missing blanks ("___"): "${blankTemplate}"`,
+          `Paired choices (0-indexed): ${JSON.stringify(choices)}`,
+          `MANDATORY: This is a multi-blank fill-in-the-blank choice question. Choose the single paired option from Paired choices that completes ALL ${blankCount} blanks in order. Copy the chosen option verbatim into primaryAnswer, set choiceIndex to its 0-based index, put each individual blank word in blankParts (length ${blankCount}), and set fullSentence to the completed sentence.`
+        );
+      } else {
+        userMessageLines.push(
+          `Sentence with missing blank: "${blankTemplate}"`,
+          `Choices (0-indexed): ${JSON.stringify(choices)}`,
+          'MANDATORY: This is a fill-in-the-blank choice question (often in Duolingo Story Mode). Choose the single option from Choices that grammatically and contextually completes the "___" blank in the sentence above. Copy the chosen option verbatim into primaryAnswer, set choiceIndex to its 0-based index, and set fullSentence to the completed sentence.'
+        );
+      }
     } else if (choices?.length) {
       userMessageLines.push(
         `Choices (0-indexed): ${JSON.stringify(choices)}`,
@@ -270,10 +297,17 @@ async function startServer() {
       );
     }
     if (blankTemplate && !choices?.length) {
-      userMessageLines.push(
-        `Blank template shown in Duolingo input box: "${blankTemplate}"`,
-        'MANDATORY: This is a fill-in-the-blank exercise. Return ONLY the exact missing word(s) needed to fill the "___" blank in primaryAnswer (DO NOT return the entire sentence in primaryAnswer). Also return blankParts (array with each blank word in order) and fullSentence (the complete sentence with the blank filled).'
-      );
+      if (blankCount >= 2) {
+        userMessageLines.push(
+          `Blank template with ${blankCount} separate blanks ("___") in order: "${blankTemplate}"`,
+          `MANDATORY: This sentence has ${blankCount} separate blanks to fill in left-to-right order. Return ALL ${blankCount} missing words/phrases in blankParts (array of length ${blankCount}), set primaryAnswer to "1. <blank1> · 2. <blank2>" (numbered in order), and set fullSentence to the completed sentence with all blanks filled.`
+        );
+      } else {
+        userMessageLines.push(
+          `Blank template shown in Duolingo input box: "${blankTemplate}"`,
+          'MANDATORY: This is a fill-in-the-blank exercise. Return ONLY the exact missing word(s) needed to fill the "___" blank in primaryAnswer (DO NOT return the entire sentence in primaryAnswer). Also return blankParts (array with each blank word in order) and fullSentence (the complete sentence with the blank filled).'
+        );
+      }
     }
     if (rejectedAnswers?.length) {
       userMessageLines.push(
@@ -286,7 +320,7 @@ async function startServer() {
     }
 
     const systemInstruction =
-      'You are a precise Duolingo EN <-> IT language assistant supporting standard lessons and Duolingo Story Mode. Return the single most natural, Duolingo-accepted answer, up to 2 valid alternatives, and a concise 1-2 sentence explanation written in Indonesian. When preceding Story dialogue is provided, use that transcript to answer comprehension, dialogue fill-in-the-blank, true/false, tap-the-word, or contextual dialogue translation accurately. When Choices are provided, primaryAnswer MUST match one of the provided choices verbatim and choiceIndex MUST be its 0-based index—never propose a synonym outside the provided choices. When a Blank template with "___" is provided without choices, primaryAnswer MUST contain ONLY the missing word(s) for the blank (not the surrounding fixed words), blankParts must list each blank answer in order, and fullSentence must contain the complete filled sentence. Keep answers faithful to Duolingo conventions (proper Italian accents and contractions like dov\'è, l\'acqua).';
+      'You are a precise Duolingo EN <-> IT language assistant supporting standard lessons and Duolingo Story Mode. Return the single most natural, Duolingo-accepted answer, up to 2 valid alternatives, and a concise 1-2 sentence explanation written in Indonesian. When preceding Story dialogue is provided, use that transcript to answer comprehension, dialogue fill-in-the-blank (including multi-blank sentences with 2+ "___" slots), true/false, tap-the-word, or contextual dialogue translation accurately. When Choices are provided for a single-choice question, primaryAnswer MUST match one of the provided choices verbatim and choiceIndex MUST be its 0-based index. When a Blank template has 2 or more "___" blanks with individual word choices or text inputs, return all missing words in exact left-to-right order in blankParts, format primaryAnswer as "1. <part1> · 2. <part2>", and put the complete sentence in fullSentence. When a single Blank template is provided without choices, primaryAnswer MUST contain ONLY the missing word(s). Keep answers faithful to Duolingo conventions (proper Italian accents and contractions like dov\'è, l\'acqua).';
 
     const responseSchema = {
       type: Type.OBJECT,
@@ -462,17 +496,48 @@ async function startServer() {
         }
       }
 
-      // Server-side guardrail: snap multiple-choice output strictly to the provided choices
-      if (choices?.length) {
-        const norm = (s: string) =>
-          s
-            .trim()
-            .toLowerCase()
-            .normalize('NFD')
-            .replace(/[\u0300-\u036f]/g, '')
-            .replace(/[.,!?;:"()]/g, '')
-            .replace(/\s+/g, ' ');
-        const matchedByText = choices.findIndex((c) => norm(c) === norm(resolvedAnswer));
+      // Server-side guardrail: handle multi-blank individual choices vs single choice vs text fill-in-the-blank
+      const normChoice = (s: string) =>
+        s
+          .trim()
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/[.,!?;:"()]/g, '')
+          .replace(/\s+/g, ' ');
+
+      if (isMultiBlankIndividualChoices && choices?.length && blankTemplate) {
+        let parts =
+          resolvedBlankParts && resolvedBlankParts.length === blankCount
+            ? resolvedBlankParts
+            : splitMultiBlankAnswerParts(resolvedAnswer, blankCount) ||
+              (resolvedFullSentence
+                ? extractMissingBlankParts(resolvedFullSentence, blankTemplate)?.missingParts
+                : undefined) ||
+              extractMissingBlankParts(resolvedAnswer, blankTemplate)?.missingParts;
+
+        if (parts && parts.length === blankCount) {
+          const snappedParts = parts.map((part) => {
+            const exactIdx = choices.findIndex((c) => normChoice(c) === normChoice(part));
+            return exactIdx >= 0 ? choices[exactIdx] : part;
+          });
+          const allInChoices = snappedParts.every((p) =>
+            choices.some((c) => normChoice(c) === normChoice(p))
+          );
+          resolvedBlankParts = snappedParts;
+          resolvedAnswer = formatMultiBlankDisplay(snappedParts);
+          resolvedChoiceIndex = undefined;
+          resolvedFullSentence =
+            resolvedFullSentence || fillBlankTemplate(blankTemplate, snappedParts);
+          if (!allInChoices) {
+            confidenceLevel = 'low';
+          }
+        } else {
+          resolvedChoiceIndex = undefined;
+          confidenceLevel = 'low';
+        }
+      } else if (choices?.length) {
+        const matchedByText = choices.findIndex((c) => normChoice(c) === normChoice(resolvedAnswer));
         if (matchedByText >= 0) {
           resolvedChoiceIndex = matchedByText;
           resolvedAnswer = choices[matchedByText];
@@ -486,19 +551,39 @@ async function startServer() {
           resolvedChoiceIndex = undefined;
           confidenceLevel = 'low';
         }
+        if (blankTemplate && blankCount >= 2 && (!resolvedBlankParts || resolvedBlankParts.length === 0)) {
+          const splitPaired = splitMultiBlankAnswerParts(resolvedAnswer, blankCount);
+          if (splitPaired) {
+            resolvedBlankParts = splitPaired;
+            resolvedFullSentence =
+              resolvedFullSentence || fillBlankTemplate(blankTemplate, splitPaired);
+          }
+        }
       } else if (blankTemplate) {
-        // Server-side guardrail: if blankTemplate (without choices) is provided, ensure primaryAnswer is ONLY the missing word(s)
-        const extracted = extractMissingBlankParts(resolvedAnswer, blankTemplate);
-        if (extracted) {
-          resolvedAnswer = extracted.copyText;
-          if (!resolvedBlankParts || resolvedBlankParts.length === 0) {
-            resolvedBlankParts = extracted.missingParts;
+        // Server-side guardrail: preserve ALL blanks when blankCount >= 2, and strip surrounding words for single blank
+        if (blankCount >= 2 && resolvedBlankParts && resolvedBlankParts.length === blankCount) {
+          resolvedAnswer = formatMultiBlankDisplay(resolvedBlankParts);
+          resolvedFullSentence =
+            resolvedFullSentence || fillBlankTemplate(blankTemplate, resolvedBlankParts);
+        } else {
+          const extracted =
+            extractMissingBlankParts(resolvedAnswer, blankTemplate) ||
+            (resolvedFullSentence
+              ? extractMissingBlankParts(resolvedFullSentence, blankTemplate)
+              : null);
+          if (extracted) {
+            resolvedAnswer = extracted.copyText;
+            if (!resolvedBlankParts || resolvedBlankParts.length === 0) {
+              resolvedBlankParts = extracted.missingParts;
+            }
+            if (!resolvedFullSentence) {
+              resolvedFullSentence = extracted.filledSentence;
+            }
+          } else if (resolvedBlankParts && resolvedBlankParts.length > 0) {
+            resolvedAnswer = formatMultiBlankDisplay(resolvedBlankParts);
+            resolvedFullSentence =
+              resolvedFullSentence || fillBlankTemplate(blankTemplate, resolvedBlankParts);
           }
-          if (!resolvedFullSentence) {
-            resolvedFullSentence = extracted.filledSentence;
-          }
-        } else if (resolvedBlankParts && resolvedBlankParts.length > 0) {
-          resolvedAnswer = resolvedBlankParts[0];
         }
       }
 

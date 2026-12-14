@@ -915,6 +915,14 @@ export function DuolingoSimulator({
       compactMode={settings.compactMode}
       resolvedTheme={effectivePopupTheme}
       popupPosition={effectivePlacement}
+      popupWidth={settings.popupWidth ?? null}
+      popupHeight={settings.popupHeight ?? null}
+      onResizePopup={({ width, height }) =>
+        onUpdateSettings?.({
+          popupWidth: width,
+          popupHeight: height,
+        })
+      }
       onCyclePosition={() =>
         onUpdateSettings?.({
           popupPosition: getNextPopupPosition(effectivePlacement),
@@ -1085,7 +1093,7 @@ export function DuolingoSimulator({
                 effectivePlacement === 'top-right' ? 'justify-end' : 'justify-start'
               }`}
             >
-              <div className="w-full max-w-md shadow-md rounded-xl">
+              <div className={`${settings.popupWidth ? 'max-w-full' : 'w-full max-w-md'} shadow-md rounded-xl`}>
                 {popupElement}
               </div>
             </div>
@@ -1708,7 +1716,7 @@ export function DuolingoSimulator({
                   : 'justify-start'
               }`}
             >
-              <div className="w-full max-w-md shadow-md rounded-xl">
+              <div className={`${settings.popupWidth ? 'max-w-full' : 'w-full max-w-md'} shadow-md rounded-xl`}>
                 {popupElement}
               </div>
             </div>
