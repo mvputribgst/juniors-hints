@@ -30,6 +30,7 @@ import {
   makeFeedbackChallengeKey,
 } from '../core/feedbackStore';
 import { detectCourseDirection } from '../core/languageDetector';
+import { APP_VERSION } from '../core/version';
 import {
   ResolvedTheme,
   getNextPopupPosition,
@@ -201,7 +202,7 @@ function captureSimulatorSnapshot(
 
     ctx.fillStyle = isDark ? '#7dd3fc' : '#0369a1';
     ctx.font = 'bold 16px system-ui, -apple-system, sans-serif';
-    ctx.fillText("Junior's Hints v2.1.0 · Dislike Snapshot", 38, 50);
+    ctx.fillText(`Junior's Hints v${APP_VERSION} · Dislike Snapshot`, 38, 50);
 
     ctx.fillStyle = isDark ? '#94a3b8' : '#64748b';
     ctx.font = '12px monospace';

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Check, Copy, Download, FileCode2 } from 'lucide-react';
 import { getExtensionSourceFiles } from '../core/extensionGenerator';
+import { APP_VERSION } from '../core/version';
 import { copyTextToClipboard } from './AutoSuggestPopup';
 
 interface ExtensionCodeViewProps {
@@ -37,10 +38,10 @@ export function ExtensionCodeView({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
-            Paket Ekstensi Chrome & Brave (Manifest V3)
+            Paket Ekstensi Chrome & Brave (v{APP_VERSION})
           </h1>
           <p className="text-sm text-slate-600 mt-1.5 max-w-2xl">
-            Seluruh berkas di bawah ini dibundel lengkap bersama ikon PNG (16px, 48px, 128px) ke dalam arsip ZIP yang siap dimuat langsung di Chrome atau Brave.
+            Seluruh berkas di bawah ini dibundel lengkap bersama ikon PNG (16px, 48px, 128px) ke dalam arsip ZIP Manifest V3 versi {APP_VERSION} yang siap dimuat langsung di Chrome atau Brave.
           </p>
         </div>
 
@@ -50,7 +51,7 @@ export function ExtensionCodeView({
           className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-sky-700 hover:bg-sky-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
         >
           <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
-          <span>Unduh Paket ZIP</span>
+          <span>Unduh ZIP v{APP_VERSION}</span>
         </button>
       </div>
 

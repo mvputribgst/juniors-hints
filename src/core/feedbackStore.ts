@@ -1,5 +1,7 @@
 import { CourseDirection } from './bilingualData';
+import { EXTENSION_VERSION } from './version';
 
+export { EXTENSION_VERSION };
 export const FEEDBACK_LOGS_STORAGE_KEY = 'juniors_hints_feedback_logs_v1';
 export const DISLIKED_ANSWERS_STORAGE_KEY = 'juniors_hints_disliked_answers_v1';
 export const MAX_DISLIKES_BEFORE_GIVE_UP = 3;
@@ -7,7 +9,6 @@ export const MAX_FEEDBACK_LOGS = 500;
 export const MAX_DISLIKED_KEYS = 400;
 export const MAX_SCREENSHOTS_STORED = 15;
 export const MAX_SCREENSHOT_DATA_URL_LEN = 260_000;
-export const EXTENSION_VERSION = '2.1.0';
 
 export type FeedbackVote = 'like' | 'dislike';
 export type AiTraceStatus =

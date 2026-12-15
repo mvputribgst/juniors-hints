@@ -73,6 +73,7 @@ import {
   sanitizeThemeMode,
 } from './popupLayout';
 import { generateExtensionIconPng } from './zipBuilder';
+import { APP_VERSION, bumpSemver, parseSemver } from './version';
 
 test('expanded EN-IT lexicon and glossary cover broad daily vocabulary', () => {
   assert.ok(BILINGUAL_LEXICON.length >= 60);
@@ -732,7 +733,7 @@ test('feedbackStore records Like/Dislike, tracks rejected answers, builds AI-rea
     feedbackLogs: logs,
     dislikedAnswers: dislikedMap,
   });
-  assert.equal(fullBackup.version, '2.1.0');
+  assert.equal(fullBackup.version, APP_VERSION);
   const parsedFull = parseAndValidateBackupJson(JSON.stringify(fullBackup));
   assert.equal(parsedFull.valid, true);
   assert.equal(parsedFull.feedbackLogs?.length, 3);
@@ -958,7 +959,7 @@ test('generates valid v2.1.0 Manifest V3 extension with Decision Trace, Official
 
   const parsed = JSON.parse(manifestFile.content);
   assert.equal(parsed.manifest_version, 3);
-  assert.equal(parsed.version, '2.1.0');
+  assert.equal(parsed.version, APP_VERSION);
   assert.ok(Array.isArray(parsed.permissions) && parsed.permissions.includes('tabs'));
   assert.equal(parsed.name, "Junior's Hints — Study Helper for Duolingo");
   assert.equal(parsed.background?.service_worker, 'background.js');
@@ -1565,4 +1566,23 @@ test('Story Mode multi-blank (aaa ... bbb ... ccc) and resizable popup size/posi
   assert.ok(popupHtml.includes('popup-layout-reset'));
   assert.ok(optionsHtml.includes('opt-popup-layout-reset'));
 });
+
+test('automatic versioning helpers parse/bump semver and keep manifest, scripts, and backups synchronized', () => {
+  assert.deepEqual(parseSemver('2.2.0'), { major: 2, minor: 2, patch: 0 });
+  assert.equal(parseSemver('invalid'), null);
+  assert.equal(bumpSemver('2.2.0', 'patch'), '2.2.1');
+  assert.equal(bumpSemver('2.2.5', 'minor'), '2.3.0');
+  assert.equal(bumpSemver('2.2.5', 'major'), '3.0.0');
+
+  assert.ok(parseSemver(APP_VERSION), 'APP_VERSION must be valid X.Y.Z semver');
+  const files = getExtensionSourceFiles('https://juniors-hints.ai.studio');
+  const byPath = new Map(files.map((f) => [f.path, f.content]));
+  const manifest = JSON.parse(byPath.get('manifest.json') || '{}') as { version?: string };
+  assert.equal(manifest.version, APP_VERSION);
+  assert.ok((byPath.get('content.js') || '').includes(`EXTENSION_VERSION = ${JSON.stringify(APP_VERSION)}`));
+  assert.ok((byPath.get('popup.html') || '').includes(`v${APP_VERSION}`));
+  assert.ok((byPath.get('options.html') || '').includes(`v${APP_VERSION}`));
+  assert.ok((byPath.get('options.js') || '').includes(`extensionVersion: ${JSON.stringify(APP_VERSION)}`));
+});
+
 

@@ -4,6 +4,7 @@ import {
   WORD_GLOSSARY_IT_TO_EN,
 } from './bilingualData';
 import { buildZip, generateExtensionIconPng, ZipEntryInput } from './zipBuilder';
+import { APP_VERSION } from './version';
 
 export interface ExtensionSourceFile {
   path: string;
@@ -65,7 +66,7 @@ function buildManifestJson(apiOrigin: string): string {
     {
       manifest_version: 3,
       name: "Junior's Hints — Study Helper for Duolingo",
-      version: '2.1.0',
+      version: APP_VERSION,
       description:
         "Don't tell Duo. Membantu belajar bahasa Italia ↔ Inggris di Duolingo (termasuk Mode Story) dengan deteksi otomatis, tangkapan solusi resmi Duolingo, Auto-Learn terverifikasi, Confidence Gate, Dark Mode, & log analisis lengkap.",
       permissions: ['storage', 'tabs', 'activeTab', 'clipboardWrite'],
@@ -112,7 +113,7 @@ function buildManifestJson(apiOrigin: string): string {
 }
 
 function buildBackgroundJs(defaultApiEndpoint: string): string {
-  return `// Junior's Hints MV3 Background Service Worker v2.1.0 (Don't tell Duo)
+  return `// Junior's Hints MV3 Background Service Worker v${APP_VERSION} (Don't tell Duo)
 // 1) Mencoba server Gemini Fallback AI (/api/solve) dengan konteks Mode Story & melacak aiStatus secara transparan.
 // 2) Jika server preview belum dipublikasikan/butuh login, otomatis beralih ke cadangan terjemahan neural
 //    (Google Translate + sinonim bilingual, lalu MyMemory tersaring sebagai cadangan kedua) untuk
@@ -3340,11 +3341,11 @@ window.JuniorsHintsDict = (() => {
 }
 
 function buildContentJs(defaultApiEndpoint: string): string {
-  return `// Junior's Hints Content Script v2.0.0 (Don't tell Duo · Koreksi Jawaban Benar, Screenshot Dislike Otomatis, Posisi Dinamis, Dark Mode Otomatis, & Like/Dislike 3x)
+  return `// Junior's Hints Content Script v${APP_VERSION} (Don't tell Duo · Koreksi Jawaban Benar, Screenshot Dislike Otomatis, Posisi Dinamis, Ukuran Fleksibel, Dark Mode Otomatis, & Like/Dislike 3x)
 (() => {
   const HOST_ID = 'juniors-hints-shadow-host';
   const DEFAULT_API_ENDPOINT = ${JSON.stringify(defaultApiEndpoint)};
-  const EXTENSION_VERSION = '2.1.0';
+  const EXTENSION_VERSION = ${JSON.stringify(APP_VERSION)};
   const MAX_LEARNED_ENTRIES = 5000;
   const MAX_FEEDBACK_LOGS = 500;
   const MAX_SCREENSHOTS_STORED = 15;
@@ -8065,7 +8066,7 @@ function buildPopupHtml(): string {
           <h1>Junior's Hints</h1>
           <a href="options.html" id="open-options" class="settings-link" target="_blank" rel="noopener">Pengaturan ↗</a>
         </div>
-        <p class="subtitle">Don't tell Duo · EN ↔ IT</p>
+        <p class="subtitle">Don't tell Duo · EN ↔ IT · v${APP_VERSION}</p>
       </header>
 
       <section class="panel">
@@ -8683,7 +8684,7 @@ document.addEventListener('DOMContentLoaded', () => {
   backupExport.addEventListener('click', () => {
     const payload = {
       app: "Junior's Hints",
-      version: '2.0.0',
+      version: ${JSON.stringify(APP_VERSION)},
       exportedAt: new Date().toISOString(),
       preferences: {
         autoSuggest: toggleEnabled.checked,
@@ -8943,7 +8944,7 @@ function buildOptionsHtml(): string {
       <header class="hero">
         <div>
           <h1>Pengaturan Junior's Hints</h1>
-          <p class="tagline">Don't tell Duo · Study Helper for Duolingo (EN ↔ IT)</p>
+          <p class="tagline">Don't tell Duo · Study Helper for Duolingo (EN ↔ IT) · v${APP_VERSION}</p>
         </div>
         <div class="hero-actions">
           <button type="button" id="opt-export" class="btn-primary">Ekspor JSON</button>
@@ -9572,7 +9573,7 @@ document.addEventListener('DOMContentLoaded', () => {
       app: "Junior's Hints",
       reportType: 'feedback-analysis',
       schemaVersion: '1.1.0',
-      extensionVersion: '2.1.0',
+      extensionVersion: ${JSON.stringify(APP_VERSION)},
       exportedAt: new Date().toISOString(),
       ...(!includeScreenshots ? { compactExport: true } : {}),
       summary: {
@@ -10143,7 +10144,7 @@ document.addEventListener('DOMContentLoaded', () => {
   optExport.addEventListener('click', () => {
     const payload = {
       app: "Junior's Hints",
-      version: '2.1.0',
+      version: ${JSON.stringify(APP_VERSION)},
       exportedAt: new Date().toISOString(),
       preferences: {
         autoSuggest: optEnabled.checked,
@@ -10320,16 +10321,16 @@ document.addEventListener('DOMContentLoaded', () => {
 }
 
 function buildReadmeTxt(defaultApiEndpoint: string): string {
-  return `Junior's Hints — Study Helper for Duolingo (v2.0.0)
+  return `Junior's Hints — Study Helper for Duolingo (v${APP_VERSION})
 Tagline: Don't tell Duo
 ==================================================================
 
 Fitur Utama:
-- Input Koreksi Jawaban Benar & Screenshot Otomatis saat Dislike (v2.0.0): ketika jawaban salah atau klik Dislike, pengguna dapat mengisi jawaban yang benar langsung di popup (otomatis memperkaya log analisis dan masuk ke Auto-Learn) sekaligus mengambil tangkapan layar situasi soal saat itu (JPEG terkompresi, tersimpan maksimal 15 terbaru).
-- Perbaikan Akurasi v2.0.0: penyelarasan Susun Kata cerdas (infleksi kata kerja + auxiliary are/is/has/have, idiom "Secondo te" -> "Do you think", pelestarian artikel "the"), deteksi arah Pasangkan Kata dua kolom + uji ulang arah otomatis, pencocokan arti balik Pilihan Ganda sejak percobaan pertama, peningkatan pemahaman konteks Mode Story, dan penghitung 3x Dislike yang tidak pernah ter-reset.
-- Posisi Popup Hints Fleksibel & Dinamis + Dark Mode Otomatis: atur posisi popup di 4 pojok, mode Dinamis dekat materi latihan, atau seret bebas bagian judul popup; tema otomatis mengikuti tampilan terang/gelap web Duolingo.
+- Ukuran & Posisi Popup Fleksibel: seret judul untuk memindahkan, atau seret tepi/sudut popup untuk mengatur lebar & tinggi secara otomatis; preferensi posisi dan ukuran tersimpan permanen.
+- Mode Belajar Mandiri (Lipat jadi Ikon): lipat popup menjadi ikon kecil agar bebas spoiler dan buka hint hanya saat dibutuhkan.
+- Mode Story Lengkap (termasuk Isian Ganda aaa ... bbb ... ccc): deteksi progresif dialog bertahap, lengkapi kalimat tunggal maupun ganda, pemahaman konteks, dan pasangkan kata.
+- Input Koreksi Jawaban Benar & Screenshot Otomatis saat Dislike: koreksi jawaban langsung di popup untuk memperkaya log analisis & Auto-Learn terverifikasi.
 - Kamus frasa & glosarium EN <-> IT lokal, Kamus Kustom (chrome.storage.sync), Auto-Learn Permanen Multi-Sinonim (chrome.storage.local), & Cadangan Ekspor/Impor JSON.
-- Halaman Pengaturan Ekstensi penuh (options.html) yang dapat dibuka langsung dari link "Pengaturan" di popup toolbar maupun popup halaman Duolingo.
 - Mode Fallback AI aktif secara default melalui background service worker (${defaultApiEndpoint || 'dapat diatur di popup/pengaturan'}).
 
 Cara Memasang di Google Chrome atau Brave Browser:
@@ -10349,37 +10350,37 @@ export function getExtensionSourceFiles(explicitApiOrigin?: string): ExtensionSo
     {
       path: 'manifest.json',
       language: 'json',
-      summary: 'Konfigurasi Manifest V3 v2.0.0 dengan izin tabs (screenshot saat Dislike), posisi popup dinamis, Dark Mode otomatis, & halaman Pengaturan',
+      summary: `Konfigurasi Manifest V3 v${APP_VERSION} dengan izin tabs (screenshot saat Dislike), posisi & ukuran popup tersimpan, Dark Mode otomatis, & halaman Pengaturan`,
       content: buildManifestJson(apiOrigin),
     },
     {
       path: 'background.js',
       language: 'javascript',
-      summary: 'Service worker MV3 v2.0.0 dengan tangkap screenshot tab, penyelarasan Susun Kata lanjutan, Pasangkan Kata dua arah, & cadangan neural daring',
+      summary: `Service worker MV3 v${APP_VERSION} dengan tangkap screenshot tab, Mode Story isian ganda, penyelarasan Susun Kata lanjutan, & cadangan neural daring`,
       content: buildBackgroundJs(defaultApiEndpoint),
     },
     {
       path: 'content.js',
       language: 'javascript',
-      summary: 'Detektor DOM Duolingo v2.0.0 dengan input koreksi jawaban benar, screenshot otomatis saat Dislike, sesi 3x Dislike konsisten, & Dark Mode otomatis',
+      summary: `Detektor DOM Duolingo v${APP_VERSION} dengan popup resizable tersimpan, mode terlipat ikon, Mode Story isian ganda, koreksi benar, & Dark Mode otomatis`,
       content: buildContentJs(defaultApiEndpoint),
     },
     {
       path: 'dictionary.js',
       language: 'javascript',
-      summary: 'Kamus frasa multi-sinonim, detektor bahasa & Pasangkan Kata EN ↔ IT, filter jawaban ditolak (Dislike), & analisis konteks Mode Story v2.0.0',
+      summary: `Kamus frasa multi-sinonim, detektor bahasa & Pasangkan Kata EN ↔ IT, filter jawaban ditolak, & analisis Mode Story v${APP_VERSION}`,
       content: buildDictionaryJs(),
     },
     {
       path: 'popup.html',
       language: 'html',
-      summary: 'Antarmuka popup toolbar dengan sakelar Screenshot saat Dislike, Posisi Popup, Tema, arah Otomatis EN ↔ IT, Auto-Learn, & Ekspor/Impor JSON',
+      summary: `Antarmuka popup toolbar v${APP_VERSION} dengan sakelar Mode Belajar Mandiri, reset ukuran & posisi popup, tema, arah EN ↔ IT, & Ekspor/Impor JSON`,
       content: buildPopupHtml(),
     },
     {
       path: 'popup.js',
       language: 'javascript',
-      summary: 'Sinkronisasi preferensi v2.0.0, screenshot Dislike, posisi popup, tema light/dark, chrome.storage.sync/local, Auto-Learn, & Ekspor/Impor JSON',
+      summary: `Sinkronisasi preferensi v${APP_VERSION}, ukuran & posisi popup, screenshot Dislike, tema light/dark, Auto-Learn, & Ekspor/Impor JSON`,
       content: buildPopupJs(defaultApiEndpoint),
     },
     {
@@ -10391,13 +10392,13 @@ export function getExtensionSourceFiles(explicitApiOrigin?: string): ExtensionSo
     {
       path: 'options.html',
       language: 'html',
-      summary: 'Halaman Pengaturan Ekstensi lengkap dengan galeri pratinjau Screenshot Dislike, Koreksi Jawaban Benar, Laporan Analisis JSON, Kamus Kustom, & Auto-Learn',
+      summary: `Halaman Pengaturan Ekstensi v${APP_VERSION} dengan reset ukuran/posisi, pratinjau Screenshot Dislike, Laporan Analisis JSON, Kamus Kustom, & Auto-Learn`,
       content: buildOptionsHtml(),
     },
     {
       path: 'options.js',
       language: 'javascript',
-      summary: 'Logika pengelolaan preferensi v2.0.0, pratinjau/unduh Screenshot Dislike, analitik & ekspor laporan JSON, Kamus Kustom, Auto-Learn, & cadangan JSON',
+      summary: `Logika pengelolaan preferensi v${APP_VERSION}, ukuran & posisi popup, pratinjau Screenshot Dislike, analitik laporan JSON, & cadangan JSON`,
       content: buildOptionsJs(defaultApiEndpoint),
     },
     {
@@ -10409,7 +10410,7 @@ export function getExtensionSourceFiles(explicitApiOrigin?: string): ExtensionSo
     {
       path: 'README.txt',
       language: 'text',
-      summary: 'Panduan pemasangan Load Unpacked & fitur v2.0.0 (Koreksi Jawaban Benar + Screenshot Dislike Otomatis) di Chrome & Brave',
+      summary: `Panduan pemasangan Load Unpacked & fitur v${APP_VERSION} di Chrome & Brave`,
       content: buildReadmeTxt(defaultApiEndpoint),
     },
   ];

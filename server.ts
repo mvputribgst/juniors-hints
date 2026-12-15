@@ -12,6 +12,7 @@ import {
   formatMultiBlankDisplay,
   splitMultiBlankAnswerParts,
 } from './src/core/solverEngine.ts';
+import { APP_VERSION } from './src/core/version.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -139,7 +140,7 @@ async function startServer() {
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
-      version: '2.2.0',
+      version: APP_VERSION,
       aiReady: Boolean(createGeminiClient()),
       models: GEMINI_SOLVE_MODELS.map((m) => m.model),
     });

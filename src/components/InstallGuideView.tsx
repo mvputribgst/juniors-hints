@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Check, Copy, Download } from 'lucide-react';
+import { APP_VERSION, EXTENSION_ZIP_FILENAME } from '../core/version';
 import { copyTextToClipboard } from './AutoSuggestPopup';
 
 interface InstallGuideViewProps {
@@ -12,7 +13,7 @@ const STEPS = [
     number: '01',
     title: 'Unduh dan ekstrak arsip ekstensi',
     description:
-      'Klik tombol Unduh Ekstensi untuk mendapatkan file juniors-hints-extension-mv3.zip, lalu ekstrak ke satu folder permanen di komputer Anda (misalnya di Documents/juniors-hints-extension).',
+      `Klik tombol Unduh Ekstensi untuk mendapatkan file ${EXTENSION_ZIP_FILENAME}, lalu ekstrak ke satu folder permanen di komputer Anda (misalnya di Documents/juniors-hints-extension).`,
   },
   {
     number: '02',
@@ -65,7 +66,7 @@ export function InstallGuideView({
           className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-sky-700 hover:bg-sky-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
         >
           <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
-          <span>Unduh Ekstensi (.zip)</span>
+          <span>Unduh Ekstensi v{APP_VERSION} (.zip)</span>
         </button>
       </div>
 

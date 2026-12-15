@@ -1,17 +1,23 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "0.0.0",
+  "version": "2.2.0",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
     "start": "node server.ts",
+    "prebuild": "tsx scripts/bump-version.ts --auto",
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js release",
     "lint": "tsc --noEmit",
     "test": "tsx --test src/core/solverEngine.test.ts",
-    "build:extension": "tsx scripts/build-extension.ts"
+    "prebuild:extension": "tsx scripts/bump-version.ts --auto",
+    "build:extension": "tsx scripts/build-extension.ts",
+    "version:auto": "tsx scripts/bump-version.ts --auto",
+    "version:patch": "tsx scripts/bump-version.ts --patch",
+    "version:minor": "tsx scripts/bump-version.ts --minor",
+    "version:major": "tsx scripts/bump-version.ts --major"
   },
   "dependencies": {
     "@google/genai": "^3.7.0",

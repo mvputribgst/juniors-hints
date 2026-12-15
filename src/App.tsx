@@ -39,6 +39,7 @@ import {
   saveFeedbackLogs,
 } from './core/feedbackStore';
 import { createExtensionZipBytes } from './core/extensionGenerator';
+import { APP_VERSION, EXTENSION_ZIP_FILENAME } from './core/version';
 import {
   POPUP_MAX_HEIGHT,
   POPUP_MAX_WIDTH,
@@ -617,12 +618,12 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = 'juniors-hints-extension-mv3.zip';
+    link.download = EXTENSION_ZIP_FILENAME;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showToast('Paket juniors-hints-extension-mv3.zip berhasil diunduh.');
+    showToast(`Paket ${EXTENSION_ZIP_FILENAME} (v${APP_VERSION}) berhasil diunduh.`);
   }, [showToast]);
 
   const activeLessons = getSimulatorLessons(settings.direction);
