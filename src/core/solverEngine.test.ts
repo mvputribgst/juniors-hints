@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   BILINGUAL_LEXICON,
   getSimulatorLessons,
@@ -73,7 +75,14 @@ import {
   sanitizeThemeMode,
 } from './popupLayout';
 import { generateExtensionIconPng } from './zipBuilder';
-import { APP_VERSION, bumpSemver, parseSemver } from './version';
+import {
+  APP_VERSION,
+  bumpSemver,
+  compareSemver,
+  extractLatestChangelogVersion,
+  parseSemver,
+  promoteChangelogRelease,
+} from './version';
 
 test('expanded EN-IT lexicon and glossary cover broad daily vocabulary', () => {
   assert.ok(BILINGUAL_LEXICON.length >= 60);
@@ -1567,14 +1576,50 @@ test('Story Mode multi-blank (aaa ... bbb ... ccc) and resizable popup size/posi
   assert.ok(optionsHtml.includes('opt-popup-layout-reset'));
 });
 
-test('automatic versioning helpers parse/bump semver and keep manifest, scripts, and backups synchronized', () => {
-  assert.deepEqual(parseSemver('2.2.0'), { major: 2, minor: 2, patch: 0 });
+test('Keep a Changelog 1.1.0 & SemVer 2.0.0 helpers keep CHANGELOG.md, package.json, manifest, and scripts synchronized', () => {
+  assert.deepEqual(parseSemver('2.3.0'), { major: 2, minor: 3, patch: 0 });
+  assert.deepEqual(parseSemver('2.3.0-beta.1'), { major: 2, minor: 3, patch: 0, prerelease: 'beta.1' });
+  assert.equal(parseSemver('01.2.3'), null);
   assert.equal(parseSemver('invalid'), null);
-  assert.equal(bumpSemver('2.2.0', 'patch'), '2.2.1');
-  assert.equal(bumpSemver('2.2.5', 'minor'), '2.3.0');
-  assert.equal(bumpSemver('2.2.5', 'major'), '3.0.0');
+  assert.equal(compareSemver('2.3.0', '2.2.9'), 1);
+  assert.equal(compareSemver('2.3.0-beta.1', '2.3.0'), -1);
+  assert.equal(compareSemver('2.3.0', '2.3.0'), 0);
+  assert.equal(bumpSemver('2.3.0', 'patch'), '2.3.1');
+  assert.equal(bumpSemver('2.3.5', 'minor'), '2.4.0');
+  assert.equal(bumpSemver('2.3.5', 'major'), '3.0.0');
 
-  assert.ok(parseSemver(APP_VERSION), 'APP_VERSION must be valid X.Y.Z semver');
+  // Keep a Changelog promotion moves [Unreleased] items into a dated SemVer heading
+  const sampleChangelog = [
+    '# Changelog',
+    '',
+    '## [Unreleased]',
+    '',
+    '### Fixed',
+    '- Fix double-blank detection edge case.',
+    '',
+    '## [2.3.0] - 2026-12-15',
+    '',
+    '### Added',
+    '- Initial Keep a Changelog setup.',
+    '',
+  ].join('\n');
+  const promoted = promoteChangelogRelease(sampleChangelog, '2.3.1', { date: '2026-12-16' });
+  assert.equal(extractLatestChangelogVersion(promoted), '2.3.1');
+  assert.ok(promoted.includes('## [Unreleased]\n\n## [2.3.1] - 2026-12-16\n\n### Fixed\n- Fix double-blank detection edge case.'));
+
+  // Repository CHANGELOG.md, package.json, and generated extension stay in strict lockstep with APP_VERSION
+  assert.ok(parseSemver(APP_VERSION), 'APP_VERSION must be valid SemVer 2.0.0');
+  const changelogMd = fs.readFileSync(path.resolve(process.cwd(), 'CHANGELOG.md'), 'utf8');
+  assert.ok(changelogMd.includes('Keep a Changelog'));
+  assert.ok(changelogMd.includes('Semantic Versioning'));
+  assert.ok(changelogMd.includes('## [Unreleased]'));
+  assert.equal(extractLatestChangelogVersion(changelogMd), APP_VERSION);
+
+  const pkgJson = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8')) as {
+    version?: string;
+  };
+  assert.equal(pkgJson.version, APP_VERSION);
+
   const files = getExtensionSourceFiles('https://juniors-hints.ai.studio');
   const byPath = new Map(files.map((f) => [f.path, f.content]));
   const manifest = JSON.parse(byPath.get('manifest.json') || '{}') as { version?: string };

@@ -5,15 +5,20 @@ import {
   APP_VERSION,
   SOURCE_FINGERPRINT,
   bumpSemver,
+  formatIsoReleaseDate,
+  normalizeChangelogCategory,
   parseSemver,
+  promoteChangelogRelease,
+  type ChangelogCategory,
   type VersionBumpLevel,
 } from '../src/core/version.ts';
 
 const ROOT_DIR = process.cwd();
 const VERSION_FILE_PATH = path.resolve(ROOT_DIR, 'src/core/version.ts');
 const PACKAGE_JSON_PATH = path.resolve(ROOT_DIR, 'package.json');
+const CHANGELOG_PATH = path.resolve(ROOT_DIR, 'CHANGELOG.md');
 
-// Daftar berkas sumber yang memicu kenaikan versi patch otomatis bila berubah
+// Daftar berkas sumber yang memicu kenaikan versi patch otomatis (SemVer) bila berubah
 const TRACKED_FILES = [
   'server.ts',
   'src/core/bilingualData.ts',
@@ -40,7 +45,45 @@ export function computeSourceFingerprint(rootDir = ROOT_DIR): string {
   return hash.digest('hex').slice(0, 16);
 }
 
-function writeVersionFiles(nextVersion: string, nextFingerprint: string): void {
+function parseCliFlags(argv: string[]): {
+  mode: string;
+  explicitVersion?: string;
+  category: ChangelogCategory;
+  note?: string;
+} {
+  let mode = '--auto';
+  let explicitVersion: string | undefined;
+  let category: ChangelogCategory = 'Changed';
+  let note: string | undefined;
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (
+      arg === '--auto' ||
+      arg === '--patch' ||
+      arg === '--minor' ||
+      arg === '--major' ||
+      arg === '--sync-fingerprint'
+    ) {
+      mode = arg;
+    } else if (arg === '--set' && argv[i + 1]) {
+      mode = '--set';
+      explicitVersion = argv[++i];
+    } else if ((arg === '--type' || arg === '-t') && argv[i + 1]) {
+      category = normalizeChangelogCategory(argv[++i]);
+    } else if ((arg === '--note' || arg === '-m') && argv[i + 1]) {
+      note = argv[++i];
+    }
+  }
+
+  return { mode, explicitVersion, category, note };
+}
+
+function writeVersionAndChangelog(
+  nextVersion: string,
+  nextFingerprint: string,
+  options?: { updateChangelog?: boolean; category?: ChangelogCategory; note?: string }
+): void {
   const currentVersionSrc = fs.readFileSync(VERSION_FILE_PATH, 'utf8');
   const updatedVersionSrc = currentVersionSrc
     .replace(
@@ -66,6 +109,20 @@ function writeVersionFiles(nextVersion: string, nextFingerprint: string): void {
       fs.writeFileSync(PACKAGE_JSON_PATH, pkgUpdated, 'utf8');
     }
   }
+
+  if (options?.updateChangelog) {
+    const existingChangelog = fs.existsSync(CHANGELOG_PATH)
+      ? fs.readFileSync(CHANGELOG_PATH, 'utf8')
+      : '';
+    const updatedChangelog = promoteChangelogRelease(existingChangelog, nextVersion, {
+      date: formatIsoReleaseDate(),
+      category: options.category || 'Changed',
+      note: options.note,
+    });
+    if (updatedChangelog !== existingChangelog) {
+      fs.writeFileSync(CHANGELOG_PATH, updatedChangelog, 'utf8');
+    }
+  }
 }
 
 function main(): void {
@@ -73,42 +130,56 @@ function main(): void {
     return;
   }
 
-  const args = process.argv.slice(2);
-  const mode = args[0] || '--auto';
+  const { mode, explicitVersion, category, note } = parseCliFlags(process.argv.slice(2));
   const currentFingerprint = computeSourceFingerprint();
 
   if (mode === '--sync-fingerprint') {
-    writeVersionFiles(APP_VERSION, currentFingerprint);
+    writeVersionAndChangelog(APP_VERSION, currentFingerprint, { updateChangelog: false });
     console.log(
-      `Sidik jari versi v${APP_VERSION} disinkronkan (${currentFingerprint}).`
+      `Sidik jari SemVer v${APP_VERSION} disinkronkan (${currentFingerprint}).`
     );
     return;
   }
 
-  if (mode === '--set' && args[1]) {
-    if (!parseSemver(args[1])) {
-      throw new Error(`Versi tidak valid: ${args[1]} (gunakan format X.Y.Z)`);
+  if (mode === '--set' && explicitVersion) {
+    if (!parseSemver(explicitVersion)) {
+      throw new Error(`Versi tidak valid: ${explicitVersion} (gunakan format SemVer X.Y.Z)`);
     }
-    writeVersionFiles(args[1].trim(), currentFingerprint);
-    console.log(`Versi diatur ke v${args[1].trim()} (${currentFingerprint}).`);
+    const clean = explicitVersion.trim();
+    writeVersionAndChangelog(clean, currentFingerprint, {
+      updateChangelog: true,
+      category,
+      note,
+    });
+    console.log(`Versi diatur ke v${clean} & CHANGELOG.md diperbarui (${currentFingerprint}).`);
     return;
   }
 
   if (mode === '--patch' || mode === '--minor' || mode === '--major') {
     const level = mode.slice(2) as VersionBumpLevel;
     const nextVersion = bumpSemver(APP_VERSION, level);
-    writeVersionFiles(nextVersion, currentFingerprint);
+    const defaultCategory: ChangelogCategory =
+      category !== 'Changed'
+        ? category
+        : level === 'patch'
+          ? 'Fixed'
+          : 'Added';
+    writeVersionAndChangelog(nextVersion, currentFingerprint, {
+      updateChangelog: true,
+      category: defaultCategory,
+      note,
+    });
     console.log(
-      `Versi dinaikkan (${level}): v${APP_VERSION} -> v${nextVersion} (${currentFingerprint}).`
+      `SemVer dinaikkan (${level}): v${APP_VERSION} -> v${nextVersion} & CHANGELOG.md diperbarui (${currentFingerprint}).`
     );
     return;
   }
 
-  // Mode --auto: naikkan patch secara otomatis hanya jika berkas inti benar-benar berubah
+  // Mode --auto: naikkan patch (SemVer) & promosikan CHANGELOG.md hanya jika berkas inti berubah
   if (!SOURCE_FINGERPRINT) {
-    writeVersionFiles(APP_VERSION, currentFingerprint);
+    writeVersionAndChangelog(APP_VERSION, currentFingerprint, { updateChangelog: false });
     console.log(
-      `Baseline versi v${APP_VERSION} tercatat (${currentFingerprint}).`
+      `Baseline SemVer v${APP_VERSION} tercatat (${currentFingerprint}).`
     );
     return;
   }
@@ -118,9 +189,13 @@ function main(): void {
   }
 
   const nextVersion = bumpSemver(APP_VERSION, 'patch');
-  writeVersionFiles(nextVersion, currentFingerprint);
+  writeVersionAndChangelog(nextVersion, currentFingerprint, {
+    updateChangelog: true,
+    category,
+    note,
+  });
   console.log(
-    `Perubahan kode inti terdeteksi -> versi otomatis naik: v${APP_VERSION} -> v${nextVersion} (${currentFingerprint}).`
+    `Perubahan kode inti terdeteksi -> SemVer naik otomatis: v${APP_VERSION} -> v${nextVersion} & CHANGELOG.md diperbarui (${currentFingerprint}).`
   );
 }
 
