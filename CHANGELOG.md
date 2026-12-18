@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.1] - 2026-12-18
+
+### Fixed
+- Prevented header controls, feedback buttons, action buttons, choice chips, and long text from overflowing outside the popup frame in the floating Duolingo overlay (`content.js`), extension action popup (`popup.css`), and web preview popup (`AutoSuggestPopup.tsx`).
+- Scoped extension Shadow DOM button sizing to `.actions > button`, added `overflow: hidden` / `overflow-x: hidden` and `overflow-wrap: anywhere`, enabled wrapping on header/feedback/action bars, aligned anchored viewport margin (`16px`) with `max-width: calc(100vw - 32px)`, and moved edge resize handles strictly inside the popup boundary.
+
 ## [2.6.0] - 2026-12-18
 
 ### Changed

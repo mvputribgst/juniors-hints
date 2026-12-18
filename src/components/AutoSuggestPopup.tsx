@@ -265,7 +265,8 @@ export function AutoSuggestPopup({
   const isDark = resolvedTheme === 'dark';
   const isAnchoredCorner = popupPosition !== 'near-challenge';
   const currentAttempt = Math.min(dislikeCount + 1, MAX_DISLIKES_BEFORE_GIVE_UP);
-  const positionLabel = getPopupPositionLabel(popupPosition);
+  const posRaw = getPopupPositionLabel(popupPosition);
+  const positionLabel = posRaw === 'Posisi Bebas (Geser)' ? 'Posisi Bebas' : posRaw;
 
   const canSaveToCustom =
     !gaveUp &&
@@ -289,15 +290,15 @@ export function AutoSuggestPopup({
       return (
         <div
           data-testid="correction-saved-banner"
-          className={`mt-2.5 px-3 py-2 rounded-lg border flex items-center justify-between gap-2 text-xs ${
+          className={`mt-2.5 px-3 py-2 rounded-lg border flex flex-wrap items-center justify-between gap-2 text-xs min-w-0 ${
             isDark
               ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200'
               : 'bg-emerald-50 border-emerald-200 text-emerald-900'
           }`}
         >
-          <div className="flex items-center gap-1.5 min-w-0">
-            <Check className="w-3.5 h-3.5 shrink-0 text-emerald-500" aria-hidden="true" />
-            <span className="truncate">
+          <div className="flex items-start gap-1.5 min-w-0 flex-1">
+            <Check className="w-3.5 h-3.5 shrink-0 mt-0.5 text-emerald-500" aria-hidden="true" />
+            <span className="min-w-0 break-words">
               Koreksi tersimpan:{' '}
               <strong className="font-semibold">{userCorrectAnswer}</strong>
             </span>
@@ -331,10 +332,10 @@ export function AutoSuggestPopup({
             : 'bg-white/90 border-sky-200'
         }`}
       >
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex items-start justify-between gap-2 min-w-0">
           <label
             htmlFor={`correction-input-${challenge.id}`}
-            className={`text-xs font-semibold ${
+            className={`text-xs font-semibold min-w-0 break-words ${
               isDark ? 'text-sky-200' : 'text-slate-800'
             }`}
           >
@@ -344,7 +345,7 @@ export function AutoSuggestPopup({
             <button
               type="button"
               onClick={() => setShowCorrectionForm(false)}
-              className={`text-[11px] font-medium cursor-pointer ${
+              className={`text-[11px] font-medium shrink-0 whitespace-nowrap cursor-pointer ${
                 isDark
                   ? 'text-slate-400 hover:text-slate-200'
                   : 'text-slate-500 hover:text-slate-800'
@@ -356,14 +357,14 @@ export function AutoSuggestPopup({
         </div>
 
         {correctionChoices && (
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap gap-1.5 min-w-0">
             {correctionChoices.map((choice, idx) => (
               <button
                 key={`${choice}-${idx}`}
                 type="button"
                 data-testid="correction-choice-chip"
                 onClick={() => handleSubmitCorrection(choice)}
-                className={`px-2.5 py-1 text-xs font-medium rounded-md border transition-colors cursor-pointer text-left ${
+                className={`max-w-full min-w-0 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors cursor-pointer text-left break-words ${
                   isDark
                     ? 'bg-[#1b2d37] border-[#345060] text-slate-100 hover:border-emerald-400 hover:text-emerald-200'
                     : 'bg-sky-50/70 border-sky-200 text-slate-800 hover:border-emerald-400 hover:bg-emerald-50'
@@ -452,7 +453,7 @@ export function AutoSuggestPopup({
       data-testid="auto-suggest-popup"
       data-theme={resolvedTheme}
       data-position={popupPosition}
-      className={`relative flex flex-col border rounded-xl overflow-hidden transition-colors duration-150 ${
+      className={`relative flex flex-col max-w-full min-w-0 border rounded-xl overflow-hidden transition-colors duration-150 ${
         gaveUp
           ? isDark
             ? 'bg-[#2a2115] border-amber-500/60 text-slate-100'
@@ -464,7 +465,7 @@ export function AutoSuggestPopup({
     >
       {/* Popup header */}
       <div
-        className={`px-4 py-2.5 border-b flex items-center justify-between gap-2 shrink-0 ${
+        className={`px-3.5 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 shrink-0 min-w-0 ${
           gaveUp
             ? isDark
               ? 'border-amber-500/40 bg-[#352817]'
@@ -477,12 +478,12 @@ export function AutoSuggestPopup({
         <div
           className={
             isAnchoredCorner
-              ? 'flex flex-col gap-0.5 min-w-0'
-              : 'flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0'
+              ? 'flex flex-col gap-0.5 min-w-0 flex-1'
+              : 'flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0 flex-1'
           }
         >
           <span
-            className={`text-xs font-bold leading-tight ${
+            className={`text-xs font-bold leading-tight whitespace-nowrap ${
               isDark ? 'text-sky-300' : 'text-sky-800'
             }`}
           >
@@ -497,7 +498,7 @@ export function AutoSuggestPopup({
             </span>
           )}
           <span
-            className={`text-[11px] sm:text-xs truncate ${
+            className={`text-[11px] sm:text-xs truncate min-w-0 ${
               isDark ? 'text-slate-300' : 'text-slate-600'
             }`}
           >
@@ -527,28 +528,30 @@ export function AutoSuggestPopup({
           )}
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-1 shrink-0 max-w-full">
           {onCyclePosition && (
             <button
               type="button"
               onClick={onCyclePosition}
               aria-label="Ganti posisi popup hints"
               title={`Posisi: ${positionLabel} (klik untuk pindah)`}
-              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap max-w-[132px] min-w-0 cursor-pointer ${
                 isDark
                   ? 'text-slate-200 bg-[#20333d] hover:bg-[#2a4350] border border-[#345060]'
                   : 'text-sky-800 bg-white/80 hover:bg-sky-200/60 border border-sky-200/80'
               }`}
             >
               <Move className="w-3 h-3 shrink-0" aria-hidden="true" />
-              <span>{positionLabel}</span>
+              <span className="truncate">{positionLabel}</span>
             </button>
           )}
           {onOpenSettings && (
             <button
               type="button"
               onClick={onOpenSettings}
-              className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+              aria-label="Pengaturan"
+              title="Pengaturan"
+              className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 isDark
                   ? 'text-sky-300 hover:text-orange-300 hover:bg-[#223540]'
                   : 'text-sky-800 hover:text-orange-700 hover:bg-sky-200/60'
@@ -578,7 +581,7 @@ export function AutoSuggestPopup({
       {!collapsed && (
         <div
           ref={bodyRef}
-          className={`${compactMode ? 'p-3.5' : 'p-4'} flex-1 min-h-0 overflow-y-auto`}
+          className={`${compactMode ? 'p-3.5' : 'p-4'} flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden`}
         >
           {gaveUp ? (
             <div
@@ -673,20 +676,20 @@ export function AutoSuggestPopup({
                         {suggestion.wordOrder.map((word, idx) => (
                           <li
                             key={`${word}-${idx}`}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 border rounded-md text-sm font-semibold ${
+                            className={`inline-flex items-center gap-1 max-w-full px-2.5 py-1 border rounded-md text-sm font-semibold break-words ${
                               isDark
                                 ? 'bg-[#131f24] border-[#2e4958] text-white'
                                 : 'bg-white border-sky-200 text-slate-900'
                             }`}
                           >
                             <span
-                              className={`font-mono text-xs tabular-nums ${
+                              className={`font-mono text-xs tabular-nums shrink-0 ${
                                 isDark ? 'text-orange-400' : 'text-orange-600'
                               }`}
                             >
                               {idx + 1}.
                             </span>
-                            <span>{word}</span>
+                            <span className="min-w-0 break-words">{word}</span>
                           </li>
                         ))}
                       </ol>
@@ -703,17 +706,17 @@ export function AutoSuggestPopup({
                       <ul
                         className={`grid grid-cols-1 ${
                           isAnchoredCorner ? '' : 'sm:grid-cols-2'
-                        } gap-x-4 gap-y-1.5`}
+                        } gap-x-4 gap-y-1.5 min-w-0`}
                       >
                         {suggestion.matchedPairs.map((pair) => (
                           <li
                             key={pair.left}
-                            className={`flex items-center gap-2 text-sm py-0.5 border-b ${
+                            className={`flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm py-0.5 border-b min-w-0 ${
                               isDark ? 'border-[#273d4a]' : 'border-sky-200/60'
                             }`}
                           >
                             <span
-                              className={`font-medium ${
+                              className={`font-medium min-w-0 break-words ${
                                 isDark ? 'text-slate-300' : 'text-slate-700'
                               }`}
                             >
@@ -726,7 +729,7 @@ export function AutoSuggestPopup({
                               aria-hidden="true"
                             />
                             <span
-                              className={`font-semibold ${
+                              className={`font-semibold min-w-0 break-words ${
                                 isDark ? 'text-white' : 'text-slate-900'
                               }`}
                             >
@@ -750,7 +753,7 @@ export function AutoSuggestPopup({
                       </p>
                       <p
                         data-testid="suggested-answer-text"
-                        className={`text-base font-bold leading-snug mt-0.5 ${
+                        className={`text-base font-bold leading-snug break-words mt-0.5 ${
                           isDark ? 'text-white' : 'text-slate-900'
                         }`}
                       >
@@ -838,7 +841,7 @@ export function AutoSuggestPopup({
                   {aiError && (
                     <div
                       role="alert"
-                      className={`flex items-start gap-2 text-xs border rounded-lg px-3 py-2 ${
+                      className={`flex items-start gap-2 text-xs border rounded-lg px-3 py-2 min-w-0 ${
                         isDark
                           ? 'text-amber-200 bg-[#2d2415] border-amber-500/40'
                           : 'text-amber-800 bg-amber-50 border-amber-200'
@@ -850,13 +853,13 @@ export function AutoSuggestPopup({
                         }`}
                         aria-hidden="true"
                       />
-                      <span>{aiError}</span>
+                      <span className="min-w-0 break-words">{aiError}</span>
                     </div>
                   )}
 
                   {showGrammar && !compactMode && !isBusy && (
                     <p
-                      className={`text-xs leading-relaxed pt-1.5 border-t ${
+                      className={`text-xs leading-relaxed break-words pt-1.5 border-t ${
                         isDark
                           ? 'text-slate-300 border-[#273d4a]'
                           : 'text-slate-600 border-sky-200/70'
@@ -927,17 +930,17 @@ export function AutoSuggestPopup({
                 {/* Action Buttons */}
                 <div
                   className={`flex ${
-                    isAnchoredCorner ? 'flex-row' : 'sm:flex-col sm:w-44'
-                  } items-stretch gap-2 shrink-0`}
+                    isAnchoredCorner ? 'flex-row flex-wrap' : 'flex-wrap sm:flex-nowrap sm:flex-col sm:w-44'
+                  } items-stretch gap-2 shrink-0 min-w-0 max-w-full`}
                 >
                   {suggestion.showCopyButton && (
                     <button
                       type="button"
                       onClick={handleCopy}
                       disabled={isBusy || !suggestion.primaryAnswer}
-                      className={`flex-1 ${
+                      className={`flex-1 min-w-0 ${
                         isAnchoredCorner ? '' : 'sm:flex-none'
-                      } inline-flex items-center justify-center gap-2 px-3.5 py-2 text-sm font-semibold text-white rounded-lg transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 ${
+                      } inline-flex items-center justify-center gap-1.5 px-3 py-2 text-sm font-semibold text-white rounded-lg transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 ${
                         isDark
                           ? 'bg-sky-600 hover:bg-sky-500 active:bg-sky-700 disabled:bg-sky-900/60'
                           : 'bg-sky-700 hover:bg-sky-800 active:bg-sky-900 disabled:bg-sky-300'
@@ -961,20 +964,20 @@ export function AutoSuggestPopup({
                     type="button"
                     onClick={onApplyAnswer}
                     disabled={isBusy || !suggestion.primaryAnswer}
-                    className={`${
+                    className={`min-w-0 ${
                       suggestion.showCopyButton
                         ? isDark
                           ? 'flex-1 px-3 py-2 bg-[#131f24] hover:bg-[#1e313b] text-sky-200 border border-[#314c5b]'
-                          : 'flex-1 px-3.5 py-2 bg-white hover:bg-sky-50 text-sky-900 border border-sky-200'
+                          : 'flex-1 px-3 py-2 bg-white hover:bg-sky-50 text-sky-900 border border-sky-200'
                         : isDark
-                        ? 'flex-1 px-4 py-2 bg-sky-600 hover:bg-sky-500 text-white'
-                        : 'flex-1 px-4 py-2 bg-sky-700 hover:bg-sky-800 text-white'
+                        ? 'flex-1 px-3.5 py-2 bg-sky-600 hover:bg-sky-500 text-white'
+                        : 'flex-1 px-3.5 py-2 bg-sky-700 hover:bg-sky-800 text-white'
                     } ${
                       isAnchoredCorner ? '' : 'sm:flex-none'
                     } inline-flex items-center justify-center gap-1.5 text-sm font-semibold disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500`}
                   >
                     <CornerDownLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span>
+                    <span className="truncate">
                       {suggestion.showCopyButton ? 'Tempel ke Input' : 'Terapkan ke Lesson'}
                     </span>
                   </button>
@@ -984,11 +987,11 @@ export function AutoSuggestPopup({
               {/* Like / Dislike Feedback Bar */}
               {(onLike || onDislike) && (
                 <div
-                  className={`mt-3 pt-2.5 border-t flex flex-wrap items-center justify-between gap-2 ${
+                  className={`mt-3 pt-2.5 border-t flex flex-wrap items-center justify-between gap-2 min-w-0 ${
                     isDark ? 'border-[#273d4a]' : 'border-sky-200/70'
                   }`}
                 >
-                  <p className={`text-xs ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+                  <p className={`text-xs min-w-0 break-words ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
                     {feedbackVote === 'like' ? (
                       <span
                         className={`font-semibold ${
@@ -1010,7 +1013,7 @@ export function AutoSuggestPopup({
                     )}
                   </p>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex flex-wrap items-center gap-1.5 max-w-full min-w-0">
                     {onLike && (
                       <button
                         type="button"
