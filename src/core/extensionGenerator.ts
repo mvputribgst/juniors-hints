@@ -2403,34 +2403,22 @@ function computeCompactSyncSignature(compact) {
   ]);
 }
 
-async function verifySyncTokenWithServer(overrideEndpoint, overrideToken) {
+async function pingLogSyncServer(overrideEndpoint) {
   const endpoint = await resolveEndpoint(overrideEndpoint);
-  const verifyUrl = deriveLogApiUrl(endpoint, '/api/logs/verify-token');
-  if (!verifyUrl) {
+  const pingUrl = deriveLogApiUrl(endpoint, '/api/logs/ping');
+  if (!pingUrl) {
     return { ok: false, status: 'invalid_url', message: 'URL server tidak valid.' };
-  }
-  let token = typeof overrideToken === 'string' ? overrideToken.trim() : '';
-  if (!token && typeof chrome !== 'undefined' && chrome.storage && chrome.storage.sync) {
-    const syncData = await chrome.storage.sync.get({ syncToken: '' });
-    token = typeof syncData.syncToken === 'string' ? syncData.syncToken.trim() : '';
-  }
-  if (!token) {
-    return {
-      ok: false,
-      status: 'missing_token',
-      message: 'Token rahasia sinkronisasi belum diisi. Buat token di aplikasi web Junior\\'s Hints.',
-    };
   }
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
   try {
-    const res = await fetch(verifyUrl, {
+    const res = await fetch(pingUrl, {
       method: 'POST',
       credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
-        'X-Sync-Token': token,
+        'X-Juniors-Client': 'juniors-hints-ext',
       },
       body: '{}',
       signal: controller.signal,
@@ -2440,7 +2428,7 @@ async function verifySyncTokenWithServer(overrideEndpoint, overrideToken) {
       return {
         ok: false,
         status: 'auth_redirect',
-        message: 'Server meminta login pratinjau dulu (buka URL server di browser lalu coba lagi).',
+        message: 'Server meminta sesi pratinjau dulu (buka URL server di browser lalu coba lagi).',
       };
     }
     const data = await res.json();
@@ -2448,15 +2436,13 @@ async function verifySyncTokenWithServer(overrideEndpoint, overrideToken) {
       return {
         ok: false,
         status: (data && data.errorCode) || 'http_' + res.status,
-        message: (data && data.error) || 'Token tidak valid atau ditolak server (' + res.status + ').',
+        message: (data && data.error) || 'Server log menolak koneksi (' + res.status + ').',
       };
     }
     return {
       ok: true,
       status: 'ok',
-      label: data.label || '',
-      tokenPrefix: data.tokenPrefix || '',
-      message: 'Token valid (' + (data.label || data.tokenPrefix || 'Aktif') + '). Siap sinkronisasi!',
+      message: 'Koneksi server log aktif! Ekstensi siap mengunggah log ringkas otomatis.',
     };
   } catch (err) {
     return {
@@ -2480,23 +2466,12 @@ async function uploadPendingLogsBatch(options) {
 
   const syncPrefs = await chrome.storage.sync.get({
     autoUploadLogs: true,
-    syncToken: '',
     deviceLabel: '',
     apiEndpoint: DEFAULT_API_ENDPOINT,
   });
 
   if (!force && syncPrefs.autoUploadLogs === false) {
     return { ok: true, skipped: true, reason: 'disabled', message: 'Upload log otomatis sedang dimatikan.' };
-  }
-
-  const token = typeof syncPrefs.syncToken === 'string' ? syncPrefs.syncToken.trim() : '';
-  if (!token) {
-    return {
-      ok: false,
-      skipped: true,
-      reason: 'missing_token',
-      message: 'Token rahasia sinkronisasi belum diisi. Tempel token dari aplikasi web agar log bisa diunggah.',
-    };
   }
 
   const endpoint = await resolveEndpoint(syncPrefs.apiEndpoint);
@@ -2557,7 +2532,7 @@ async function uploadPendingLogsBatch(options) {
           credentials: 'include',
           headers: {
             'Content-Type': 'application/json',
-            'X-Sync-Token': token,
+            'X-Juniors-Client': 'juniors-hints-ext',
           },
           body: JSON.stringify({
             deviceId,
@@ -2659,14 +2634,14 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage)
         });
       return true;
     }
-    if (message.type === 'TEST_SYNC_TOKEN') {
-      verifySyncTokenWithServer(message.apiEndpoint, message.syncToken)
+    if (message.type === 'TEST_LOG_SYNC_SERVER') {
+      pingLogSyncServer(message.apiEndpoint)
         .then(sendResponse)
         .catch((err) => {
           sendResponse({
             ok: false,
             status: 'network_error',
-            message: 'Gagal memverifikasi token: ' + (err && err.message ? err.message : String(err)),
+            message: 'Gagal menghubungi server log: ' + (err && err.message ? err.message : String(err)),
           });
         });
       return true;
@@ -8868,14 +8843,7 @@ function buildPopupHtml(): string {
       </section>
 
       <details class="panel">
-        <summary class="label summary-toggle">Sinkronisasi Log Pribadi (Token)</summary>
-        <input
-          id="sync-token"
-          type="password"
-          autocomplete="off"
-          placeholder="Tempel token rahasia (jh_sync_...)"
-          aria-label="Token rahasia sinkronisasi log"
-        />
+        <summary class="label summary-toggle">Sinkronisasi Log Otomatis (Opsional)</summary>
         <input
           id="sync-device-label"
           type="text"
@@ -8884,11 +8852,11 @@ function buildPopupHtml(): string {
           aria-label="Nama perangkat opsional"
         />
         <div class="btn-row">
-          <button type="button" id="sync-save" class="btn-primary">Simpan</button>
-          <button type="button" id="sync-test" class="btn-secondary">Tes</button>
+          <button type="button" id="sync-save" class="btn-primary">Simpan Nama</button>
+          <button type="button" id="sync-test" class="btn-secondary">Tes Koneksi</button>
           <button type="button" id="sync-now" class="btn-secondary">Sinkronkan</button>
         </div>
-        <p id="sync-status-msg" class="hint">Hanya log teks ringkas (jawaban benar &amp; salah, tanpa screenshot) yang diunggah.</p>
+        <p id="sync-status-msg" class="hint">Aktif otomatis tanpa token (bisa dimatikan lewat centang di atas). Hanya teks ringkas (jawaban benar &amp; salah, versi ekstensi, ID acak — tanpa screenshot &amp; akun pribadi).</p>
       </details>
 
       <details class="panel">
@@ -9149,7 +9117,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const aiEndpointSave = document.getElementById('ai-endpoint-save');
   const aiEndpointReset = document.getElementById('ai-endpoint-reset');
   const aiEndpointMsg = document.getElementById('ai-endpoint-msg');
-  const syncTokenInput = document.getElementById('sync-token');
   const syncDeviceLabelInput = document.getElementById('sync-device-label');
   const syncSaveBtn = document.getElementById('sync-save');
   const syncTestBtn = document.getElementById('sync-test');
@@ -9267,7 +9234,6 @@ document.addEventListener('DOMContentLoaded', () => {
         aiFallback: true,
         autoLearn: true,
         autoUploadLogs: true,
-        syncToken: '',
         deviceLabel: '',
         captureScreenshotOnDislike: true,
         studyModeAutoCollapse: false,
@@ -9285,9 +9251,6 @@ document.addEventListener('DOMContentLoaded', () => {
         toggleAi.checked = Boolean(res.aiFallback);
         toggleAutoLearn.checked = res.autoLearn !== false;
         if (toggleAutoUpload) toggleAutoUpload.checked = res.autoUploadLogs !== false;
-        if (syncTokenInput) {
-          syncTokenInput.value = typeof res.syncToken === 'string' ? res.syncToken : '';
-        }
         if (syncDeviceLabelInput) {
           syncDeviceLabelInput.value = typeof res.deviceLabel === 'string' ? res.deviceLabel : '';
         }
@@ -9360,27 +9323,25 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   if (syncSaveBtn) {
     syncSaveBtn.addEventListener('click', () => {
-      const tokenVal = syncTokenInput ? syncTokenInput.value.trim().slice(0, 160) : '';
       const labelVal = syncDeviceLabelInput ? syncDeviceLabelInput.value.trim().slice(0, 64) : '';
-      saveSync({ syncToken: tokenVal, deviceLabel: labelVal });
+      saveSync({ deviceLabel: labelVal });
       if (syncStatusMsg) {
-        syncStatusMsg.textContent = tokenVal
-          ? 'Token pribadi & nama perangkat tersimpan.'
-          : 'Token dikosongkan. Upload log tidak akan berjalan sampai token diisi.';
+        syncStatusMsg.textContent = labelVal
+          ? 'Nama perangkat tersimpan (' + labelVal + ').'
+          : 'Nama perangkat dikosongkan (memakai ID perangkat acak).';
       }
     });
   }
   if (syncTestBtn) {
     syncTestBtn.addEventListener('click', () => {
-      const tokenVal = syncTokenInput ? syncTokenInput.value.trim() : '';
-      if (syncStatusMsg) syncStatusMsg.textContent = 'Memverifikasi token ke server…';
+      if (syncStatusMsg) syncStatusMsg.textContent = 'Menguji koneksi ke server log…';
       if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
         chrome.runtime.sendMessage(
-          { type: 'TEST_SYNC_TOKEN', apiEndpoint: currentEndpoint, syncToken: tokenVal },
+          { type: 'TEST_LOG_SYNC_SERVER', apiEndpoint: currentEndpoint },
           (resp) => {
             if (syncStatusMsg) {
               syncStatusMsg.textContent =
-                (resp && resp.message) || 'Gagal memverifikasi token sinkronisasi.';
+                (resp && resp.message) || 'Gagal menghubungi server sinkronisasi.';
             }
           }
         );
@@ -9389,9 +9350,8 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   if (syncNowBtn) {
     syncNowBtn.addEventListener('click', () => {
-      const tokenVal = syncTokenInput ? syncTokenInput.value.trim().slice(0, 160) : '';
       const labelVal = syncDeviceLabelInput ? syncDeviceLabelInput.value.trim().slice(0, 64) : '';
-      saveSync({ syncToken: tokenVal, deviceLabel: labelVal });
+      saveSync({ deviceLabel: labelVal });
       if (syncStatusMsg) syncStatusMsg.textContent = 'Menyinkronkan log ringkas…';
       if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
         chrome.runtime.sendMessage({ type: 'SYNC_LOGS_NOW' }, (resp) => {
@@ -9880,35 +9840,24 @@ function buildOptionsHtml(): string {
 
       <section class="card">
         <div class="card-head">
-          <h2>Sinkronisasi Log Otomatis (Token Rahasia Pribadi)</h2>
+          <h2>Sinkronisasi Log Otomatis (Tanpa Token · Bisa Dimatikan)</h2>
           <span id="opt-sync-device-id" class="hint"></span>
         </div>
         <p class="hint">
-          Saat aktif (bawaan menyala), ekstensi otomatis mengirim <strong>data teks ringkas</strong> (jawaban benar maupun salah, koreksi, versi ekstensi, dan ID perangkat — <strong>tanpa screenshot</strong>) ke server pribadi Anda. Buat token rahasia di aplikasi web Junior's Hints, lalu tempel di sini agar hanya perangkat Anda yang dapat mengirim log.
+          Secara bawaan menyala agar semua perangkat dapat ikut membantu menyempurnakan akurasi Junior's Hints tanpa perlu login atau menempel token. Hanya <strong>data teks ringkas</strong> (jawaban benar &amp; salah, koreksi, versi ekstensi, dan ID perangkat acak — <strong>tanpa screenshot</strong> dan tanpa akun pribadi) yang diunggah. Anda dapat mematikannya kapan saja lewat centang <strong>Upload Log Ringkas Otomatis</strong> di atas.
         </p>
-        <div class="grid">
-          <div class="field">
-            <label class="label" for="opt-sync-token">Token Rahasia Pribadi</label>
-            <input
-              id="opt-sync-token"
-              type="password"
-              autocomplete="off"
-              placeholder="Tempel token rahasia (jh_sync_...)"
-            />
-          </div>
-          <div class="field">
-            <label class="label" for="opt-sync-device-label">Nama Perangkat (opsional)</label>
-            <input
-              id="opt-sync-device-label"
-              type="text"
-              maxlength="64"
-              placeholder="Contoh: Laptop Kerja, PC Rumah"
-            />
-          </div>
+        <div class="field">
+          <label class="label" for="opt-sync-device-label">Nama Perangkat (opsional)</label>
+          <input
+            id="opt-sync-device-label"
+            type="text"
+            maxlength="64"
+            placeholder="Contoh: Laptop Kerja, PC Rumah"
+          />
         </div>
         <div class="btn-row">
-          <button type="button" id="opt-sync-save" class="btn-primary">Simpan Token</button>
-          <button type="button" id="opt-sync-test" class="btn-secondary">Tes Token</button>
+          <button type="button" id="opt-sync-save" class="btn-primary">Simpan Nama</button>
+          <button type="button" id="opt-sync-test" class="btn-secondary">Tes Koneksi Log</button>
           <button type="button" id="opt-sync-now" class="btn-secondary">Sinkronkan Sekarang</button>
         </div>
         <p id="opt-sync-status" class="hint" role="status"></p>
@@ -10267,7 +10216,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const optScreenshot = document.getElementById('opt-screenshot');
   const optStudyMode = document.getElementById('opt-study-mode');
   const optAutoUpload = document.getElementById('opt-auto-upload');
-  const optSyncToken = document.getElementById('opt-sync-token');
   const optSyncDeviceLabel = document.getElementById('opt-sync-device-label');
   const optSyncDeviceId = document.getElementById('opt-sync-device-id');
   const optSyncSave = document.getElementById('opt-sync-save');
@@ -10770,7 +10718,6 @@ document.addEventListener('DOMContentLoaded', () => {
           aiFallback: true,
           autoLearn: true,
           autoUploadLogs: true,
-          syncToken: '',
           deviceLabel: '',
           captureScreenshotOnDislike: true,
           studyModeAutoCollapse: false,
@@ -10788,9 +10735,6 @@ document.addEventListener('DOMContentLoaded', () => {
           optAi.checked = Boolean(res.aiFallback);
           optAutoLearn.checked = res.autoLearn !== false;
           if (optAutoUpload) optAutoUpload.checked = res.autoUploadLogs !== false;
-          if (optSyncToken) {
-            optSyncToken.value = typeof res.syncToken === 'string' ? res.syncToken : '';
-          }
           if (optSyncDeviceLabel) {
             optSyncDeviceLabel.value = typeof res.deviceLabel === 'string' ? res.deviceLabel : '';
           }
@@ -10899,14 +10843,13 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   if (optSyncSave) {
     optSyncSave.addEventListener('click', () => {
-      const tokenVal = optSyncToken ? optSyncToken.value.trim().slice(0, 160) : '';
       const labelVal = optSyncDeviceLabel ? optSyncDeviceLabel.value.trim().slice(0, 64) : '';
       ensureHostPermissionForEndpoint(optEndpoint.value.trim() || currentEndpoint).then(() => {
-        saveSync({ syncToken: tokenVal, deviceLabel: labelVal });
+        saveSync({ deviceLabel: labelVal });
         if (optSyncStatus) {
-          optSyncStatus.textContent = tokenVal
-            ? 'Token rahasia & nama perangkat tersimpan.'
-            : 'Token dikosongkan. Sinkronisasi otomatis dijeda sampai token diisi.';
+          optSyncStatus.textContent = labelVal
+            ? 'Nama perangkat tersimpan (' + labelVal + ').'
+            : 'Nama perangkat dikosongkan (memakai ID perangkat acak).';
           optSyncStatus.style.color = '#0369a1';
         }
         setStatus('Pengaturan sinkronisasi log disimpan.');
@@ -10915,20 +10858,19 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   if (optSyncTest) {
     optSyncTest.addEventListener('click', () => {
-      const tokenVal = optSyncToken ? optSyncToken.value.trim() : '';
       const candidate = optEndpoint.value.trim() || currentEndpoint;
       if (optSyncStatus) {
-        optSyncStatus.textContent = 'Memverifikasi token ke server…';
+        optSyncStatus.textContent = 'Menguji koneksi ke server log…';
         optSyncStatus.style.color = '#475569';
       }
       ensureHostPermissionForEndpoint(candidate).then(() => {
         if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
           chrome.runtime.sendMessage(
-            { type: 'TEST_SYNC_TOKEN', apiEndpoint: candidate, syncToken: tokenVal },
+            { type: 'TEST_LOG_SYNC_SERVER', apiEndpoint: candidate },
             (resp) => {
               if (optSyncStatus) {
                 optSyncStatus.textContent =
-                  (resp && resp.message) || 'Gagal memverifikasi token sinkronisasi.';
+                  (resp && resp.message) || 'Gagal menghubungi server sinkronisasi.';
                 optSyncStatus.style.color = resp && resp.ok ? '#047857' : '#b45309';
               }
             }
@@ -10939,10 +10881,9 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   if (optSyncNow) {
     optSyncNow.addEventListener('click', () => {
-      const tokenVal = optSyncToken ? optSyncToken.value.trim().slice(0, 160) : '';
       const labelVal = optSyncDeviceLabel ? optSyncDeviceLabel.value.trim().slice(0, 64) : '';
       const candidate = optEndpoint.value.trim() || currentEndpoint;
-      saveSync({ syncToken: tokenVal, deviceLabel: labelVal });
+      saveSync({ deviceLabel: labelVal });
       if (optSyncStatus) {
         optSyncStatus.textContent = 'Mengunggah log ringkas (tanpa screenshot)…';
         optSyncStatus.style.color = '#475569';

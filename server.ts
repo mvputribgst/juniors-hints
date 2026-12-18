@@ -17,6 +17,7 @@ import { validateLogUploadBatch } from './src/core/logSyncPayload.ts';
 import {
   bootstrapFirstServerToken,
   createSyncToken,
+  getOrCreateServerOwner,
   getSyncBootstrapStatus,
   listSyncTokens,
   queryUserLearningLogs,
@@ -32,9 +33,10 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-// Lightweight per-IP rate limiter for /api/solve (60 requests / minute) and /api/logs/* (120 requests / minute)
+// Lightweight per-IP & per-device rate limiters to prevent spam on /api/solve and /api/logs/*
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();
 const logSyncRateBuckets = new Map<string, { count: number; resetAt: number }>();
+const logUploadVolumeBuckets = new Map<string, { count: number; resetAt: number }>();
 
 function checkRateLimit(ip: string): boolean {
   const now = Date.now();
@@ -50,17 +52,55 @@ function checkRateLimit(ip: string): boolean {
   return true;
 }
 
-function checkLogSyncRateLimit(ip: string): boolean {
+function checkLogSyncRateLimit(ip: string, maxPerMin = 60): boolean {
   const now = Date.now();
   const bucket = logSyncRateBuckets.get(ip);
   if (!bucket || now > bucket.resetAt) {
     logSyncRateBuckets.set(ip, { count: 1, resetAt: now + 60_000 });
     return true;
   }
-  if (bucket.count >= 120) {
+  if (bucket.count >= maxPerMin) {
     return false;
   }
   bucket.count += 1;
+  return true;
+}
+
+function checkHourlyLogVolumeQuota(key: string, incomingCount: number, maxPerHour: number): boolean {
+  const now = Date.now();
+  const bucket = logUploadVolumeBuckets.get(key);
+  if (!bucket || now > bucket.resetAt) {
+    if (incomingCount > maxPerHour) return false;
+    logUploadVolumeBuckets.set(key, { count: incomingCount, resetAt: now + 60 * 60_000 });
+    return true;
+  }
+  if (bucket.count + incomingCount > maxPerHour) {
+    return false;
+  }
+  bucket.count += incomingCount;
+  return true;
+}
+
+function isTrustedExtensionUploadRequest(req: express.Request): boolean {
+  const clientHeader = String(req.headers['x-juniors-client'] || '').trim();
+  if (clientHeader !== 'juniors-hints-ext') {
+    return false;
+  }
+  const origin = req.headers.origin;
+  // Browser requests carry Origin: enforce extension/Duolingo/same-host origins
+  if (origin) {
+    if (isAllowedExtensionOrigin(origin)) return true;
+    try {
+      const parsedOrigin = new URL(origin);
+      const reqHost = String(req.headers.host || '').split(':')[0];
+      if (parsedOrigin.hostname === 'localhost' || parsedOrigin.hostname === '127.0.0.1' || parsedOrigin.hostname === reqHost) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  }
   return true;
 }
 
@@ -166,7 +206,7 @@ async function startServer() {
       res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Sync-Token');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Sync-Token, X-Juniors-Client');
     }
     if (req.method === 'OPTIONS') {
       res.status(204).end();
@@ -377,7 +417,7 @@ async function startServer() {
     }
   });
 
-  // --- Private Sync Token-protected routes called directly by the browser extension ---
+  // --- Extension write-only log upload & ping (zero-config default opt-out, anti-spam guarded) ---
   app.post('/api/logs/verify-token', requireSyncToken, (req: SyncTokenRequest, res) => {
     const verified = req.syncAuth!;
     res.json({
@@ -388,18 +428,104 @@ async function startServer() {
     });
   });
 
-  app.post('/api/logs/upload', requireSyncToken, async (req: SyncTokenRequest, res) => {
+  app.post('/api/logs/ping', async (req, res) => {
+    const clientIp = req.ip || 'unknown';
+    if (!checkLogSyncRateLimit(clientIp, 30)) {
+      res.status(429).json({
+        errorCode: 'rate_limited',
+        error: 'Terlalu banyak permintaan uji koneksi. Coba lagi sebentar lagi.',
+      });
+      return;
+    }
+    if (!isTrustedExtensionUploadRequest(req)) {
+      res.status(403).json({
+        errorCode: 'untrusted_client',
+        error: 'Permintaan hanya diterima dari ekstensi Junior\'s Hints.',
+      });
+      return;
+    }
     try {
-      const validated = validateLogUploadBatch(req.body);
-      if (!validated.ok) {
-        res.status(400).json({
-          errorCode: 'invalid_payload',
-          error: validated.error,
+      await getOrCreateServerOwner();
+      res.json({
+        ok: true,
+        serverVersion: APP_VERSION,
+        message: 'Koneksi sinkronisasi log aktif dan siap menerima log ringkas.',
+      });
+    } catch (err) {
+      res.status(500).json({
+        errorCode: 'ping_failed',
+        error: err instanceof Error ? err.message : 'Server sinkronisasi sedang tidak tersedia.',
+      });
+    }
+  });
+
+  app.post('/api/logs/upload', async (req, res) => {
+    const clientIp = req.ip || 'unknown';
+    if (!checkLogSyncRateLimit(clientIp, 30)) {
+      res.status(429).json({
+        errorCode: 'rate_limited',
+        error: 'Terlalu banyak permintaan upload log. Akan dicoba ulang otomatis nanti.',
+      });
+      return;
+    }
+
+    // Allow either a valid private sync token OR a verified extension client request
+    const rawToken = extractPrivateSyncToken(req);
+    let targetUserId: number | null = null;
+    if (rawToken) {
+      try {
+        const verified = await verifySyncToken(rawToken);
+        if (verified) {
+          targetUserId = verified.userId;
+        }
+      } catch {
+        // fall through to extension check
+      }
+    }
+
+    if (targetUserId === null) {
+      if (!isTrustedExtensionUploadRequest(req)) {
+        res.status(403).json({
+          errorCode: 'untrusted_client',
+          error: 'Unggah log hanya diterima dari ekstensi Junior\'s Hints.',
         });
         return;
       }
+      try {
+        const owner = await getOrCreateServerOwner();
+        targetUserId = owner.id;
+      } catch (err) {
+        res.status(500).json({
+          errorCode: 'upload_failed',
+          error: err instanceof Error ? err.message : 'Gagal menyiapkan penyimpanan log.',
+        });
+        return;
+      }
+    }
 
-      const saved = await upsertLearningLogsBatch(req.syncAuth!.userId, validated.data);
+    const validated = validateLogUploadBatch(req.body);
+    if (!validated.ok) {
+      res.status(400).json({
+        errorCode: 'invalid_payload',
+        error: validated.error,
+      });
+      return;
+    }
+
+    // Anti-spam hourly quotas per IP (400 logs/hour) and per device (250 logs/hour)
+    if (
+      !checkHourlyLogVolumeQuota(`ip:${clientIp}`, validated.data.logs.length, 400) ||
+      !checkHourlyLogVolumeQuota(`dev:${validated.data.deviceId}`, validated.data.logs.length, 250)
+    ) {
+      res.status(429).json({
+        errorCode: 'quota_exceeded',
+        error: 'Batas unggah log sementara tercapai. Akan dicoba otomatis nanti.',
+      });
+      return;
+    }
+
+    try {
+      const saved = await upsertLearningLogsBatch(targetUserId, validated.data);
       res.json({
         ok: true,
         accepted: saved.accepted,

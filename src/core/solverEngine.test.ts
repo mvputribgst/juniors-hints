@@ -1919,7 +1919,7 @@ test('v2.5.0 Cloud SQL compact log sync: strips screenshots, preserves mixed ver
   });
   assert.equal(missingDevice.ok, false);
 
-  // 4. Generated extension bundle includes opt-in auto-upload (default ON), token auth, deviceId, and never exports syncToken in backup JSON
+  // 4. Generated extension bundle enables zero-config default opt-out auto-upload (no user token required), sends X-Juniors-Client header, and never leaks secrets in backups
   const files = getExtensionSourceFiles('https://juniors-hints.ai.studio');
   const byPath = new Map(files.map((f) => [f.path, f.content]));
   const bgJs = byPath.get('background.js') || '';
@@ -1930,16 +1930,18 @@ test('v2.5.0 Cloud SQL compact log sync: strips screenshots, preserves mixed ver
   const optionsJs = byPath.get('options.js') || '';
 
   assert.ok(bgJs.includes('/api/logs/upload'));
-  assert.ok(bgJs.includes('/api/logs/verify-token'));
-  assert.ok(bgJs.includes('X-Sync-Token'));
+  assert.ok(bgJs.includes('/api/logs/ping'));
+  assert.ok(bgJs.includes('X-Juniors-Client'));
+  assert.ok(bgJs.includes('juniors-hints-ext'));
   assert.ok(bgJs.includes('getOrCreateDeviceId'));
   assert.ok(bgJs.includes('buildCompactLogForUpload'));
+  assert.equal(bgJs.includes("reason: 'missing_token'"), false);
   assert.ok(contentJs.includes('autoUploadLogs: true'));
   assert.ok(contentJs.includes('notifyBackgroundLogSync'));
   assert.ok(popupHtml.includes('id="toggle-auto-upload" checked'));
-  assert.ok(popupHtml.includes('id="sync-token"'));
+  assert.equal(popupHtml.includes('id="sync-token"'), false);
   assert.ok(optionsHtml.includes('id="opt-auto-upload" checked'));
-  assert.ok(optionsHtml.includes('id="opt-sync-token"'));
+  assert.equal(optionsHtml.includes('id="opt-sync-token"'), false);
 
   // Verify backup export payload in popup.js and options.js never leaks syncToken
   const popupExportMatch = popupJs.match(/backupExport\.addEventListener[\s\S]{0,1400}/);

@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-18
+
+### Changed
+- Enabled zero-config automatic compact log upload by default for all installed extensions (with a simple opt-out checkbox in Popup and Options), removing the requirement for end users to paste a secret token into the browser extension.
+- Kept the server's private secret token strictly for owner-only log viewing and token management in the web dashboard (`GET /api/logs/cloud`, `/api/sync/tokens`).
+
+### Added
+- `POST /api/logs/ping` endpoint and extension **Tes Koneksi Log** check for verifying log server connectivity without exposing private tokens.
+- Per-device `client_log_id` namespacing (`deviceId:clientLogId`) in Cloud SQL so logs from different users and devices never overwrite each other while preserving idempotent per-device updates.
+
+### Security
+- Protected write-only extension log ingestion (`POST /api/logs/upload`, `POST /api/logs/ping`) with required `X-Juniors-Client: juniors-hints-ext` client header, strict extension/Duolingo/same-host origin validation, per-IP request rate limiting (30 req/min), hourly log volume caps (400 logs/hr per IP, 250 logs/hr per device), 128 KB payload limit, and server-side screenshot stripping.
+
 ## [2.5.1] - 2026-12-18
 
 ### Changed

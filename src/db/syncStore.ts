@@ -332,44 +332,49 @@ export async function upsertLearningLogsBatch(
 ): Promise<{ accepted: number; syncedClientLogIds: string[] }> {
   try {
     const now = new Date();
-    const values = batch.logs.map((item) => ({
-      userId,
-      clientLogId: item.clientLogId,
-      deviceId: batch.deviceId,
-      deviceLabel: batch.deviceLabel,
-      extensionVersion: item.extensionVersion,
-      uploaderVersion: batch.uploaderVersion,
-      recordedAt: new Date(item.recordedAt),
-      uploadedAt: now,
-      vote: item.vote,
-      captureMode: item.captureMode,
-      popupCollapsed: item.popupCollapsed,
-      passiveOutcome: item.passiveOutcome,
-      learnedToDictionary: item.learnedToDictionary,
-      attemptNumber: item.attemptNumber,
-      gaveUp: item.gaveUp,
-      challengeType: item.challengeType,
-      directionMode: item.directionMode,
-      resolvedDirection: item.resolvedDirection,
-      promptText: item.promptText,
-      suggestedAnswer: item.suggestedAnswer,
-      duolingoOfficialAnswer: item.duolingoOfficialAnswer,
-      userSubmittedAnswer: item.userSubmittedAnswer,
-      userCorrectAnswer: item.userCorrectAnswer,
-      duolingoVerdict: item.duolingoVerdict,
-      source: item.source,
-      aiStatus: item.aiStatus,
-      confidenceLevel: item.confidenceLevel,
-      failureCategory: item.failureCategory,
-      choiceIndex: item.choiceIndex,
-      blankTemplate: item.blankTemplate,
-      rejectedAnswersJson: item.rejectedAnswers.length ? JSON.stringify(item.rejectedAnswers) : null,
-      choicesJson: item.choices.length ? JSON.stringify(item.choices) : null,
-      wordBankJson: item.wordBank.length ? JSON.stringify(item.wordBank) : null,
-      storyContextJson: item.storyContext.length ? JSON.stringify(item.storyContext) : null,
-      rawCandidatesJson: item.rawCandidates.length ? JSON.stringify(item.rawCandidates) : null,
-      domSummary: item.domSummary,
-    }));
+    const values = batch.logs.map((item) => {
+      const scopedClientLogId = item.clientLogId.startsWith(`${batch.deviceId}:`)
+        ? item.clientLogId
+        : `${batch.deviceId}:${item.clientLogId}`.slice(0, 180);
+      return {
+        userId,
+        clientLogId: scopedClientLogId,
+        deviceId: batch.deviceId,
+        deviceLabel: batch.deviceLabel,
+        extensionVersion: item.extensionVersion,
+        uploaderVersion: batch.uploaderVersion,
+        recordedAt: new Date(item.recordedAt),
+        uploadedAt: now,
+        vote: item.vote,
+        captureMode: item.captureMode,
+        popupCollapsed: item.popupCollapsed,
+        passiveOutcome: item.passiveOutcome,
+        learnedToDictionary: item.learnedToDictionary,
+        attemptNumber: item.attemptNumber,
+        gaveUp: item.gaveUp,
+        challengeType: item.challengeType,
+        directionMode: item.directionMode,
+        resolvedDirection: item.resolvedDirection,
+        promptText: item.promptText,
+        suggestedAnswer: item.suggestedAnswer,
+        duolingoOfficialAnswer: item.duolingoOfficialAnswer,
+        userSubmittedAnswer: item.userSubmittedAnswer,
+        userCorrectAnswer: item.userCorrectAnswer,
+        duolingoVerdict: item.duolingoVerdict,
+        source: item.source,
+        aiStatus: item.aiStatus,
+        confidenceLevel: item.confidenceLevel,
+        failureCategory: item.failureCategory,
+        choiceIndex: item.choiceIndex,
+        blankTemplate: item.blankTemplate,
+        rejectedAnswersJson: item.rejectedAnswers.length ? JSON.stringify(item.rejectedAnswers) : null,
+        choicesJson: item.choices.length ? JSON.stringify(item.choices) : null,
+        wordBankJson: item.wordBank.length ? JSON.stringify(item.wordBank) : null,
+        storyContextJson: item.storyContext.length ? JSON.stringify(item.storyContext) : null,
+        rawCandidatesJson: item.rawCandidates.length ? JSON.stringify(item.rawCandidates) : null,
+        domSummary: item.domSummary,
+      };
+    });
 
     await db
       .insert(learningLogs)
@@ -404,7 +409,7 @@ export async function upsertLearningLogsBatch(
 
     return {
       accepted: values.length,
-      syncedClientLogIds: values.map((v) => v.clientLogId),
+      syncedClientLogIds: batch.logs.map((v) => v.clientLogId),
     };
   } catch (error) {
     console.error('[syncStore] upsertLearningLogsBatch failed:', error);

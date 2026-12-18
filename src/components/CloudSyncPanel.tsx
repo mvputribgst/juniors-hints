@@ -328,7 +328,7 @@ export function CloudSyncPanel({ onCopied }: CloudSyncPanelProps) {
             </h2>
           </div>
           <p className="text-xs text-slate-600 max-w-2xl leading-relaxed">
-            Tanpa login Google. Ekstensi di semua perangkat otomatis mengunggah log teks ringkas (jawaban benar &amp; salah, versi ekstensi, dan ID perangkat — tanpa screenshot berat) memakai token rahasia server.
+            Semua ekstensi yang terpasang otomatis mengunggah log teks ringkas secara bawaan (bisa dimatikan/opt-out di pengaturan ekstensi, tanpa login &amp; tanpa perlu menempel token). Token rahasia server di sini khusus untuk pemilik membuka dan mempelajari log yang masuk.
           </p>
         </div>
 
@@ -373,7 +373,7 @@ export function CloudSyncPanel({ onCopied }: CloudSyncPanelProps) {
               <p className="text-xs text-sky-900/90 leading-relaxed">
                 Klik tombol di bawah untuk membuat token rahasia acak di server (atau atur variabel{' '}
                 <code className="px-1 py-0.5 bg-white/80 rounded font-mono text-[11px]">LOG_SYNC_TOKEN</code>{' '}
-                di panel Secrets). Tempel token ke <strong>Pengaturan Ekstensi</strong> agar semua perangkat langsung mengunggah log secara otomatis.
+                di panel Secrets). Pengguna ekstensi tidak perlu menempel token — token ini khusus untuk Anda membuka dan meninjau log di dashboard ini.
               </p>
             </div>
             <button
@@ -414,7 +414,7 @@ export function CloudSyncPanel({ onCopied }: CloudSyncPanelProps) {
               </button>
             </div>
             <p className="text-[11px] text-slate-500">
-              Token yang sama digunakan di <strong>Pengaturan Ekstensi → Token Rahasia Pribadi</strong> agar hanya perangkat Anda yang dapat mengunggah dan melihat log.
+              Pengguna ekstensi langsung mengirim log secara otomatis tanpa perlu menempel token (bisa dimatikan lewat opt-out). Token ini hanya digunakan pemilik untuk membuka log di dashboard web.
             </p>
           </form>
         )
@@ -477,7 +477,7 @@ export function CloudSyncPanel({ onCopied }: CloudSyncPanelProps) {
                   </button>
                 </div>
                 <p className="text-[11px] text-emerald-800">
-                  Tempel token ini di <strong>Pengaturan Ekstensi → Sinkronisasi Log Otomatis</strong>. Token yang sama bisa dipakai di semua perangkat Anda.
+                  Simpan token ini di tempat aman khusus untuk Anda membuka dashboard log ini. Pengguna ekstensi tidak perlu memasukkan token apa pun.
                 </p>
               </div>
             )}
@@ -616,7 +616,7 @@ export function CloudSyncPanel({ onCopied }: CloudSyncPanelProps) {
 
               {logs.length === 0 ? (
                 <div className="px-4 py-4 bg-slate-50 border border-dashed border-slate-200 rounded-lg text-xs text-slate-500">
-                  Belum ada log yang cocok dengan filter ini. Setelah token ditempel di Pengaturan Ekstensi dan Anda mengerjakan soal di Duolingo, log ringkas akan masuk otomatis di sini.
+                  Belum ada log yang cocok dengan filter ini. Begitu pengguna mengerjakan soal di Duolingo dengan upload otomatis menyala (bawaan aktif), log ringkas akan masuk otomatis di sini.
                 </div>
               ) : (
                 <div className="border-t border-slate-100 pt-3 space-y-2 max-h-80 overflow-y-auto">
