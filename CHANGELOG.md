@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.1] - 2026-12-18
+
+### Changed
+- Removed Google Sign-In requirement for log synchronization and web log inspection; authentication now uses a direct server-managed private secret token (`LOG_SYNC_TOKEN` secret or one-time initialized server token stored as SHA-256 hash in Cloud SQL).
+- Updated the **Sinkronisasi Log Otomatis & Token Rahasia Server** web panel with one-click initial token creation, session-only token unlock, token rotation/revocation, and live multi-device/multi-version log filters.
+
+### Security
+- Added constant-time SHA-256 verification (`crypto.timingSafeEqual`) for `LOG_SYNC_TOKEN` and locked one-time token bootstrap (`409 Conflict`) once a server token is active.
+
+## [2.5.0] - 2026-12-18
+
+### Added
+- Cloud SQL (PostgreSQL) backend and Firebase Authentication for automatic compact log syncing across multiple devices and extension versions (`users`, `sync_tokens`, `learning_logs`).
+- Private Sync Token management API (`/api/sync/tokens`) and token-authenticated compact log upload endpoints (`/api/logs/verify-token`, `/api/logs/upload`, `/api/logs/cloud`) storing both correct and incorrect learning outcomes, per-record `extensionVersion`, `uploaderVersion`, and per-browser `deviceId` / `deviceLabel`.
+- Opt-in automatic compact log uploader in the Chromium extension (enabled by default, text-only with screenshots stripped), masked private token input, optional device label, **Tes Token**, and **Sinkronkan Sekarang** actions in both popup and options pages.
+- Web dashboard **Sinkronisasi Log Otomatis & Token Rahasia Pribadi** panel with Google Sign-In, one-time token creation & revocation, and synced log analytics filtered by extension version, device, and outcome (correct, incorrect, newly learned).
+
+### Security
+- Stored private sync tokens exclusively as SHA-256 hashes in PostgreSQL (plaintext shown once on creation) and excluded `syncToken` from exported JSON backup files.
+- Enforced server-side payload sanitization (stripping heavy screenshots), 128 KB compact batch limits, per-IP rate limiting, and strict extension/Duolingo CORS origins.
+
 ## [2.4.0] - 2026-12-18
 
 ### Added

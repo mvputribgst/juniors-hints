@@ -43,6 +43,13 @@ import {
   extractQuotedPromptFromInstruction,
 } from './languageDetector';
 import {
+  MAX_SYNC_BATCH_SIZE,
+  classifyLearningOutcome,
+  computeLogSyncSignature,
+  sanitizeCompactLogRecord,
+  validateLogUploadBatch,
+} from './logSyncPayload';
+import {
   alignWordBankToTiles,
   choicesLookLikePairedBlanks,
   cleanDuolingoChoiceText,
@@ -1782,6 +1789,165 @@ test('v2.4.0 versioned analysis logs, collapsed passive learning, and lightweigh
   assert.ok(optionsJs.includes("'juniors-hints-feedback-analysis-v' + ver + '.json'"));
   assert.ok(optionsJs.includes("'juniors-hints-feedback-full-v' + ver + '.json'"));
 });
+
+test('v2.5.0 Cloud SQL compact log sync: strips screenshots, preserves mixed versions & correct/incorrect outcomes, detects updates, and keeps syncToken out of backups', () => {
+  // 1. Batch validation preserves per-record extensionVersion alongside uploaderVersion and strips heavy screenshots
+  const rawBatch = {
+    deviceId: 'dev-laptop-001',
+    deviceLabel: 'Laptop Kerja',
+    uploaderVersion: '2.5.0',
+    logs: [
+      {
+        id: 'fb-old-correct',
+        timestamp: '2026-12-16T10:00:00.000Z',
+        extensionVersion: '2.4.0',
+        vote: 'like',
+        captureMode: 'passive_collapsed',
+        popupCollapsed: true,
+        passiveOutcome: 'eval_match',
+        learnedToDictionary: true,
+        duolingoVerdict: 'correct',
+        duolingoOfficialAnswer: 'Buongiorno',
+        userSubmittedAnswer: 'Buongiorno',
+        challengeType: 'translate_text',
+        directionMode: 'auto',
+        resolvedDirection: 'en-it',
+        promptText: 'Good morning',
+        suggestedAnswer: 'Buongiorno',
+        source: 'Kamus Lokal',
+        screenshotDataUrl: 'data:image/jpeg;base64,HUGE_FAKE_IMAGE_DATA',
+        screenshotMeta: { width: 1280, height: 720, sizeKB: 420 },
+      },
+      {
+        id: 'fb-new-mismatch',
+        timestamp: '2026-12-18T11:30:00.000Z',
+        extensionVersion: '2.5.0',
+        vote: 'dislike',
+        captureMode: 'manual',
+        popupCollapsed: false,
+        passiveOutcome: 'eval_mismatch',
+        learnedToDictionary: true,
+        duolingoVerdict: 'incorrect',
+        duolingoOfficialAnswer: 'a bank employee',
+        userCorrectAnswer: 'a bank employee',
+        challengeType: 'word_bank',
+        directionMode: 'auto',
+        resolvedDirection: 'it-en',
+        promptText: 'un bancario',
+        suggestedAnswer: 'a bank',
+        source: 'Glosarium Lokal',
+        failureCategory: 'translator_miss',
+        screenshotDataUrl: 'data:image/jpeg;base64,ANOTHER_HEAVY_IMAGE',
+      },
+      {
+        id: 'fb-legacy-no-version',
+        timestamp: '2026-12-01T08:00:00.000Z',
+        vote: 'dislike',
+        captureMode: 'passive_collapsed',
+        passiveOutcome: 'eval_missed',
+        challengeType: 'translate_text',
+        directionMode: 'auto',
+        resolvedDirection: 'en-it',
+        promptText: 'The train arrives late',
+        suggestedAnswer: '',
+        duolingoOfficialAnswer: 'Il treno arriva in ritardo',
+        source: 'Belum diketahui',
+      },
+    ],
+  };
+
+  const validated = validateLogUploadBatch(rawBatch);
+  assert.equal(validated.ok, true);
+  if (!validated.ok) return;
+
+  assert.equal(validated.data.deviceId, 'dev-laptop-001');
+  assert.equal(validated.data.deviceLabel, 'Laptop Kerja');
+  assert.equal(validated.data.uploaderVersion, '2.5.0');
+  assert.equal(validated.data.logs.length, 3);
+
+  // Per-record versions remain intact (even when uploaded together from a newer version)
+  assert.equal(validated.data.logs[0].extensionVersion, '2.4.0');
+  assert.equal(validated.data.logs[1].extensionVersion, '2.5.0');
+  assert.equal(validated.data.logs[2].extensionVersion, 'unknown');
+
+  // Heavy screenshot fields are completely absent from sanitized records
+  for (const log of validated.data.logs) {
+    assert.equal('screenshotDataUrl' in (log as unknown as Record<string, unknown>), false);
+    assert.equal('screenshotMeta' in (log as unknown as Record<string, unknown>), false);
+  }
+
+  // Both correct, incorrect, and missed outcomes are accurately classified
+  assert.equal(classifyLearningOutcome(validated.data.logs[0]), 'correct');
+  assert.equal(classifyLearningOutcome(validated.data.logs[1]), 'incorrect');
+  assert.equal(classifyLearningOutcome(validated.data.logs[2]), 'missed');
+
+  // 2. Sync signature detects updates (e.g., adding userCorrectAnswer) so updated logs re-upload idempotently
+  const beforeCorrection = sanitizeCompactLogRecord({
+    id: 'fb-sig-1',
+    extensionVersion: '2.5.0',
+    vote: 'dislike',
+    promptText: 'radiator',
+    suggestedAnswer: 'radiatore',
+  });
+  const afterCorrection = sanitizeCompactLogRecord({
+    id: 'fb-sig-1',
+    extensionVersion: '2.5.0',
+    vote: 'dislike',
+    promptText: 'radiator',
+    suggestedAnswer: 'radiatore',
+    userCorrectAnswer: 'termosifone',
+  });
+  assert.ok(beforeCorrection && afterCorrection);
+  assert.notEqual(
+    computeLogSyncSignature(beforeCorrection),
+    computeLogSyncSignature(afterCorrection)
+  );
+
+  // 3. Rejects oversized batches and missing deviceId
+  const tooMany = validateLogUploadBatch({
+    deviceId: 'dev-12345',
+    logs: Array.from({ length: MAX_SYNC_BATCH_SIZE + 1 }, (_, i) => ({
+      id: `log-${i}`,
+      promptText: 'Hello',
+    })),
+  });
+  assert.equal(tooMany.ok, false);
+
+  const missingDevice = validateLogUploadBatch({
+    deviceId: '',
+    logs: [{ id: 'log-1', promptText: 'Hello' }],
+  });
+  assert.equal(missingDevice.ok, false);
+
+  // 4. Generated extension bundle includes opt-in auto-upload (default ON), token auth, deviceId, and never exports syncToken in backup JSON
+  const files = getExtensionSourceFiles('https://juniors-hints.ai.studio');
+  const byPath = new Map(files.map((f) => [f.path, f.content]));
+  const bgJs = byPath.get('background.js') || '';
+  const contentJs = byPath.get('content.js') || '';
+  const popupHtml = byPath.get('popup.html') || '';
+  const popupJs = byPath.get('popup.js') || '';
+  const optionsHtml = byPath.get('options.html') || '';
+  const optionsJs = byPath.get('options.js') || '';
+
+  assert.ok(bgJs.includes('/api/logs/upload'));
+  assert.ok(bgJs.includes('/api/logs/verify-token'));
+  assert.ok(bgJs.includes('X-Sync-Token'));
+  assert.ok(bgJs.includes('getOrCreateDeviceId'));
+  assert.ok(bgJs.includes('buildCompactLogForUpload'));
+  assert.ok(contentJs.includes('autoUploadLogs: true'));
+  assert.ok(contentJs.includes('notifyBackgroundLogSync'));
+  assert.ok(popupHtml.includes('id="toggle-auto-upload" checked'));
+  assert.ok(popupHtml.includes('id="sync-token"'));
+  assert.ok(optionsHtml.includes('id="opt-auto-upload" checked'));
+  assert.ok(optionsHtml.includes('id="opt-sync-token"'));
+
+  // Verify backup export payload in popup.js and options.js never leaks syncToken
+  const popupExportMatch = popupJs.match(/backupExport\.addEventListener[\s\S]{0,1400}/);
+  const optionsExportMatch = optionsJs.match(/optExport\.addEventListener[\s\S]{0,1400}/);
+  assert.ok(popupExportMatch && !popupExportMatch[0].includes('syncToken'));
+  assert.ok(optionsExportMatch && !optionsExportMatch[0].includes('syncToken'));
+});
+
 
 
 

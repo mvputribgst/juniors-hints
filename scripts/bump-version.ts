@@ -27,6 +27,7 @@ const TRACKED_FILES = [
   'src/core/extensionIcons.ts',
   'src/core/feedbackStore.ts',
   'src/core/languageDetector.ts',
+  'src/core/logSyncPayload.ts',
   'src/core/popupLayout.ts',
   'src/core/solverEngine.ts',
   'src/core/zipBuilder.ts',

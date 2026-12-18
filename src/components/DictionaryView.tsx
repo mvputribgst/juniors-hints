@@ -31,6 +31,7 @@ import {
 } from '../core/feedbackStore';
 import { runReplayBenchmark } from '../core/replayBenchmark';
 import { copyTextToClipboard } from './AutoSuggestPopup';
+import { CloudSyncPanel } from './CloudSyncPanel';
 
 interface DictionaryViewProps {
   customEntries: LexiconEntry[];
@@ -207,6 +208,9 @@ export function DictionaryView({
           </p>
         </div>
       </div>
+
+      {/* Cloud Sync & Private Token Manager */}
+      <CloudSyncPanel onCopied={onCopied} />
 
       {/* Feedback Analytics & Export Panel */}
       <div

@@ -13,6 +13,18 @@ import {
   splitMultiBlankAnswerParts,
 } from './src/core/solverEngine.ts';
 import { APP_VERSION } from './src/core/version.ts';
+import { validateLogUploadBatch } from './src/core/logSyncPayload.ts';
+import {
+  bootstrapFirstServerToken,
+  createSyncToken,
+  getSyncBootstrapStatus,
+  listSyncTokens,
+  queryUserLearningLogs,
+  revokeSyncToken,
+  upsertLearningLogsBatch,
+  verifySyncToken,
+  type VerifiedSyncToken,
+} from './src/db/syncStore.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -20,8 +32,9 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-// Lightweight per-IP rate limiter for /api/solve (60 requests / minute)
+// Lightweight per-IP rate limiter for /api/solve (60 requests / minute) and /api/logs/* (120 requests / minute)
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+const logSyncRateBuckets = new Map<string, { count: number; resetAt: number }>();
 
 function checkRateLimit(ip: string): boolean {
   const now = Date.now();
@@ -35,6 +48,32 @@ function checkRateLimit(ip: string): boolean {
   }
   bucket.count += 1;
   return true;
+}
+
+function checkLogSyncRateLimit(ip: string): boolean {
+  const now = Date.now();
+  const bucket = logSyncRateBuckets.get(ip);
+  if (!bucket || now > bucket.resetAt) {
+    logSyncRateBuckets.set(ip, { count: 1, resetAt: now + 60_000 });
+    return true;
+  }
+  if (bucket.count >= 120) {
+    return false;
+  }
+  bucket.count += 1;
+  return true;
+}
+
+function extractPrivateSyncToken(req: express.Request): string {
+  const headerToken = req.headers['x-sync-token'];
+  if (typeof headerToken === 'string' && headerToken.trim()) {
+    return headerToken.trim();
+  }
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+    return authHeader.slice('Bearer '.length).trim();
+  }
+  return '';
 }
 
 // Lightweight in-memory LRU cache to conserve Gemini API quota across repeated prompts
@@ -118,7 +157,6 @@ const GEMINI_SOLVE_MODELS: Array<{ model: string; thinkingLevel: ThinkingLevel }
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '16kb' }));
 
   // Scoped CORS for Chrome/Brave extension running on duolingo.com
   app.use('/api', (req, res, next) => {
@@ -127,8 +165,8 @@ async function startServer() {
       res.setHeader('Access-Control-Allow-Origin', origin!);
       res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Sync-Token');
     }
     if (req.method === 'OPTIONS') {
       res.status(204).end();
@@ -137,6 +175,10 @@ async function startServer() {
     next();
   });
 
+  // Compact text-only batch log uploads allow up to 128kb (still blocks heavy screenshots)
+  app.use('/api/logs/upload', express.json({ limit: '128kb' }));
+  app.use(express.json({ limit: '16kb' }));
+
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
@@ -144,6 +186,232 @@ async function startServer() {
       aiReady: Boolean(createGeminiClient()),
       models: GEMINI_SOLVE_MODELS.map((m) => m.model),
     });
+  });
+
+  interface SyncTokenRequest extends express.Request {
+    syncAuth?: VerifiedSyncToken;
+  }
+
+  const requireSyncToken: express.RequestHandler = async (req: SyncTokenRequest, res, next) => {
+    const clientIp = req.ip || 'unknown';
+    if (!checkLogSyncRateLimit(clientIp)) {
+      res.status(429).json({
+        errorCode: 'rate_limited',
+        error: 'Terlalu banyak permintaan sinkronisasi. Coba lagi sebentar lagi.',
+      });
+      return;
+    }
+
+    const rawToken = extractPrivateSyncToken(req);
+    if (!rawToken) {
+      res.status(401).json({
+        errorCode: 'missing_token',
+        error: 'Token rahasia sinkronisasi diperlukan.',
+      });
+      return;
+    }
+
+    try {
+      const verified = await verifySyncToken(rawToken);
+      if (!verified) {
+        res.status(401).json({
+          errorCode: 'invalid_token',
+          error: 'Token rahasia tidak valid atau sudah dicabut.',
+        });
+        return;
+      }
+      req.syncAuth = verified;
+      next();
+    } catch (err) {
+      res.status(500).json({
+        errorCode: 'verify_failed',
+        error: err instanceof Error ? err.message : 'Gagal memverifikasi token sinkronisasi.',
+      });
+    }
+  };
+
+  // --- Server-managed Private Token status & one-time bootstrap (NO Google Login required) ---
+  app.get('/api/sync/status', async (_req, res) => {
+    try {
+      const status = await getSyncBootstrapStatus();
+      res.json({
+        ok: true,
+        initialized: status.initialized,
+        hasServerEnvToken: status.hasServerEnvToken,
+        serverVersion: APP_VERSION,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Gagal memeriksa status sinkronisasi.',
+      });
+    }
+  });
+
+  app.post('/api/sync/bootstrap', async (req, res) => {
+    const clientIp = req.ip || 'unknown';
+    if (!checkLogSyncRateLimit(clientIp)) {
+      res.status(429).json({ error: 'Terlalu banyak permintaan. Coba lagi sebentar lagi.' });
+      return;
+    }
+
+    try {
+      const body = req.body as Record<string, unknown> | undefined;
+      const label = typeof body?.label === 'string' ? body.label.trim() : '';
+      const created = await bootstrapFirstServerToken(label || 'Token Utama Server');
+      res.status(201).json({
+        ok: true,
+        token: created.token,
+        record: created.record,
+      });
+    } catch (err) {
+      if (err instanceof Error && err.message === 'ALREADY_INITIALIZED') {
+        res.status(409).json({
+          error: 'Token rahasia server sudah aktif. Masukkan token yang ada untuk membuka atau membuat token tambahan.',
+        });
+        return;
+      }
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Gagal membuat token rahasia awal.',
+      });
+    }
+  });
+
+  // --- Private Sync Token-protected token management & synced log viewer ---
+  app.get('/api/sync/tokens', requireSyncToken, async (req: SyncTokenRequest, res) => {
+    try {
+      const tokens = await listSyncTokens(req.syncAuth!.userId);
+      const status = await getSyncBootstrapStatus();
+      res.json({
+        ok: true,
+        hasServerEnvToken: status.hasServerEnvToken,
+        activeTokenSource: req.syncAuth!.source,
+        tokens,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Gagal memuat daftar token sinkronisasi.',
+      });
+    }
+  });
+
+  app.post('/api/sync/tokens', requireSyncToken, async (req: SyncTokenRequest, res) => {
+    try {
+      const body = req.body as Record<string, unknown> | undefined;
+      const label = typeof body?.label === 'string' ? body.label.trim() : '';
+      const created = await createSyncToken(req.syncAuth!.userId, label || 'Perangkat Ekstensi');
+      res.status(201).json({
+        ok: true,
+        token: created.token,
+        record: created.record,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal membuat token sinkronisasi.';
+      const status = msg.includes('Maksimal') ? 400 : 500;
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  app.delete('/api/sync/tokens/:id', requireSyncToken, async (req: SyncTokenRequest, res) => {
+    try {
+      const tokenId = Number.parseInt(String(req.params.id), 10);
+      if (!Number.isFinite(tokenId) || tokenId <= 0) {
+        res.status(400).json({ error: 'ID token tidak valid.' });
+        return;
+      }
+      const existing = await listSyncTokens(req.syncAuth!.userId);
+      const status = await getSyncBootstrapStatus();
+      if (!status.hasServerEnvToken && existing.length <= 1) {
+        res.status(400).json({
+          error: 'Buat token pengganti terlebih dahulu sebelum mencabut token terakhir.',
+        });
+        return;
+      }
+      const revoked = await revokeSyncToken(req.syncAuth!.userId, tokenId);
+      if (!revoked) {
+        res.status(404).json({ error: 'Token tidak ditemukan atau sudah dicabut.' });
+        return;
+      }
+      res.json({ ok: true, revokedId: tokenId });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Gagal mencabut token sinkronisasi.',
+      });
+    }
+  });
+
+  app.get('/api/logs/cloud', requireSyncToken, async (req: SyncTokenRequest, res) => {
+    try {
+      const extensionVersion =
+        typeof req.query.version === 'string' && req.query.version.trim()
+          ? req.query.version.trim().slice(0, 32)
+          : undefined;
+      const deviceId =
+        typeof req.query.deviceId === 'string' && req.query.deviceId.trim()
+          ? req.query.deviceId.trim().slice(0, 96)
+          : undefined;
+      const rawOutcome = typeof req.query.outcome === 'string' ? req.query.outcome.trim() : 'all';
+      const outcome =
+        rawOutcome === 'correct' || rawOutcome === 'incorrect' || rawOutcome === 'missed'
+          ? rawOutcome
+          : 'all';
+      const limit =
+        typeof req.query.limit === 'string' && Number.isFinite(Number(req.query.limit))
+          ? Number(req.query.limit)
+          : 80;
+
+      const result = await queryUserLearningLogs(req.syncAuth!.userId, {
+        extensionVersion,
+        deviceId,
+        outcome,
+        limit,
+      });
+
+      res.json({
+        ok: true,
+        ...result,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Gagal memuat log tersinkronisasi.',
+      });
+    }
+  });
+
+  // --- Private Sync Token-protected routes called directly by the browser extension ---
+  app.post('/api/logs/verify-token', requireSyncToken, (req: SyncTokenRequest, res) => {
+    const verified = req.syncAuth!;
+    res.json({
+      ok: true,
+      label: verified.label,
+      tokenPrefix: verified.tokenPrefix,
+      serverVersion: APP_VERSION,
+    });
+  });
+
+  app.post('/api/logs/upload', requireSyncToken, async (req: SyncTokenRequest, res) => {
+    try {
+      const validated = validateLogUploadBatch(req.body);
+      if (!validated.ok) {
+        res.status(400).json({
+          errorCode: 'invalid_payload',
+          error: validated.error,
+        });
+        return;
+      }
+
+      const saved = await upsertLearningLogsBatch(req.syncAuth!.userId, validated.data);
+      res.json({
+        ok: true,
+        accepted: saved.accepted,
+        syncedClientLogIds: saved.syncedClientLogIds,
+        serverVersion: APP_VERSION,
+      });
+    } catch (err) {
+      res.status(500).json({
+        errorCode: 'upload_failed',
+        error: err instanceof Error ? err.message : 'Gagal menyimpan log sinkronisasi.',
+      });
+    }
   });
 
   app.post('/api/solve', async (req, res) => {

@@ -2234,6 +2234,405 @@ async function handleAiSolve(payload, overrideEndpoint) {
   };
 }
 
+// --- Sinkronisasi Log Ringkas Otomatis (Tanpa Screenshot, Token Pribadi, Multi-Perangkat & Multi-Versi) ---
+const LOG_SYNC_BATCH_SIZE = 40;
+const LOG_SYNC_DEBOUNCE_MS = 4500;
+let logSyncDebounceTimer = null;
+let logSyncInFlight = false;
+
+function getRuntimeExtensionVersion() {
+  try {
+    if (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.getManifest === 'function') {
+      const manifest = chrome.runtime.getManifest();
+      if (manifest && typeof manifest.version === 'string' && manifest.version.trim()) {
+        return manifest.version.trim();
+      }
+    }
+  } catch {}
+  return ${JSON.stringify(APP_VERSION)};
+}
+
+function deriveLogApiUrl(apiEndpoint, apiPath) {
+  try {
+    const parsed = new URL(apiEndpoint);
+    return new URL(apiPath, parsed.origin).toString();
+  } catch {
+    return null;
+  }
+}
+
+async function getOrCreateDeviceId() {
+  if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+    return 'dev-local-fallback';
+  }
+  const stored = await chrome.storage.local.get({ deviceId: '' });
+  if (typeof stored.deviceId === 'string' && stored.deviceId.trim().length >= 8) {
+    return stored.deviceId.trim();
+  }
+  const randBytes = new Uint8Array(6);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(randBytes);
+  } else {
+    for (let i = 0; i < randBytes.length; i++) {
+      randBytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  const hex = Array.from(randBytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  const nextId = 'dev-' + Date.now().toString(36) + '-' + hex;
+  await chrome.storage.local.set({ deviceId: nextId });
+  return nextId;
+}
+
+function summarizeDomSnapshotForUpload(snap) {
+  if (!snap || typeof snap !== 'object') return null;
+  const parts = [];
+  if (snap.challengeTestAttr) parts.push('attr=' + String(snap.challengeTestAttr).slice(0, 60));
+  if (snap.headerText) parts.push('hdr=' + String(snap.headerText).slice(0, 80));
+  if (snap.urlPath) parts.push('path=' + String(snap.urlPath).slice(0, 60));
+  if (Array.isArray(snap.inputKinds) && snap.inputKinds.length > 0) {
+    parts.push('inputs=' + snap.inputKinds.slice(0, 4).join(','));
+  }
+  const joined = parts.join(' | ').trim();
+  return joined ? joined.slice(0, 320) : null;
+}
+
+// Hanya menyertakan data teks ringkas (screenshotDataUrl & screenshotMeta selalu dibuang)
+function buildCompactLogForUpload(rec) {
+  if (!rec || typeof rec !== 'object' || !rec.id || !rec.promptText) return null;
+  const rawVote = String(rec.vote || '').trim();
+  const vote = rawVote === 'like' || rawVote === 'up' ? 'up' : rawVote === 'dislike' || rawVote === 'down' ? 'down' : 'passive';
+  const rawCapture = String(rec.captureMode || '').trim();
+  const captureMode =
+    rawCapture === 'passive_collapsed'
+      ? 'passive_collapsed'
+      : rawCapture === 'passive_expanded' || rawCapture === 'passive_visible'
+      ? 'passive_visible'
+      : 'active';
+  const rawOutcome = typeof rec.passiveOutcome === 'string' ? rec.passiveOutcome.trim() : '';
+  const passiveOutcome =
+    rawOutcome === 'learned_only' || rawOutcome === 'observed_only'
+      ? 'observed_only'
+      : rawOutcome === 'eval_match' || rawOutcome === 'eval_mismatch' || rawOutcome === 'eval_missed'
+      ? rawOutcome
+      : null;
+
+  return {
+    clientLogId: String(rec.id).trim().slice(0, 120),
+    extensionVersion:
+      typeof rec.extensionVersion === 'string' && rec.extensionVersion.trim()
+        ? rec.extensionVersion.trim().slice(0, 32)
+        : 'unknown',
+    recordedAt:
+      typeof rec.timestamp === 'string' && rec.timestamp.trim()
+        ? rec.timestamp.trim()
+        : new Date().toISOString(),
+    vote,
+    captureMode,
+    popupCollapsed: Boolean(rec.popupCollapsed),
+    passiveOutcome,
+    learnedToDictionary: Boolean(rec.learnedToDictionary),
+    attemptNumber: Number.isFinite(Number(rec.attemptNumber)) ? Math.max(1, Math.min(20, Math.floor(Number(rec.attemptNumber)))) : 1,
+    gaveUp: Boolean(rec.gaveUp),
+    challengeType: String(rec.challengeType || 'unknown').slice(0, 48),
+    directionMode: String(rec.directionMode || 'auto').slice(0, 16),
+    resolvedDirection: rec.resolvedDirection === 'it-en' ? 'it-en' : 'en-it',
+    promptText: String(rec.promptText || '').trim().slice(0, 400),
+    suggestedAnswer: String(rec.suggestedAnswer || '').trim().slice(0, 400),
+    duolingoOfficialAnswer:
+      typeof rec.duolingoOfficialAnswer === 'string' && rec.duolingoOfficialAnswer.trim()
+        ? rec.duolingoOfficialAnswer.trim().slice(0, 400)
+        : null,
+    userSubmittedAnswer:
+      typeof rec.userSubmittedAnswer === 'string' && rec.userSubmittedAnswer.trim()
+        ? rec.userSubmittedAnswer.trim().slice(0, 400)
+        : null,
+    userCorrectAnswer:
+      typeof rec.userCorrectAnswer === 'string' && rec.userCorrectAnswer.trim()
+        ? rec.userCorrectAnswer.trim().slice(0, 400)
+        : null,
+    duolingoVerdict:
+      rec.duolingoVerdict === 'correct' || rec.duolingoVerdict === 'incorrect'
+        ? rec.duolingoVerdict
+        : null,
+    source: String(rec.source || 'unknown').slice(0, 32),
+    aiStatus:
+      typeof rec.aiStatus === 'string' && rec.aiStatus.trim() ? rec.aiStatus.trim().slice(0, 40) : null,
+    confidenceLevel:
+      rec.confidenceLevel === 'high' || rec.confidenceLevel === 'medium' || rec.confidenceLevel === 'low'
+        ? rec.confidenceLevel
+        : null,
+    failureCategory:
+      typeof rec.failureCategory === 'string' && rec.failureCategory.trim()
+        ? rec.failureCategory.trim().slice(0, 64)
+        : null,
+    choiceIndex:
+      typeof rec.choiceIndex === 'number' && Number.isFinite(rec.choiceIndex)
+        ? Math.max(0, Math.min(50, Math.floor(rec.choiceIndex)))
+        : null,
+    blankTemplate:
+      typeof rec.blankTemplate === 'string' && rec.blankTemplate.trim()
+        ? rec.blankTemplate.trim().slice(0, 400)
+        : null,
+    rejectedAnswers: Array.isArray(rec.rejectedAnswers) ? rec.rejectedAnswers.slice(0, 8) : [],
+    choices: Array.isArray(rec.choices) ? rec.choices.slice(0, 12) : [],
+    wordBank: Array.isArray(rec.wordBank) ? rec.wordBank.slice(0, 24) : [],
+    storyContext: Array.isArray(rec.storyContext) ? rec.storyContext.slice(-12) : [],
+    rawCandidates: Array.isArray(rec.rawCandidates) ? rec.rawCandidates.slice(0, 6) : [],
+    domSummary: summarizeDomSnapshotForUpload(rec.domSnapshot),
+  };
+}
+
+function computeCompactSyncSignature(compact) {
+  return JSON.stringify([
+    compact.clientLogId,
+    compact.extensionVersion,
+    compact.vote,
+    compact.captureMode,
+    compact.passiveOutcome,
+    compact.duolingoVerdict,
+    compact.suggestedAnswer,
+    compact.duolingoOfficialAnswer,
+    compact.userSubmittedAnswer,
+    compact.userCorrectAnswer,
+    compact.learnedToDictionary,
+    compact.attemptNumber,
+    compact.gaveUp,
+    compact.failureCategory,
+  ]);
+}
+
+async function verifySyncTokenWithServer(overrideEndpoint, overrideToken) {
+  const endpoint = await resolveEndpoint(overrideEndpoint);
+  const verifyUrl = deriveLogApiUrl(endpoint, '/api/logs/verify-token');
+  if (!verifyUrl) {
+    return { ok: false, status: 'invalid_url', message: 'URL server tidak valid.' };
+  }
+  let token = typeof overrideToken === 'string' ? overrideToken.trim() : '';
+  if (!token && typeof chrome !== 'undefined' && chrome.storage && chrome.storage.sync) {
+    const syncData = await chrome.storage.sync.get({ syncToken: '' });
+    token = typeof syncData.syncToken === 'string' ? syncData.syncToken.trim() : '';
+  }
+  if (!token) {
+    return {
+      ok: false,
+      status: 'missing_token',
+      message: 'Token rahasia sinkronisasi belum diisi. Buat token di aplikasi web Junior\\'s Hints.',
+    };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetch(verifyUrl, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Sync-Token': token,
+      },
+      body: '{}',
+      signal: controller.signal,
+    });
+    const contentType = String(res.headers.get('content-type') || '').toLowerCase();
+    if (!contentType.includes('application/json')) {
+      return {
+        ok: false,
+        status: 'auth_redirect',
+        message: 'Server meminta login pratinjau dulu (buka URL server di browser lalu coba lagi).',
+      };
+    }
+    const data = await res.json();
+    if (!res.ok || !data || !data.ok) {
+      return {
+        ok: false,
+        status: (data && data.errorCode) || 'http_' + res.status,
+        message: (data && data.error) || 'Token tidak valid atau ditolak server (' + res.status + ').',
+      };
+    }
+    return {
+      ok: true,
+      status: 'ok',
+      label: data.label || '',
+      tokenPrefix: data.tokenPrefix || '',
+      message: 'Token valid (' + (data.label || data.tokenPrefix || 'Aktif') + '). Siap sinkronisasi!',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: err && err.name === 'AbortError' ? 'timeout' : 'network_error',
+      message: 'Gagal menghubungi server sinkronisasi. Periksa URL server atau koneksi internet.',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function uploadPendingLogsBatch(options) {
+  const force = Boolean(options && options.force);
+  if (logSyncInFlight) {
+    return { ok: true, skipped: true, reason: 'in_flight', message: 'Sinkronisasi sedang berjalan...' };
+  }
+  if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.sync || !chrome.storage.local) {
+    return { ok: false, skipped: true, reason: 'storage_unavailable', message: 'Penyimpanan ekstensi tidak tersedia.' };
+  }
+
+  const syncPrefs = await chrome.storage.sync.get({
+    autoUploadLogs: true,
+    syncToken: '',
+    deviceLabel: '',
+    apiEndpoint: DEFAULT_API_ENDPOINT,
+  });
+
+  if (!force && syncPrefs.autoUploadLogs === false) {
+    return { ok: true, skipped: true, reason: 'disabled', message: 'Upload log otomatis sedang dimatikan.' };
+  }
+
+  const token = typeof syncPrefs.syncToken === 'string' ? syncPrefs.syncToken.trim() : '';
+  if (!token) {
+    return {
+      ok: false,
+      skipped: true,
+      reason: 'missing_token',
+      message: 'Token rahasia sinkronisasi belum diisi. Tempel token dari aplikasi web agar log bisa diunggah.',
+    };
+  }
+
+  const endpoint = await resolveEndpoint(syncPrefs.apiEndpoint);
+  const uploadUrl = deriveLogApiUrl(endpoint, '/api/logs/upload');
+  if (!uploadUrl) {
+    return { ok: false, skipped: true, reason: 'invalid_url', message: 'URL server tidak valid.' };
+  }
+
+  const localData = await chrome.storage.local.get({
+    feedbackLogs: [],
+    syncedLogHashes: {},
+  });
+  const feedbackLogs = Array.isArray(localData.feedbackLogs) ? localData.feedbackLogs : [];
+  const syncedLogHashes =
+    localData.syncedLogHashes && typeof localData.syncedLogHashes === 'object'
+      ? Object.assign({}, localData.syncedLogHashes)
+      : {};
+
+  const pendingItems = [];
+  for (const rawRec of feedbackLogs) {
+    const compact = buildCompactLogForUpload(rawRec);
+    if (!compact) continue;
+    const sig = computeCompactSyncSignature(compact);
+    if (syncedLogHashes[compact.clientLogId] !== sig) {
+      pendingItems.push({ compact, sig });
+    }
+  }
+
+  if (pendingItems.length === 0) {
+    const statusObj = {
+      at: new Date().toISOString(),
+      ok: true,
+      uploadedCount: 0,
+      pendingCount: 0,
+      message: 'Semua log (' + feedbackLogs.length + ') sudah tersinkronisasi.',
+    };
+    await chrome.storage.local.set({ lastLogSyncStatus: statusObj });
+    return Object.assign({ skipped: false }, statusObj);
+  }
+
+  logSyncInFlight = true;
+  let totalUploaded = 0;
+  try {
+    const deviceId = await getOrCreateDeviceId();
+    const deviceLabel =
+      typeof syncPrefs.deviceLabel === 'string' && syncPrefs.deviceLabel.trim()
+        ? syncPrefs.deviceLabel.trim().slice(0, 64)
+        : null;
+    const uploaderVersion = getRuntimeExtensionVersion();
+
+    for (let i = 0; i < pendingItems.length; i += LOG_SYNC_BATCH_SIZE) {
+      const chunk = pendingItems.slice(i, i + LOG_SYNC_BATCH_SIZE);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 12000);
+      try {
+        const res = await fetch(uploadUrl, {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Sync-Token': token,
+          },
+          body: JSON.stringify({
+            deviceId,
+            deviceLabel,
+            uploaderVersion,
+            logs: chunk.map((item) => item.compact),
+          }),
+          signal: controller.signal,
+        });
+        const contentType = String(res.headers.get('content-type') || '').toLowerCase();
+        if (!contentType.includes('application/json')) {
+          throw new Error('Server memerlukan sesi pratinjau/login aktif terlebih dahulu.');
+        }
+        const data = await res.json();
+        if (!res.ok || !data || !data.ok) {
+          throw new Error((data && data.error) || 'Upload log ditolak server (' + res.status + ').');
+        }
+        for (const item of chunk) {
+          syncedLogHashes[item.compact.clientLogId] = item.sig;
+        }
+        totalUploaded += chunk.length;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    // Batasi ukuran peta hash agar penyimpanan lokal tetap ringan
+    const hashKeys = Object.keys(syncedLogHashes);
+    if (hashKeys.length > 600) {
+      const activeIds = new Set(feedbackLogs.map((r) => r && r.id).filter(Boolean));
+      for (const k of hashKeys) {
+        if (!activeIds.has(k)) {
+          delete syncedLogHashes[k];
+        }
+      }
+    }
+
+    const statusObj = {
+      at: new Date().toISOString(),
+      ok: true,
+      uploadedCount: totalUploaded,
+      pendingCount: 0,
+      message: 'Berhasil menyinkronkan ' + totalUploaded + ' log ringkas (tanpa screenshot).',
+    };
+    await chrome.storage.local.set({ syncedLogHashes, lastLogSyncStatus: statusObj });
+    return Object.assign({ skipped: false }, statusObj);
+  } catch (err) {
+    const remaining = Math.max(0, pendingItems.length - totalUploaded);
+    const statusObj = {
+      at: new Date().toISOString(),
+      ok: false,
+      uploadedCount: totalUploaded,
+      pendingCount: remaining,
+      message:
+        err && err.message
+          ? err.message
+          : 'Gagal mengunggah log. Akan dicoba otomatis lagi saat berikutnya.',
+    };
+    await chrome.storage.local.set({ syncedLogHashes, lastLogSyncStatus: statusObj });
+    return Object.assign({ skipped: false }, statusObj);
+  } finally {
+    logSyncInFlight = false;
+  }
+}
+
+function scheduleAutoLogSync() {
+  if (logSyncDebounceTimer) {
+    clearTimeout(logSyncDebounceTimer);
+  }
+  logSyncDebounceTimer = setTimeout(() => {
+    logSyncDebounceTimer = null;
+    uploadPendingLogsBatch({ force: false }).catch(() => {});
+  }, LOG_SYNC_DEBOUNCE_MS);
+}
+
 if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (!message) return false;
@@ -2243,6 +2642,34 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage)
       }
       sendResponse({ ok: true });
       return false;
+    }
+    if (message.type === 'SCHEDULE_LOG_SYNC') {
+      scheduleAutoLogSync();
+      sendResponse({ ok: true });
+      return false;
+    }
+    if (message.type === 'SYNC_LOGS_NOW') {
+      uploadPendingLogsBatch({ force: true })
+        .then(sendResponse)
+        .catch((err) => {
+          sendResponse({
+            ok: false,
+            message: 'Gagal menyinkronkan log: ' + (err && err.message ? err.message : String(err)),
+          });
+        });
+      return true;
+    }
+    if (message.type === 'TEST_SYNC_TOKEN') {
+      verifySyncTokenWithServer(message.apiEndpoint, message.syncToken)
+        .then(sendResponse)
+        .catch((err) => {
+          sendResponse({
+            ok: false,
+            status: 'network_error',
+            message: 'Gagal memverifikasi token: ' + (err && err.message ? err.message : String(err)),
+          });
+        });
+      return true;
     }
     if (message.type === 'TEST_AI_SERVER') {
       testAiServerHealth(message.apiEndpoint)
@@ -3403,6 +3830,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
     showGrammar: true,
     aiFallback: true,
     autoLearn: true,
+    autoUploadLogs: true,
     captureScreenshotOnDislike: true,
     popupCollapsed: false,
     studyModeAutoCollapse: false,
@@ -3857,7 +4285,19 @@ function buildContentJs(defaultApiEndpoint: string): string {
         dislikedAnswers: state.dislikedAnswers,
       });
     }
+    notifyBackgroundLogSync();
     return { record, domSnapshot };
+  }
+
+  function notifyBackgroundLogSync() {
+    if (!state.autoUploadLogs) return;
+    try {
+      if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+        chrome.runtime.sendMessage({ type: 'SCHEDULE_LOG_SYNC' }, () => {
+          void (chrome.runtime && chrome.runtime.lastError);
+        });
+      }
+    } catch {}
   }
 
   // Penangkap pasif jawaban pengguna & solusi resmi dari banner Duolingo setelah pengguna menekan tombol CHECK
@@ -4154,6 +4594,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
         if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
           chrome.storage.local.set({ feedbackLogs: state.feedbackLogs });
         }
+        notifyBackgroundLogSync();
       } else {
         const passiveVote = passiveOutcome === 'eval_match' ? 'like' : 'dislike';
         const passiveRejected =
@@ -4212,6 +4653,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
       if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
         chrome.storage.local.set({ feedbackLogs: state.feedbackLogs });
       }
+      notifyBackgroundLogSync();
     } else {
       persistFeedbackData(
         data,
@@ -4301,6 +4743,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
           showGrammar: true,
           aiFallback: true,
           autoLearn: true,
+          autoUploadLogs: true,
           captureScreenshotOnDislike: true,
           popupCollapsed: false,
           studyModeAutoCollapse: false,
@@ -4321,6 +4764,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
           state.showGrammar = Boolean(res.showGrammar);
           state.aiFallback = Boolean(res.aiFallback);
           state.autoLearn = res.autoLearn !== false;
+          state.autoUploadLogs = res.autoUploadLogs !== false;
           state.captureScreenshotOnDislike = res.captureScreenshotOnDislike !== false;
           state.studyModeAutoCollapse = Boolean(res.studyModeAutoCollapse);
           state.popupCollapsed = Boolean(res.popupCollapsed || res.studyModeAutoCollapse);
@@ -8197,13 +8641,26 @@ function buildContentJs(defaultApiEndpoint: string): string {
       const changedKeys = changes ? Object.keys(changes) : [];
       const onlyFeedbackChanged =
         changedKeys.length > 0 &&
-        changedKeys.every((k) => k === 'feedbackLogs' || k === 'dislikedAnswers');
+        changedKeys.every(
+          (k) =>
+            k === 'feedbackLogs' ||
+            k === 'dislikedAnswers' ||
+            k === 'autoUploadLogs' ||
+            k === 'syncToken' ||
+            k === 'deviceLabel' ||
+            k === 'deviceId' ||
+            k === 'syncedLogHashes' ||
+            k === 'lastLogSyncStatus'
+        );
       if (onlyFeedbackChanged) {
         if (changes.feedbackLogs && Array.isArray(changes.feedbackLogs.newValue)) {
           state.feedbackLogs = changes.feedbackLogs.newValue;
         }
         if (changes.dislikedAnswers && typeof changes.dislikedAnswers.newValue === 'object') {
           state.dislikedAnswers = changes.dislikedAnswers.newValue || {};
+        }
+        if (changes.autoUploadLogs) {
+          state.autoUploadLogs = changes.autoUploadLogs.newValue !== false;
         }
         return;
       }
@@ -8333,6 +8790,10 @@ function buildPopupHtml(): string {
           <span>Mode Belajar Mandiri (Lipat jadi Ikon tiap soal)</span>
           <input type="checkbox" id="toggle-study-mode" />
         </label>
+        <label class="row">
+          <span>Upload Log Ringkas Otomatis ke Server</span>
+          <input type="checkbox" id="toggle-auto-upload" checked />
+        </label>
       </section>
 
       <section class="panel">
@@ -8405,6 +8866,30 @@ function buildPopupHtml(): string {
           </div>
         </div>
       </section>
+
+      <details class="panel">
+        <summary class="label summary-toggle">Sinkronisasi Log Pribadi (Token)</summary>
+        <input
+          id="sync-token"
+          type="password"
+          autocomplete="off"
+          placeholder="Tempel token rahasia (jh_sync_...)"
+          aria-label="Token rahasia sinkronisasi log"
+        />
+        <input
+          id="sync-device-label"
+          type="text"
+          maxlength="64"
+          placeholder="Nama perangkat opsional (mis. Laptop Rumah)"
+          aria-label="Nama perangkat opsional"
+        />
+        <div class="btn-row">
+          <button type="button" id="sync-save" class="btn-primary">Simpan</button>
+          <button type="button" id="sync-test" class="btn-secondary">Tes</button>
+          <button type="button" id="sync-now" class="btn-secondary">Sinkronkan</button>
+        </div>
+        <p id="sync-status-msg" class="hint">Hanya log teks ringkas (jawaban benar &amp; salah, tanpa screenshot) yang diunggah.</p>
+      </details>
 
       <details class="panel">
         <summary class="label summary-toggle">Pengaturan Server Fallback AI</summary>
@@ -8492,7 +8977,7 @@ details.panel[open] .summary-toggle { margin-bottom: 4px; }
   color: #0369a1;
   box-shadow: 0 1px 2px rgba(2, 106, 167, 0.12);
 }
-input[type="text"], input[type="url"], select {
+input[type="text"], input[type="url"], input[type="password"], select {
   width: 100%;
   padding: 8px 10px;
   border: 1px solid #cbd5e1;
@@ -8625,6 +9110,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const toggleAutoLearn = document.getElementById('toggle-autolearn');
   const toggleScreenshot = document.getElementById('toggle-screenshot');
   const toggleStudyMode = document.getElementById('toggle-study-mode');
+  const toggleAutoUpload = document.getElementById('toggle-auto-upload');
 
   if (openOptionsLink) {
     openOptionsLink.addEventListener('click', (e) => {
@@ -8663,6 +9149,12 @@ document.addEventListener('DOMContentLoaded', () => {
   const aiEndpointSave = document.getElementById('ai-endpoint-save');
   const aiEndpointReset = document.getElementById('ai-endpoint-reset');
   const aiEndpointMsg = document.getElementById('ai-endpoint-msg');
+  const syncTokenInput = document.getElementById('sync-token');
+  const syncDeviceLabelInput = document.getElementById('sync-device-label');
+  const syncSaveBtn = document.getElementById('sync-save');
+  const syncTestBtn = document.getElementById('sync-test');
+  const syncNowBtn = document.getElementById('sync-now');
+  const syncStatusMsg = document.getElementById('sync-status-msg');
 
   let currentDirection = 'auto';
   let currentPopupPosition = 'bottom-right';
@@ -8774,6 +9266,9 @@ document.addEventListener('DOMContentLoaded', () => {
         showGrammar: true,
         aiFallback: true,
         autoLearn: true,
+        autoUploadLogs: true,
+        syncToken: '',
+        deviceLabel: '',
         captureScreenshotOnDislike: true,
         studyModeAutoCollapse: false,
         popupPosition: 'bottom-right',
@@ -8789,6 +9284,13 @@ document.addEventListener('DOMContentLoaded', () => {
         toggleGrammar.checked = Boolean(res.showGrammar);
         toggleAi.checked = Boolean(res.aiFallback);
         toggleAutoLearn.checked = res.autoLearn !== false;
+        if (toggleAutoUpload) toggleAutoUpload.checked = res.autoUploadLogs !== false;
+        if (syncTokenInput) {
+          syncTokenInput.value = typeof res.syncToken === 'string' ? res.syncToken : '';
+        }
+        if (syncDeviceLabelInput) {
+          syncDeviceLabelInput.value = typeof res.deviceLabel === 'string' ? res.deviceLabel : '';
+        }
         if (toggleScreenshot) toggleScreenshot.checked = res.captureScreenshotOnDislike !== false;
         if (toggleStudyMode) toggleStudyMode.checked = Boolean(res.studyModeAutoCollapse);
         currentEndpoint =
@@ -8819,8 +9321,11 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-    chrome.storage.local.get({ learnedEntries: [] }, (res) => {
+    chrome.storage.local.get({ learnedEntries: [], lastLogSyncStatus: null }, (res) => {
       learnedEntries = Array.isArray(res.learnedEntries) ? res.learnedEntries : [];
+      if (syncStatusMsg && res.lastLogSyncStatus && res.lastLogSyncStatus.message) {
+        syncStatusMsg.textContent = res.lastLogSyncStatus.message;
+      }
       renderCounts();
       runQuickLookup();
     });
@@ -8842,6 +9347,61 @@ document.addEventListener('DOMContentLoaded', () => {
         popupCollapsed: toggleStudyMode.checked,
       })
     );
+  }
+  if (toggleAutoUpload) {
+    toggleAutoUpload.addEventListener('change', () => {
+      saveSync({ autoUploadLogs: toggleAutoUpload.checked });
+      if (syncStatusMsg) {
+        syncStatusMsg.textContent = toggleAutoUpload.checked
+          ? 'Upload log otomatis diaktifkan (teks ringkas, tanpa screenshot).'
+          : 'Upload log otomatis dimatikan. Log tetap tersimpan lokal.';
+      }
+    });
+  }
+  if (syncSaveBtn) {
+    syncSaveBtn.addEventListener('click', () => {
+      const tokenVal = syncTokenInput ? syncTokenInput.value.trim().slice(0, 160) : '';
+      const labelVal = syncDeviceLabelInput ? syncDeviceLabelInput.value.trim().slice(0, 64) : '';
+      saveSync({ syncToken: tokenVal, deviceLabel: labelVal });
+      if (syncStatusMsg) {
+        syncStatusMsg.textContent = tokenVal
+          ? 'Token pribadi & nama perangkat tersimpan.'
+          : 'Token dikosongkan. Upload log tidak akan berjalan sampai token diisi.';
+      }
+    });
+  }
+  if (syncTestBtn) {
+    syncTestBtn.addEventListener('click', () => {
+      const tokenVal = syncTokenInput ? syncTokenInput.value.trim() : '';
+      if (syncStatusMsg) syncStatusMsg.textContent = 'Memverifikasi token ke server…';
+      if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+        chrome.runtime.sendMessage(
+          { type: 'TEST_SYNC_TOKEN', apiEndpoint: currentEndpoint, syncToken: tokenVal },
+          (resp) => {
+            if (syncStatusMsg) {
+              syncStatusMsg.textContent =
+                (resp && resp.message) || 'Gagal memverifikasi token sinkronisasi.';
+            }
+          }
+        );
+      }
+    });
+  }
+  if (syncNowBtn) {
+    syncNowBtn.addEventListener('click', () => {
+      const tokenVal = syncTokenInput ? syncTokenInput.value.trim().slice(0, 160) : '';
+      const labelVal = syncDeviceLabelInput ? syncDeviceLabelInput.value.trim().slice(0, 64) : '';
+      saveSync({ syncToken: tokenVal, deviceLabel: labelVal });
+      if (syncStatusMsg) syncStatusMsg.textContent = 'Menyinkronkan log ringkas…';
+      if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+        chrome.runtime.sendMessage({ type: 'SYNC_LOGS_NOW' }, (resp) => {
+          if (syncStatusMsg) {
+            syncStatusMsg.textContent =
+              (resp && resp.message) || 'Gagal menyinkronkan log.';
+          }
+        });
+      }
+    });
   }
   if (dirAuto) {
     dirAuto.addEventListener('click', () => {
@@ -8939,6 +9499,8 @@ document.addEventListener('DOMContentLoaded', () => {
         compactMode: false,
         aiFallback: toggleAi.checked,
         autoLearn: toggleAutoLearn.checked,
+        autoUploadLogs: toggleAutoUpload ? toggleAutoUpload.checked : true,
+        deviceLabel: syncDeviceLabelInput ? syncDeviceLabelInput.value.trim().slice(0, 64) : '',
         captureScreenshotOnDislike: toggleScreenshot ? toggleScreenshot.checked : true,
         direction: currentDirection,
         popupPosition: currentPopupPosition,
@@ -9019,6 +9581,15 @@ document.addEventListener('DOMContentLoaded', () => {
         if (typeof p.autoLearn === 'boolean') {
           toggleAutoLearn.checked = p.autoLearn;
           syncPatch.autoLearn = p.autoLearn;
+        }
+        if (typeof p.autoUploadLogs === 'boolean') {
+          if (toggleAutoUpload) toggleAutoUpload.checked = p.autoUploadLogs;
+          syncPatch.autoUploadLogs = p.autoUploadLogs;
+        }
+        if (typeof p.deviceLabel === 'string') {
+          const cleanLabel = p.deviceLabel.trim().slice(0, 64);
+          if (syncDeviceLabelInput) syncDeviceLabelInput.value = cleanLabel;
+          syncPatch.deviceLabel = cleanLabel;
         }
         if (typeof p.captureScreenshotOnDislike === 'boolean') {
           if (toggleScreenshot) toggleScreenshot.checked = p.captureScreenshotOnDislike;
@@ -9228,6 +9799,10 @@ function buildOptionsHtml(): string {
             <span>Mode Belajar Mandiri (Mulai terlipat jadi ikon — klik ikon jika butuh hint)</span>
             <input type="checkbox" id="opt-study-mode" />
           </label>
+          <label class="row">
+            <span>Upload Log Ringkas Otomatis ke Server (tanpa screenshot berat)</span>
+            <input type="checkbox" id="opt-auto-upload" checked />
+          </label>
 
           <div class="field">
             <span class="label">Arah Bahasa</span>
@@ -9302,6 +9877,42 @@ function buildOptionsHtml(): string {
           </p>
         </section>
       </div>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Sinkronisasi Log Otomatis (Token Rahasia Pribadi)</h2>
+          <span id="opt-sync-device-id" class="hint"></span>
+        </div>
+        <p class="hint">
+          Saat aktif (bawaan menyala), ekstensi otomatis mengirim <strong>data teks ringkas</strong> (jawaban benar maupun salah, koreksi, versi ekstensi, dan ID perangkat — <strong>tanpa screenshot</strong>) ke server pribadi Anda. Buat token rahasia di aplikasi web Junior's Hints, lalu tempel di sini agar hanya perangkat Anda yang dapat mengirim log.
+        </p>
+        <div class="grid">
+          <div class="field">
+            <label class="label" for="opt-sync-token">Token Rahasia Pribadi</label>
+            <input
+              id="opt-sync-token"
+              type="password"
+              autocomplete="off"
+              placeholder="Tempel token rahasia (jh_sync_...)"
+            />
+          </div>
+          <div class="field">
+            <label class="label" for="opt-sync-device-label">Nama Perangkat (opsional)</label>
+            <input
+              id="opt-sync-device-label"
+              type="text"
+              maxlength="64"
+              placeholder="Contoh: Laptop Kerja, PC Rumah"
+            />
+          </div>
+        </div>
+        <div class="btn-row">
+          <button type="button" id="opt-sync-save" class="btn-primary">Simpan Token</button>
+          <button type="button" id="opt-sync-test" class="btn-secondary">Tes Token</button>
+          <button type="button" id="opt-sync-now" class="btn-secondary">Sinkronkan Sekarang</button>
+        </div>
+        <p id="opt-sync-status" class="hint" role="status"></p>
+      </section>
 
       <section class="card">
         <div class="card-head">
@@ -9404,7 +10015,7 @@ body {
 .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .label { font-size: 12px; font-weight: 600; color: #475569; }
 .hint { margin: 0; font-size: 12px; color: #64748b; line-height: 1.5; overflow-wrap: anywhere; }
-input[type="text"], input[type="url"], select {
+input[type="text"], input[type="url"], input[type="password"], select {
   width: 100%;
   padding: 9px 11px;
   border: 1px solid #cbd5e1;
@@ -9655,6 +10266,14 @@ document.addEventListener('DOMContentLoaded', () => {
   const optAutoLearn = document.getElementById('opt-autolearn');
   const optScreenshot = document.getElementById('opt-screenshot');
   const optStudyMode = document.getElementById('opt-study-mode');
+  const optAutoUpload = document.getElementById('opt-auto-upload');
+  const optSyncToken = document.getElementById('opt-sync-token');
+  const optSyncDeviceLabel = document.getElementById('opt-sync-device-label');
+  const optSyncDeviceId = document.getElementById('opt-sync-device-id');
+  const optSyncSave = document.getElementById('opt-sync-save');
+  const optSyncTest = document.getElementById('opt-sync-test');
+  const optSyncNow = document.getElementById('opt-sync-now');
+  const optSyncStatus = document.getElementById('opt-sync-status');
   const optDirAuto = document.getElementById('opt-dir-auto');
   const optDirEnIt = document.getElementById('opt-dir-en-it');
   const optDirItEn = document.getElementById('opt-dir-it-en');
@@ -10150,6 +10769,9 @@ document.addEventListener('DOMContentLoaded', () => {
           showGrammar: true,
           aiFallback: true,
           autoLearn: true,
+          autoUploadLogs: true,
+          syncToken: '',
+          deviceLabel: '',
           captureScreenshotOnDislike: true,
           studyModeAutoCollapse: false,
           popupPosition: 'bottom-right',
@@ -10165,6 +10787,13 @@ document.addEventListener('DOMContentLoaded', () => {
           optGrammar.checked = Boolean(res.showGrammar);
           optAi.checked = Boolean(res.aiFallback);
           optAutoLearn.checked = res.autoLearn !== false;
+          if (optAutoUpload) optAutoUpload.checked = res.autoUploadLogs !== false;
+          if (optSyncToken) {
+            optSyncToken.value = typeof res.syncToken === 'string' ? res.syncToken : '';
+          }
+          if (optSyncDeviceLabel) {
+            optSyncDeviceLabel.value = typeof res.deviceLabel === 'string' ? res.deviceLabel : '';
+          }
           if (optScreenshot) optScreenshot.checked = res.captureScreenshotOnDislike !== false;
           if (optStudyMode) optStudyMode.checked = Boolean(res.studyModeAutoCollapse);
           currentEndpoint =
@@ -10196,7 +10825,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
       chrome.storage.local.get(
-        { learnedEntries: [], feedbackLogs: [], dislikedAnswers: {} },
+        {
+          learnedEntries: [],
+          feedbackLogs: [],
+          dislikedAnswers: {},
+          deviceId: '',
+          lastLogSyncStatus: null,
+        },
         (res) => {
           learnedEntries = Array.isArray(res.learnedEntries) ? res.learnedEntries : [];
           feedbackLogs = Array.isArray(res.feedbackLogs) ? res.feedbackLogs : [];
@@ -10204,6 +10839,13 @@ document.addEventListener('DOMContentLoaded', () => {
             res.dislikedAnswers && typeof res.dislikedAnswers === 'object'
               ? res.dislikedAnswers
               : {};
+          if (optSyncDeviceId && res.deviceId) {
+            optSyncDeviceId.textContent = 'ID Perangkat: ' + res.deviceId;
+          }
+          if (optSyncStatus && res.lastLogSyncStatus && res.lastLogSyncStatus.message) {
+            optSyncStatus.textContent = res.lastLogSyncStatus.message;
+            optSyncStatus.style.color = res.lastLogSyncStatus.ok ? '#047857' : '#b45309';
+          }
           renderAllLists();
         }
       );
@@ -10243,6 +10885,79 @@ document.addEventListener('DOMContentLoaded', () => {
           ? 'Mode Belajar Mandiri aktif — popup otomatis terlipat jadi ikon di setiap soal baru.'
           : 'Mode Belajar Mandiri dimatikan — popup tampil penuh otomatis.'
       );
+    });
+  }
+  if (optAutoUpload) {
+    optAutoUpload.addEventListener('change', () => {
+      saveSync({ autoUploadLogs: optAutoUpload.checked });
+      setStatus(
+        optAutoUpload.checked
+          ? 'Upload log ringkas otomatis ke server diaktifkan.'
+          : 'Upload log otomatis dimatikan. Semua log tetap disimpan lokal di perangkat ini.'
+      );
+    });
+  }
+  if (optSyncSave) {
+    optSyncSave.addEventListener('click', () => {
+      const tokenVal = optSyncToken ? optSyncToken.value.trim().slice(0, 160) : '';
+      const labelVal = optSyncDeviceLabel ? optSyncDeviceLabel.value.trim().slice(0, 64) : '';
+      ensureHostPermissionForEndpoint(optEndpoint.value.trim() || currentEndpoint).then(() => {
+        saveSync({ syncToken: tokenVal, deviceLabel: labelVal });
+        if (optSyncStatus) {
+          optSyncStatus.textContent = tokenVal
+            ? 'Token rahasia & nama perangkat tersimpan.'
+            : 'Token dikosongkan. Sinkronisasi otomatis dijeda sampai token diisi.';
+          optSyncStatus.style.color = '#0369a1';
+        }
+        setStatus('Pengaturan sinkronisasi log disimpan.');
+      });
+    });
+  }
+  if (optSyncTest) {
+    optSyncTest.addEventListener('click', () => {
+      const tokenVal = optSyncToken ? optSyncToken.value.trim() : '';
+      const candidate = optEndpoint.value.trim() || currentEndpoint;
+      if (optSyncStatus) {
+        optSyncStatus.textContent = 'Memverifikasi token ke server…';
+        optSyncStatus.style.color = '#475569';
+      }
+      ensureHostPermissionForEndpoint(candidate).then(() => {
+        if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+          chrome.runtime.sendMessage(
+            { type: 'TEST_SYNC_TOKEN', apiEndpoint: candidate, syncToken: tokenVal },
+            (resp) => {
+              if (optSyncStatus) {
+                optSyncStatus.textContent =
+                  (resp && resp.message) || 'Gagal memverifikasi token sinkronisasi.';
+                optSyncStatus.style.color = resp && resp.ok ? '#047857' : '#b45309';
+              }
+            }
+          );
+        }
+      });
+    });
+  }
+  if (optSyncNow) {
+    optSyncNow.addEventListener('click', () => {
+      const tokenVal = optSyncToken ? optSyncToken.value.trim().slice(0, 160) : '';
+      const labelVal = optSyncDeviceLabel ? optSyncDeviceLabel.value.trim().slice(0, 64) : '';
+      const candidate = optEndpoint.value.trim() || currentEndpoint;
+      saveSync({ syncToken: tokenVal, deviceLabel: labelVal });
+      if (optSyncStatus) {
+        optSyncStatus.textContent = 'Mengunggah log ringkas (tanpa screenshot)…';
+        optSyncStatus.style.color = '#475569';
+      }
+      ensureHostPermissionForEndpoint(candidate).then(() => {
+        if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+          chrome.runtime.sendMessage({ type: 'SYNC_LOGS_NOW' }, (resp) => {
+            if (optSyncStatus) {
+              optSyncStatus.textContent =
+                (resp && resp.message) || 'Gagal menyinkronkan log.';
+              optSyncStatus.style.color = resp && resp.ok ? '#047857' : '#b45309';
+            }
+          });
+        }
+      });
     });
   }
 
@@ -10502,6 +11217,8 @@ document.addEventListener('DOMContentLoaded', () => {
         compactMode: false,
         aiFallback: optAi.checked,
         autoLearn: optAutoLearn.checked,
+        autoUploadLogs: optAutoUpload ? optAutoUpload.checked : true,
+        deviceLabel: optSyncDeviceLabel ? optSyncDeviceLabel.value.trim().slice(0, 64) : '',
         captureScreenshotOnDislike: optScreenshot ? optScreenshot.checked : true,
         direction,
         popupPosition,
@@ -10576,6 +11293,15 @@ document.addEventListener('DOMContentLoaded', () => {
         if (typeof p.autoLearn === 'boolean') {
           optAutoLearn.checked = p.autoLearn;
           syncPatch.autoLearn = p.autoLearn;
+        }
+        if (typeof p.autoUploadLogs === 'boolean') {
+          if (optAutoUpload) optAutoUpload.checked = p.autoUploadLogs;
+          syncPatch.autoUploadLogs = p.autoUploadLogs;
+        }
+        if (typeof p.deviceLabel === 'string') {
+          const cleanLabel = p.deviceLabel.trim().slice(0, 64);
+          if (optSyncDeviceLabel) optSyncDeviceLabel.value = cleanLabel;
+          syncPatch.deviceLabel = cleanLabel;
         }
         if (typeof p.captureScreenshotOnDislike === 'boolean') {
           if (optScreenshot) optScreenshot.checked = p.captureScreenshotOnDislike;
