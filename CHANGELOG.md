@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-18
+
+### Added
+- Version tracking in analysis logs (`schemaVersion: 1.2.0`): authoritative runtime `extensionVersion` on every log entry and report, `versionsPresent`, `summary.byExtensionVersion` breakdown, and versioned log export filenames (`juniors-hints-feedback-analysis-vX.Y.Z.json` / `juniors-hints-feedback-full-vX.Y.Z.json`).
+- Passive course learning while collapsed or hidden: automatically captures Duolingo's verified correct answers (both from official Check-incorrect solutions and user-submitted Check-correct answers / banner meanings) into Auto-Learn offline dictionary without making network/AI calls.
+- Lightweight local shadow self-evaluation while collapsed: silently compares the extension's local suggestion against Duolingo's verified answer (`eval_match`, `eval_mismatch`, `eval_missed`), blacklists wrong suggestions, cleans poisoned Auto-Learn entries, and records every passive lesson in `feedbackLogs` (`recentPassiveLessons`, `recentPassiveMismatchCases`, `recentPassiveMissCases`).
+
+### Changed
+- Updated Extension Options and Web Dashboard feedback panels to display per-version statistics, extension version tags (`vX.Y.Z`), and passive learning badges (`Pasif · Salah`, `Pasif · Belajar`, `Pasif · Cocok`, `Terlipat`).
+- Preserved legacy log records without an `extensionVersion` field as `'unknown'` during sanitization instead of overwriting them with the current version.
+
+### Fixed
+- Prevented saving an unverified or wrong local suggestion to Auto-Learn on Duolingo's green `blame-correct` banner when the user solved the challenge independently while collapsed.
+
 ## [2.3.0] - 2026-12-15
 
 ### Added

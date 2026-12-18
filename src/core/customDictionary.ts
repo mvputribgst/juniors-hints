@@ -52,6 +52,7 @@ export interface BackupPreferences {
 export interface JuniorsHintsBackupPayload {
   app: "Junior's Hints";
   version: string;
+  extensionVersion: string;
   exportedAt: string;
   preferences: BackupPreferences;
   customEntries: Array<{ en: string; it: string; note: string }>;
@@ -282,6 +283,7 @@ export function buildBackupPayload(params: {
   return {
     app: "Junior's Hints",
     version: APP_VERSION,
+    extensionVersion: APP_VERSION,
     exportedAt: new Date().toISOString(),
     preferences: {
       autoSuggest: Boolean(params.preferences.autoSuggest),

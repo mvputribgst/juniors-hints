@@ -11,6 +11,8 @@ export const MAX_SCREENSHOTS_STORED = 15;
 export const MAX_SCREENSHOT_DATA_URL_LEN = 260_000;
 
 export type FeedbackVote = 'like' | 'dislike';
+export type FeedbackCaptureMode = 'manual' | 'passive_collapsed' | 'passive_expanded';
+export type PassiveEvaluationOutcome = 'eval_match' | 'eval_mismatch' | 'eval_missed' | 'learned_only';
 export type AiTraceStatus =
   | 'ok'
   | 'auth_redirect'
@@ -58,6 +60,10 @@ export interface FeedbackRecord {
   timestamp: string;
   extensionVersion: string;
   vote: FeedbackVote;
+  captureMode?: FeedbackCaptureMode;
+  popupCollapsed?: boolean;
+  passiveOutcome?: PassiveEvaluationOutcome;
+  learnedToDictionary?: boolean;
   attemptNumber: number;
   gaveUp: boolean;
   challengeType: string;
@@ -76,6 +82,7 @@ export interface FeedbackRecord {
   storyContext?: string[];
   domSnapshot?: FeedbackDomSnapshot;
   userCorrectAnswer?: string;
+  userSubmittedAnswer?: string;
   duolingoOfficialAnswer?: string;
   duolingoVerdict?: DuolingoVerdict;
   aiStatus?: AiTraceStatus;
@@ -95,11 +102,23 @@ export interface ChallengeTypeStats {
   gaveUps: number;
 }
 
+export interface ExtensionVersionStats {
+  version: string;
+  total: number;
+  likes: number;
+  dislikes: number;
+  passiveCaptures: number;
+  passiveMatches: number;
+  passiveMismatches: number;
+  passiveMisses: number;
+}
+
 export interface FeedbackAnalysisReport {
   app: "Junior's Hints";
   reportType: 'feedback-analysis';
-  schemaVersion: '1.1.0';
+  schemaVersion: '1.2.0';
   extensionVersion: string;
+  versionsPresent: string[];
   exportedAt: string;
   compactExport?: boolean;
   summary: {
@@ -109,10 +128,17 @@ export interface FeedbackAnalysisReport {
     totalGaveUp: number;
     totalWithCorrection: number;
     totalOfficialCaptured: number;
+    totalPassiveCaptures: number;
+    totalPassiveCollapsed: number;
+    totalPassiveMatches: number;
+    totalPassiveMismatches: number;
+    totalPassiveMisses: number;
+    totalLearnedFromPassive: number;
     totalAiServerHits: number;
     totalWithScreenshot: number;
     likeRatePercent: number | null;
     uniqueDislikedChallenges: number;
+    byExtensionVersion: ExtensionVersionStats[];
     byChallengeType: ChallengeTypeStats[];
     bySource: Array<{ source: string; likes: number; dislikes: number }>;
     byAiStatus: Array<{ status: string; count: number }>;
@@ -122,6 +148,9 @@ export interface FeedbackAnalysisReport {
   recentGaveUpCases: FeedbackRecord[];
   recentCorrectionCases: FeedbackRecord[];
   recentOfficialCaptureCases: FeedbackRecord[];
+  recentPassiveLessons: FeedbackRecord[];
+  recentPassiveMismatchCases: FeedbackRecord[];
+  recentPassiveMissCases: FeedbackRecord[];
   feedbackLogs: FeedbackRecord[];
 }
 
@@ -226,6 +255,19 @@ const VALID_AI_STATUSES = new Set<string>([
 
 const VALID_CONFIDENCE_LEVELS = new Set<string>(['high', 'medium', 'low']);
 
+const VALID_CAPTURE_MODES = new Set<string>([
+  'manual',
+  'passive_collapsed',
+  'passive_expanded',
+]);
+
+const VALID_PASSIVE_OUTCOMES = new Set<string>([
+  'eval_match',
+  'eval_mismatch',
+  'eval_missed',
+  'learned_only',
+]);
+
 const VALID_FAILURE_CATEGORIES = new Set<string>([
   'ai_unreachable',
   'direction_bug',
@@ -234,6 +276,30 @@ const VALID_FAILURE_CATEGORIES = new Set<string>([
   'translator_miss',
   'scraper_or_unknown',
 ]);
+
+export function evaluatePassiveDuolingoOutcome(input: {
+  suggestedAnswer?: string;
+  verifiedAnswer?: string;
+  fullSentence?: string;
+}): PassiveEvaluationOutcome {
+  const normVerified = normalizeFeedbackText(input.verifiedAnswer || '');
+  const normSuggested = normalizeFeedbackText(input.suggestedAnswer || '');
+  const normFull = normalizeFeedbackText(input.fullSentence || '');
+
+  if (!normSuggested && !normFull) {
+    return 'eval_missed';
+  }
+  if (!normVerified) {
+    return 'learned_only';
+  }
+  if (
+    (normSuggested && normSuggested === normVerified) ||
+    (normFull && normFull === normVerified)
+  ) {
+    return 'eval_match';
+  }
+  return 'eval_mismatch';
+}
 
 export function classifyFailureCategory(input: {
   vote: FeedbackVote;
@@ -314,6 +380,10 @@ export function classifyFailureCategory(input: {
 
 export function createFeedbackRecord(input: {
   vote: FeedbackVote;
+  captureMode?: FeedbackCaptureMode;
+  popupCollapsed?: boolean;
+  passiveOutcome?: PassiveEvaluationOutcome;
+  learnedToDictionary?: boolean;
   attemptNumber: number;
   gaveUp?: boolean;
   challengeType: string;
@@ -332,6 +402,7 @@ export function createFeedbackRecord(input: {
   storyContext?: string[];
   domSnapshot?: FeedbackDomSnapshot;
   userCorrectAnswer?: string;
+  userSubmittedAnswer?: string;
   duolingoOfficialAnswer?: string;
   duolingoVerdict?: DuolingoVerdict;
   aiStatus?: AiTraceStatus;
@@ -346,9 +417,21 @@ export function createFeedbackRecord(input: {
     typeof input.userCorrectAnswer === 'string' && input.userCorrectAnswer.trim()
       ? input.userCorrectAnswer.trim().slice(0, 400)
       : undefined;
+  const cleanSubmitted =
+    typeof input.userSubmittedAnswer === 'string' && input.userSubmittedAnswer.trim()
+      ? input.userSubmittedAnswer.trim().slice(0, 400)
+      : undefined;
   const cleanOfficial =
     typeof input.duolingoOfficialAnswer === 'string' && input.duolingoOfficialAnswer.trim()
       ? input.duolingoOfficialAnswer.trim().slice(0, 400)
+      : undefined;
+  const cleanCaptureMode =
+    input.captureMode && VALID_CAPTURE_MODES.has(input.captureMode)
+      ? input.captureMode
+      : undefined;
+  const cleanPassiveOutcome =
+    input.passiveOutcome && VALID_PASSIVE_OUTCOMES.has(input.passiveOutcome)
+      ? input.passiveOutcome
       : undefined;
   const cleanScreenshot = isValidScreenshotDataUrl(input.screenshotDataUrl)
     ? input.screenshotDataUrl
@@ -389,6 +472,12 @@ export function createFeedbackRecord(input: {
     timestamp: new Date().toISOString(),
     extensionVersion: input.extensionVersion || EXTENSION_VERSION,
     vote: input.vote,
+    ...(cleanCaptureMode ? { captureMode: cleanCaptureMode } : {}),
+    ...(typeof input.popupCollapsed === 'boolean' ? { popupCollapsed: input.popupCollapsed } : {}),
+    ...(cleanPassiveOutcome ? { passiveOutcome: cleanPassiveOutcome } : {}),
+    ...(typeof input.learnedToDictionary === 'boolean'
+      ? { learnedToDictionary: input.learnedToDictionary }
+      : {}),
     attemptNumber: Math.max(1, Math.min(MAX_DISLIKES_BEFORE_GIVE_UP, Math.floor(input.attemptNumber || 1))),
     gaveUp: Boolean(input.gaveUp),
     challengeType: String(input.challengeType || 'unknown').slice(0, 48),
@@ -420,6 +509,7 @@ export function createFeedbackRecord(input: {
       : {}),
     ...(input.domSnapshot ? { domSnapshot: input.domSnapshot } : {}),
     ...(cleanCorrection ? { userCorrectAnswer: cleanCorrection } : {}),
+    ...(cleanSubmitted ? { userSubmittedAnswer: cleanSubmitted } : {}),
     ...(cleanOfficial ? { duolingoOfficialAnswer: cleanOfficial } : {}),
     ...(input.duolingoVerdict === 'correct' || input.duolingoVerdict === 'incorrect'
       ? { duolingoVerdict: input.duolingoVerdict }
@@ -497,20 +587,38 @@ export function applyOfficialDuolingoVerdictToLogs(
     resolvedDirection: CourseDirection;
     promptText: string;
     suggestedAnswer?: string;
+    fullSentence?: string;
     source?: string;
     verdict: DuolingoVerdict;
     officialAnswer?: string;
+    userSubmittedAnswer?: string;
+    popupCollapsed?: boolean;
+    learnedToDictionary?: boolean;
     choices?: string[];
     wordBank?: string[];
     aiStatus?: AiTraceStatus;
     rawCandidates?: string[];
     confidenceLevel?: ConfidenceLevel;
+    extensionVersion?: string;
   }
 ): FeedbackRecord[] {
   const cleanOfficial =
     typeof params.officialAnswer === 'string' && params.officialAnswer.trim()
       ? params.officialAnswer.trim().slice(0, 400)
       : undefined;
+  const cleanSubmitted =
+    typeof params.userSubmittedAnswer === 'string' && params.userSubmittedAnswer.trim()
+      ? params.userSubmittedAnswer.trim().slice(0, 400)
+      : undefined;
+  const verifiedAnswer = cleanOfficial || (params.verdict === 'correct' ? cleanSubmitted : undefined);
+  const passiveOutcome = verifiedAnswer
+    ? evaluatePassiveDuolingoOutcome({
+        suggestedAnswer: params.suggestedAnswer,
+        fullSentence: params.fullSentence,
+        verifiedAnswer,
+      })
+    : undefined;
+
   const targetSessionKey = makeDirectionAgnosticSessionKey(
     params.challengeType,
     params.promptText
@@ -525,23 +633,33 @@ export function applyOfficialDuolingoVerdictToLogs(
     next[idx] = {
       ...next[idx],
       duolingoVerdict: params.verdict,
-      ...(cleanOfficial ? { duolingoOfficialAnswer: cleanOfficial } : {}),
+      ...(verifiedAnswer ? { duolingoOfficialAnswer: verifiedAnswer } : {}),
+      ...(cleanSubmitted ? { userSubmittedAnswer: cleanSubmitted } : {}),
+      ...(passiveOutcome ? { passiveOutcome } : {}),
+      ...(typeof params.learnedToDictionary === 'boolean'
+        ? { learnedToDictionary: params.learnedToDictionary }
+        : {}),
     };
     return next;
   }
 
-  // Only create a new passive record automatically when Duolingo shows an official solution on incorrect verdict
-  if (params.verdict !== 'incorrect' || !cleanOfficial) {
+  // Record passive lesson whenever Duolingo provides a verified correct answer (either from Check-incorrect official solution or Check-correct verified submission)
+  if (!verifiedAnswer) {
     return logs;
   }
 
   const cleanSuggested = (params.suggestedAnswer || '').trim();
-  const hintMatchedOfficial =
-    Boolean(cleanSuggested) &&
-    normalizeFeedbackText(cleanSuggested) === normalizeFeedbackText(cleanOfficial);
+  const outcome = passiveOutcome || 'learned_only';
+  const captureMode: FeedbackCaptureMode = params.popupCollapsed
+    ? 'passive_collapsed'
+    : 'passive_expanded';
 
   const created = createFeedbackRecord({
-    vote: hintMatchedOfficial ? 'like' : 'dislike',
+    vote: outcome === 'eval_match' ? 'like' : 'dislike',
+    captureMode,
+    popupCollapsed: Boolean(params.popupCollapsed),
+    passiveOutcome: outcome,
+    learnedToDictionary: Boolean(params.learnedToDictionary),
     attemptNumber: 1,
     gaveUp: false,
     challengeType: params.challengeType,
@@ -550,15 +668,17 @@ export function applyOfficialDuolingoVerdictToLogs(
     promptText: params.promptText,
     suggestedAnswer: cleanSuggested,
     rejectedAnswers:
-      !hintMatchedOfficial && cleanSuggested ? [cleanSuggested] : [],
-    source: params.source || 'Banner Resmi Duolingo',
+      outcome === 'eval_mismatch' && cleanSuggested ? [cleanSuggested] : [],
+    source: params.source || (params.popupCollapsed ? 'Belajar Pasif (Terlipat)' : 'Banner Resmi Duolingo'),
     choices: params.choices,
     wordBank: params.wordBank,
-    duolingoVerdict: 'incorrect',
-    duolingoOfficialAnswer: cleanOfficial,
-    aiStatus: params.aiStatus,
+    duolingoVerdict: params.verdict,
+    duolingoOfficialAnswer: verifiedAnswer,
+    userSubmittedAnswer: cleanSubmitted,
+    aiStatus: params.aiStatus || (params.popupCollapsed ? 'local_only' : undefined),
     rawCandidates: params.rawCandidates,
     confidenceLevel: params.confidenceLevel,
+    extensionVersion: params.extensionVersion,
   });
 
   return [created, ...logs].slice(0, MAX_FEEDBACK_LOGS);
@@ -593,7 +713,7 @@ export function sanitizeFeedbackLogs(rawList: unknown): FeedbackRecord[] {
       extensionVersion:
         typeof rec.extensionVersion === 'string' && rec.extensionVersion.trim()
           ? rec.extensionVersion.trim().slice(0, 20)
-          : EXTENSION_VERSION,
+          : 'unknown',
       vote,
       attemptNumber:
         typeof rec.attemptNumber === 'number' && Number.isFinite(rec.attemptNumber)
@@ -682,8 +802,23 @@ export function sanitizeFeedbackLogs(rawList: unknown): FeedbackRecord[] {
       };
     }
 
+    if (typeof rec.captureMode === 'string' && VALID_CAPTURE_MODES.has(rec.captureMode)) {
+      record.captureMode = rec.captureMode as FeedbackCaptureMode;
+    }
+    if (typeof rec.popupCollapsed === 'boolean') {
+      record.popupCollapsed = rec.popupCollapsed;
+    }
+    if (typeof rec.passiveOutcome === 'string' && VALID_PASSIVE_OUTCOMES.has(rec.passiveOutcome)) {
+      record.passiveOutcome = rec.passiveOutcome as PassiveEvaluationOutcome;
+    }
+    if (typeof rec.learnedToDictionary === 'boolean') {
+      record.learnedToDictionary = rec.learnedToDictionary;
+    }
     if (typeof rec.userCorrectAnswer === 'string' && rec.userCorrectAnswer.trim()) {
       record.userCorrectAnswer = rec.userCorrectAnswer.trim().slice(0, 400);
+    }
+    if (typeof rec.userSubmittedAnswer === 'string' && rec.userSubmittedAnswer.trim()) {
+      record.userSubmittedAnswer = rec.userSubmittedAnswer.trim().slice(0, 400);
     }
     if (typeof rec.duolingoOfficialAnswer === 'string' && rec.duolingoOfficialAnswer.trim()) {
       record.duolingoOfficialAnswer = rec.duolingoOfficialAnswer.trim().slice(0, 400);
@@ -795,9 +930,16 @@ export function buildFeedbackAnalysisReport(
   let totalGaveUp = 0;
   let totalWithCorrection = 0;
   let totalOfficialCaptured = 0;
+  let totalPassiveCaptures = 0;
+  let totalPassiveCollapsed = 0;
+  let totalPassiveMatches = 0;
+  let totalPassiveMismatches = 0;
+  let totalPassiveMisses = 0;
+  let totalLearnedFromPassive = 0;
   let totalAiServerHits = 0;
   let totalWithScreenshot = 0;
 
+  const byVersionMap = new Map<string, ExtensionVersionStats>();
   const byTypeMap = new Map<string, ChallengeTypeStats>();
   const bySourceMap = new Map<string, { source: string; likes: number; dislikes: number }>();
   const byAiStatusMap = new Map<string, number>();
@@ -811,6 +953,42 @@ export function buildFeedbackAnalysisReport(
     if (log.duolingoOfficialAnswer && log.duolingoOfficialAnswer.trim()) totalOfficialCaptured += 1;
     if (log.aiStatus === 'ok' || /fallback ai/i.test(log.source || '')) totalAiServerHits += 1;
     if (log.screenshotDataUrl) totalWithScreenshot += 1;
+
+    const isPassive =
+      log.captureMode === 'passive_collapsed' ||
+      log.captureMode === 'passive_expanded' ||
+      Boolean(log.passiveOutcome);
+    if (isPassive) totalPassiveCaptures += 1;
+    if (log.captureMode === 'passive_collapsed' || (isPassive && log.popupCollapsed)) {
+      totalPassiveCollapsed += 1;
+    }
+    if (log.passiveOutcome === 'eval_match') totalPassiveMatches += 1;
+    if (log.passiveOutcome === 'eval_mismatch') totalPassiveMismatches += 1;
+    if (log.passiveOutcome === 'eval_missed') totalPassiveMisses += 1;
+    if (log.learnedToDictionary) totalLearnedFromPassive += 1;
+
+    const verKey =
+      typeof log.extensionVersion === 'string' && log.extensionVersion.trim()
+        ? log.extensionVersion.trim()
+        : 'unknown';
+    const verStat = byVersionMap.get(verKey) ?? {
+      version: verKey,
+      total: 0,
+      likes: 0,
+      dislikes: 0,
+      passiveCaptures: 0,
+      passiveMatches: 0,
+      passiveMismatches: 0,
+      passiveMisses: 0,
+    };
+    verStat.total += 1;
+    if (log.vote === 'like') verStat.likes += 1;
+    else verStat.dislikes += 1;
+    if (isPassive) verStat.passiveCaptures += 1;
+    if (log.passiveOutcome === 'eval_match') verStat.passiveMatches += 1;
+    if (log.passiveOutcome === 'eval_mismatch') verStat.passiveMismatches += 1;
+    if (log.passiveOutcome === 'eval_missed') verStat.passiveMisses += 1;
+    byVersionMap.set(verKey, verStat);
 
     const typeKey = log.challengeType || 'unknown';
     const typeStat = byTypeMap.get(typeKey) ?? {
@@ -843,6 +1021,11 @@ export function buildFeedbackAnalysisReport(
   const likeRatePercent =
     totalVotes > 0 ? Math.round((totalLikes / totalVotes) * 100) : null;
 
+  const byExtensionVersion = Array.from(byVersionMap.values()).sort(
+    (a, b) => b.total - a.total || b.version.localeCompare(a.version)
+  );
+  const versionsPresent = byExtensionVersion.map((v) => v.version);
+
   const byChallengeType = Array.from(byTypeMap.values()).sort(
     (a, b) => b.dislikes - a.dislikes || b.likes - a.likes
   );
@@ -861,11 +1044,17 @@ export function buildFeedbackAnalysisReport(
     : feedbackLogs.map(stripScreenshotFromRecord)
   ).slice(0, MAX_FEEDBACK_LOGS);
 
+  const isPassiveRecord = (l: FeedbackRecord) =>
+    l.captureMode === 'passive_collapsed' ||
+    l.captureMode === 'passive_expanded' ||
+    Boolean(l.passiveOutcome);
+
   return {
     app: "Junior's Hints",
     reportType: 'feedback-analysis',
-    schemaVersion: '1.1.0',
+    schemaVersion: '1.2.0',
     extensionVersion: EXTENSION_VERSION,
+    versionsPresent,
     exportedAt: new Date().toISOString(),
     ...(!includeScreenshots ? { compactExport: true } : {}),
     summary: {
@@ -875,10 +1064,17 @@ export function buildFeedbackAnalysisReport(
       totalGaveUp,
       totalWithCorrection,
       totalOfficialCaptured,
+      totalPassiveCaptures,
+      totalPassiveCollapsed,
+      totalPassiveMatches,
+      totalPassiveMismatches,
+      totalPassiveMisses,
+      totalLearnedFromPassive,
       totalAiServerHits,
       totalWithScreenshot,
       likeRatePercent,
       uniqueDislikedChallenges: Object.keys(dislikedAnswers).length,
+      byExtensionVersion,
       byChallengeType,
       bySource,
       byAiStatus,
@@ -891,6 +1087,13 @@ export function buildFeedbackAnalysisReport(
       .slice(0, 50),
     recentOfficialCaptureCases: outputLogs
       .filter((l) => Boolean(l.duolingoOfficialAnswer && l.duolingoOfficialAnswer.trim()))
+      .slice(0, 50),
+    recentPassiveLessons: outputLogs.filter(isPassiveRecord).slice(0, 80),
+    recentPassiveMismatchCases: outputLogs
+      .filter((l) => l.passiveOutcome === 'eval_mismatch')
+      .slice(0, 50),
+    recentPassiveMissCases: outputLogs
+      .filter((l) => l.passiveOutcome === 'eval_missed')
       .slice(0, 50),
     feedbackLogs: outputLogs,
   };

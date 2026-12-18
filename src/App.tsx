@@ -336,6 +336,7 @@ export default function App() {
           source,
           verdict,
           officialAnswer: cleanOfficial || undefined,
+          learnedToDictionary: Boolean(canLearn && (cleanOfficial || (verdict === 'correct' && suggestedAnswer.trim()))),
           choices: challenge.choices,
           wordBank: challenge.wordBank,
           aiStatus: params.aiStatus,
@@ -453,13 +454,13 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = 'juniors-hints-feedback-analysis.json';
+    link.download = `juniors-hints-feedback-analysis-v${report.extensionVersion}.json`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     showToast(
-      `Laporan ringkas (tanpa base64 gambar) diekspor (${feedbackLogs.length} catatan).`
+      `Laporan ringkas v${report.extensionVersion} diekspor (${feedbackLogs.length} catatan).`
     );
   }, [feedbackLogs, dislikedAnswers, showToast]);
 
@@ -473,13 +474,13 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = 'juniors-hints-feedback-full.json';
+    link.download = `juniors-hints-feedback-full-v${report.extensionVersion}.json`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     showToast(
-      `Laporan lengkap (+screenshot) diekspor (${feedbackLogs.length} catatan).`
+      `Laporan lengkap (+screenshot) v${report.extensionVersion} diekspor (${feedbackLogs.length} catatan).`
     );
   }, [feedbackLogs, dislikedAnswers, showToast]);
 
@@ -488,7 +489,7 @@ export default function App() {
       includeScreenshots: false,
     });
     await copyTextToClipboard(JSON.stringify(report, null, 2));
-    showToast('Laporan JSON ringkas disalin — tempel ke chat agar bisa dianalisis cepat.');
+    showToast(`Laporan JSON ringkas v${report.extensionVersion} disalin — siap ditempel untuk dianalisis.`);
   }, [feedbackLogs, dislikedAnswers, showToast]);
 
   const handleClearFeedbackLogs = useCallback(() => {

@@ -3346,6 +3346,17 @@ function buildContentJs(defaultApiEndpoint: string): string {
   const HOST_ID = 'juniors-hints-shadow-host';
   const DEFAULT_API_ENDPOINT = ${JSON.stringify(defaultApiEndpoint)};
   const EXTENSION_VERSION = ${JSON.stringify(APP_VERSION)};
+  function getRuntimeExtensionVersion() {
+    try {
+      if (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.getManifest === 'function') {
+        const manifest = chrome.runtime.getManifest();
+        if (manifest && typeof manifest.version === 'string' && manifest.version.trim()) {
+          return manifest.version.trim();
+        }
+      }
+    } catch {}
+    return EXTENSION_VERSION;
+  }
   const MAX_LEARNED_ENTRIES = 5000;
   const MAX_FEEDBACK_LOGS = 500;
   const MAX_SCREENSHOTS_STORED = 15;
@@ -3420,6 +3431,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
       gaveUp: false,
       reevaluating: false,
       userCorrectAnswer: '',
+      lastUserAnswer: '',
       duolingoOfficialAnswer: '',
       duolingoVerdict: '',
       showCorrectionBox: false,
@@ -3483,6 +3495,9 @@ function buildContentJs(defaultApiEndpoint: string): string {
         gaveUp: false,
         reevaluating: false,
         userCorrectAnswer: '',
+        lastUserAnswer: '',
+        duolingoOfficialAnswer: '',
+        duolingoVerdict: '',
         showCorrectionBox: false,
       };
     }
@@ -3701,11 +3716,22 @@ function buildContentJs(defaultApiEndpoint: string): string {
     }
 
     const domSnapshot = captureDomDiagnosticSnapshot(detected);
+    const runtimeVersion = getRuntimeExtensionVersion();
     const record = {
       id: 'fb-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7),
       timestamp: new Date().toISOString(),
-      extensionVersion: EXTENSION_VERSION,
+      extensionVersion: runtimeVersion,
       vote: vote === 'like' ? 'like' : 'dislike',
+      captureMode:
+        extraInfo.captureMode === 'passive_collapsed' ||
+        extraInfo.captureMode === 'passive_expanded' ||
+        extraInfo.captureMode === 'manual'
+          ? extraInfo.captureMode
+          : 'manual',
+      popupCollapsed:
+        typeof extraInfo.popupCollapsed === 'boolean'
+          ? extraInfo.popupCollapsed
+          : Boolean(state.popupCollapsed || !state.enabled),
       attemptNumber: Math.max(1, Math.min(MAX_DISLIKES, Number(attemptNumber) || 1)),
       gaveUp: Boolean(gaveUp),
       challengeType: String((detected && detected.type) || 'unknown').slice(0, 48),
@@ -3722,6 +3748,17 @@ function buildContentJs(defaultApiEndpoint: string): string {
       domSnapshot,
     };
 
+    if (
+      extraInfo.passiveOutcome === 'eval_match' ||
+      extraInfo.passiveOutcome === 'eval_mismatch' ||
+      extraInfo.passiveOutcome === 'eval_missed' ||
+      extraInfo.passiveOutcome === 'learned_only'
+    ) {
+      record.passiveOutcome = extraInfo.passiveOutcome;
+    }
+    if (typeof extraInfo.learnedToDictionary === 'boolean') {
+      record.learnedToDictionary = extraInfo.learnedToDictionary;
+    }
     if (detected && typeof detected.choiceIndex === 'number') {
       record.choiceIndex = detected.choiceIndex;
     }
@@ -3745,6 +3782,9 @@ function buildContentJs(defaultApiEndpoint: string): string {
     }
     if (typeof extraInfo.userCorrectAnswer === 'string' && extraInfo.userCorrectAnswer.trim()) {
       record.userCorrectAnswer = extraInfo.userCorrectAnswer.trim().slice(0, 400);
+    }
+    if (typeof extraInfo.userSubmittedAnswer === 'string' && extraInfo.userSubmittedAnswer.trim()) {
+      record.userSubmittedAnswer = extraInfo.userSubmittedAnswer.trim().slice(0, 400);
     }
     if (typeof extraInfo.duolingoOfficialAnswer === 'string' && extraInfo.duolingoOfficialAnswer.trim()) {
       record.duolingoOfficialAnswer = extraInfo.duolingoOfficialAnswer.trim().slice(0, 400);
@@ -3820,8 +3860,107 @@ function buildContentJs(defaultApiEndpoint: string): string {
     return { record, domSnapshot };
   }
 
-  // Penangkap pasif solusi resmi dari banner Duolingo setelah pengguna menekan tombol CHECK
-  function extractOfficialAnswerFromBlame(blameEl) {
+  // Penangkap pasif jawaban pengguna & solusi resmi dari banner Duolingo setelah pengguna menekan tombol CHECK
+  function extractUserSubmittedAnswerFromDom(detected) {
+    if (!detected) return '';
+    try {
+      const root =
+        document.querySelector('[data-test*="challenge"]') ||
+        document.querySelector('[data-test="stories-player"]') ||
+        document.querySelector('main');
+      if (!root) return '';
+
+      if (detected.type === 'translate_text' || detected.type === 'listening_text') {
+        const inp = root.querySelector(
+          'textarea[data-test="challenge-translate-input"], textarea, input[type="text"], input:not([type])'
+        );
+        const val = inp && typeof inp.value === 'string' ? inp.value.trim() : '';
+        if (val) return val.slice(0, 360);
+      }
+
+      if (detected.type === 'fill_blank') {
+        const inputs = Array.from(
+          root.querySelectorAll('input[type="text"], input:not([type]), textarea')
+        )
+          .filter((el) => !el.closest('#' + HOST_ID))
+          .map((el) => (typeof el.value === 'string' ? el.value.trim() : ''))
+          .filter(Boolean);
+        if (inputs.length > 0) {
+          if (detected.blankTemplate) {
+            return window.JuniorsHintsDict.fillBlankTemplate(detected.blankTemplate, inputs).slice(0, 360);
+          }
+          return inputs.join(' ').slice(0, 360);
+        }
+      }
+
+      if (detected.type === 'word_bank') {
+        const wordBankBox = root.querySelector('[data-test="word-bank"]');
+        const allTapButtons = Array.from(
+          root.querySelectorAll('[data-test$="-challenge-tap-token"], [data-test="challenge-tap-token"]')
+        ).filter((btn) => {
+          if (btn.closest('#' + HOST_ID)) return false;
+          if (wordBankBox && wordBankBox.contains(btn)) return false;
+          if (btn.getAttribute('aria-disabled') === 'true') return false;
+          const r = btn.getBoundingClientRect ? btn.getBoundingClientRect() : null;
+          return r && r.width > 0 && r.height > 0;
+        });
+        if (allTapButtons.length > 0) {
+          const ordered = allTapButtons
+            .map((btn) => {
+              const r = btn.getBoundingClientRect();
+              const textNode = btn.querySelector('[data-test="challenge-tap-token-text"]');
+              const raw = textNode ? textNode.textContent : btn.textContent;
+              return {
+                text: window.JuniorsHintsDict.cleanChoiceText(raw || ''),
+                top: Math.round(r.top / 16),
+                left: r.left,
+              };
+            })
+            .filter((item) => Boolean(item.text))
+            .sort((a, b) => a.top - b.top || a.left - b.left);
+          if (ordered.length > 0) {
+            return ordered.map((item) => item.text).join(' ').slice(0, 360);
+          }
+        }
+      }
+
+      if (detected.type === 'multiple_choice' || detected.type === 'story_mode') {
+        const selectedChoice = root.querySelector(
+          '[data-test="challenge-choice"][aria-checked="true"], [data-test="challenge-choice"][aria-pressed="true"], [data-test="stories-choice"][aria-checked="true"], [data-test="stories-choice"][aria-pressed="true"]'
+        );
+        if (selectedChoice) {
+          const text = extractChoiceText(selectedChoice);
+          if (text) return text.slice(0, 360);
+        }
+        const checkedInput = root.querySelector(
+          '[data-test="challenge-choice"] input:checked, [role="radio"][aria-checked="true"]'
+        );
+        if (checkedInput) {
+          const hostChoice =
+            checkedInput.closest('[data-test="challenge-choice"], [role="radio"]') || checkedInput;
+          const text = extractChoiceText(hostChoice);
+          if (text) return text.slice(0, 360);
+        }
+      }
+    } catch {}
+    return '';
+  }
+
+  function captureCurrentUserAnswerSnapshot(detected) {
+    const target = detected || state.lastRenderedData;
+    if (!target || !target.promptText) return '';
+    const answer = extractUserSubmittedAnswerFromDom(target);
+    if (answer) {
+      const fbKey = makeFeedbackKey(target);
+      if (fbKey) {
+        const session = ensureChallengeSession(fbKey);
+        session.lastUserAnswer = answer;
+      }
+    }
+    return answer;
+  }
+
+  function extractOfficialAnswerFromBlame(blameEl, verdict) {
     if (!blameEl) return '';
     const heading = blameEl.querySelector('h2, h3');
     const headingText = heading ? String(heading.textContent || '').trim() : '';
@@ -3832,7 +3971,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
       .filter(Boolean)
       .filter(
         (l) =>
-          !/^(report|segnala|discuss|continue|continua|got it|ok|capito|correct solution:?|another correct solution:?|soluzione corretta:?|meaning:?|significato:?|nicely done!?|great job!?|excellent!?|good job!?|ottimo!?|bravo!?|esatto!?)$/i.test(
+          !/^(report|segnala|discuss|continue|continua|got it|ok|capito|correct solution:?|another correct solution:?|soluzione corretta:?|meaning:?|significato:?|nicely done!?|great job!?|excellent!?|good job!?|awesome!?|amazing!?|correct!?|ottimo!?|bravo!?|esatto!?|perfetto!?)$/i.test(
             l
           )
       );
@@ -3844,11 +3983,22 @@ function buildContentJs(defaultApiEndpoint: string): string {
         return m[1].trim().slice(0, 320);
       }
     }
-    if (/correct solution|soluzione corretta|meaning|significato/i.test(headingText) && heading && heading.nextElementSibling) {
+    if (/correct solution|another correct solution|soluzione corretta|meaning|significato/i.test(headingText) && heading && heading.nextElementSibling) {
       const sibText = String(heading.nextElementSibling.textContent || '').trim();
       if (sibText && sibText.length >= 2 && sibText.length <= 320) {
         return sibText;
       }
+    }
+    // Pada banner benar (blame-correct), hindari mengambil pesan pujian acak jika bukan baris solusi/arti
+    if (verdict === 'correct') {
+      const labelMatch = rawText.match(/(?:meaning|significato|another correct solution|correct solution)\\s*:?\\s*\\n+([^\\n]{2,320})/i);
+      if (labelMatch && labelMatch[1]) {
+        const candidate = labelMatch[1].trim();
+        if (candidate && !/^(report|segnala|discuss|continue|continua)$/i.test(candidate)) {
+          return candidate.slice(0, 320);
+        }
+      }
+      return '';
     }
     if (lines.length >= 1) {
       const candidate = lines[0];
@@ -3857,6 +4007,29 @@ function buildContentJs(defaultApiEndpoint: string): string {
       }
     }
     return '';
+  }
+
+  function evaluatePassiveShadowOutcome(activeData, verifiedAnswer) {
+    const normVerified = window.JuniorsHintsDict.normalize(verifiedAnswer || '');
+    const normSuggested = window.JuniorsHintsDict.normalize(
+      (activeData && (activeData.answer || activeData.storyHintSummary)) || ''
+    );
+    const normFull = window.JuniorsHintsDict.normalize(
+      (activeData && activeData.fullSentence) || ''
+    );
+    if (!normSuggested && !normFull) {
+      return 'eval_missed';
+    }
+    if (!normVerified) {
+      return 'learned_only';
+    }
+    if (
+      (normSuggested && normSuggested === normVerified) ||
+      (normFull && normFull === normVerified)
+    ) {
+      return 'eval_match';
+    }
+    return 'eval_mismatch';
   }
 
   function scanDuolingoCheckBanner() {
@@ -3872,63 +4045,89 @@ function buildContentJs(defaultApiEndpoint: string): string {
     if (!correctEl && !incorrectEl) return;
 
     const verdict = incorrectEl ? 'incorrect' : 'correct';
-    const officialAnswer = incorrectEl ? extractOfficialAnswerFromBlame(incorrectEl) : '';
     const fbKey = makeFeedbackKey(activeData);
-    const bannerSig = fbKey + '|' + verdict + '|' + officialAnswer;
+    const session = ensureChallengeSession(fbKey);
+    const domUserAnswer = extractUserSubmittedAnswerFromDom(activeData);
+    const userSubmittedAnswer = domUserAnswer || session.lastUserAnswer || '';
+    const bannerAnswer = extractOfficialAnswerFromBlame(
+      incorrectEl || correctEl,
+      verdict
+    );
+    const verifiedAnswer =
+      verdict === 'incorrect'
+        ? bannerAnswer
+        : bannerAnswer || userSubmittedAnswer;
+
+    const bannerSig = fbKey + '|' + verdict + '|' + verifiedAnswer;
     if (bannerSig === state.lastCapturedBannerSig) return;
     state.lastCapturedBannerSig = bannerSig;
 
-    const session = ensureChallengeSession(fbKey);
     session.duolingoVerdict = verdict;
-
-    if (verdict === 'correct') {
-      // Auto-Learn Verified-Only: promosikan hint yang baru saja terbukti benar oleh Duolingo!
-      if (
-        state.autoLearn &&
-        activeData.answer &&
-        activeData.confidenceLevel !== 'low' &&
-        activeData.type !== 'story_mode' &&
-        activeData.type !== 'speaking_hint' &&
-        activeData.type !== 'match_pairs' &&
-        activeData.type !== 'listen_match'
-      ) {
-        const answerToLearn =
-          activeData.type === 'fill_blank' && activeData.fullSentence
-            ? activeData.fullSentence
-            : activeData.answer;
-        if (answerToLearn && !isAnswerTooShortForPrompt(activeData.promptText, answerToLearn)) {
-          persistLearnedEntry(
-            activeData.promptText,
-            answerToLearn,
-            'Terverifikasi benar oleh Duolingo (Auto-Learn).',
-            activeData.resolvedDirection
-          );
-        }
-      }
-      return;
+    if (verifiedAnswer) {
+      session.duolingoOfficialAnswer = verifiedAnswer;
     }
 
-    if (verdict === 'incorrect' && officialAnswer) {
-      session.duolingoOfficialAnswer = officialAnswer;
-      const wrongAnswer = String(activeData.answer || '').trim();
-      if (wrongAnswer) {
-        removeLearnedEntry(activeData.promptText, wrongAnswer, activeData.resolvedDirection);
-      }
-      if (
-        state.autoLearn &&
-        activeData.type !== 'match_pairs' &&
-        activeData.type !== 'listen_match' &&
-        activeData.type !== 'story_mode' &&
-        activeData.type !== 'speaking_hint'
-      ) {
-        persistLearnedEntry(
-          activeData.promptText,
-          officialAnswer,
-          'Solusi resmi Duolingo tertangkap otomatis.',
-          activeData.resolvedDirection
-        );
-      }
+    const isCollapsedOrHidden = Boolean(state.popupCollapsed || !state.enabled);
+    const captureMode = isCollapsedOrHidden ? 'passive_collapsed' : 'passive_expanded';
+    const passiveOutcome = verifiedAnswer
+      ? evaluatePassiveShadowOutcome(activeData, verifiedAnswer)
+      : '';
+    const suggestedAnswer = String(
+      activeData.answer || activeData.storyHintSummary || ''
+    ).trim();
 
+    // 1. Jika usulan ekstensi ternyata SALAH dibanding jawaban benar Duolingo, bersihkan dari Auto-Learn & daftar hitamkan!
+    if (passiveOutcome === 'eval_mismatch' && suggestedAnswer) {
+      removeLearnedEntry(activeData.promptText, suggestedAnswer, activeData.resolvedDirection);
+      if (fbKey) {
+        const prevRejected = getPersistedRejectedForKey(fbKey);
+        if (!window.JuniorsHintsDict.isRejectedAnswer(suggestedAnswer, prevRejected)) {
+          const nextMap = Object.assign({}, state.dislikedAnswers);
+          nextMap[fbKey] = [...prevRejected, suggestedAnswer].slice(-12);
+          const keys = Object.keys(nextMap);
+          if (keys.length > MAX_DISLIKED_KEYS) {
+            delete nextMap[keys[0]];
+          }
+          state.dislikedAnswers = nextMap;
+          if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+            chrome.storage.local.set({ dislikedAnswers: state.dislikedAnswers });
+          }
+        }
+      }
+    }
+
+    // 2. Pelajari jawaban benar terverifikasi dari Duolingo (termasuk saat popup terlipat/collapsed!)
+    let learnedToDictionary = false;
+    const canLearnType =
+      activeData.type !== 'match_pairs' &&
+      activeData.type !== 'listen_match' &&
+      activeData.type !== 'story_mode' &&
+      activeData.type !== 'story_line' &&
+      activeData.type !== 'speaking_hint';
+    if (
+      state.autoLearn &&
+      verifiedAnswer &&
+      canLearnType &&
+      !isAnswerTooShortForPrompt(activeData.promptText, verifiedAnswer)
+    ) {
+      const learnNote =
+        verdict === 'incorrect'
+          ? isCollapsedOrHidden
+            ? 'Dipetik pasif dari solusi resmi Duolingo (mode terlipat).'
+            : 'Solusi resmi Duolingo tertangkap otomatis.'
+          : isCollapsedOrHidden
+          ? 'Dipetik pasif dari jawaban benar terverifikasi Duolingo (mode terlipat).'
+          : 'Terverifikasi benar oleh Duolingo (Auto-Learn).';
+      learnedToDictionary = persistLearnedEntry(
+        activeData.promptText,
+        verifiedAnswer,
+        learnNote,
+        activeData.resolvedDirection
+      );
+    }
+
+    // 3. Simpan pelajaran & hasil evaluasi mandiri ke log analisis (termasuk saat collapsed atau lokal belum tahu)
+    if (verifiedAnswer) {
       const matchIdx = state.feedbackLogs.findIndex((rec) => {
         const recKey = makeFeedbackKey({
           type: rec.challengeType,
@@ -3939,8 +4138,13 @@ function buildContentJs(defaultApiEndpoint: string): string {
       });
       if (matchIdx !== -1) {
         const updated = Object.assign({}, state.feedbackLogs[matchIdx], {
-          duolingoVerdict: 'incorrect',
-          duolingoOfficialAnswer: officialAnswer,
+          duolingoVerdict: verdict,
+          duolingoOfficialAnswer: verifiedAnswer,
+          ...(userSubmittedAnswer ? { userSubmittedAnswer } : {}),
+          ...(passiveOutcome ? { passiveOutcome } : {}),
+          learnedToDictionary: Boolean(
+            state.feedbackLogs[matchIdx].learnedToDictionary || learnedToDictionary
+          ),
         });
         state.feedbackLogs = [
           ...state.feedbackLogs.slice(0, matchIdx),
@@ -3950,17 +4154,27 @@ function buildContentJs(defaultApiEndpoint: string): string {
         if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
           chrome.storage.local.set({ feedbackLogs: state.feedbackLogs });
         }
-      } else if (
-        wrongAnswer &&
-        window.JuniorsHintsDict.normalize(wrongAnswer) !==
-          window.JuniorsHintsDict.normalize(officialAnswer)
-      ) {
-        persistFeedbackData(activeData, 'dislike', 1, false, [wrongAnswer], {
-          duolingoVerdict: 'incorrect',
-          duolingoOfficialAnswer: officialAnswer,
+      } else {
+        const passiveVote = passiveOutcome === 'eval_match' ? 'like' : 'dislike';
+        const passiveRejected =
+          passiveOutcome === 'eval_mismatch' && suggestedAnswer ? [suggestedAnswer] : [];
+        const passiveAiStatus =
+          activeData.aiStatus || (isCollapsedOrHidden ? 'local_only' : undefined);
+        persistFeedbackData(activeData, passiveVote, 1, false, passiveRejected, {
+          captureMode,
+          popupCollapsed: isCollapsedOrHidden,
+          passiveOutcome: passiveOutcome || 'learned_only',
+          learnedToDictionary,
+          duolingoVerdict: verdict,
+          duolingoOfficialAnswer: verifiedAnswer,
+          userSubmittedAnswer,
+          aiStatus: passiveAiStatus,
         });
       }
+    }
 
+    // 4. Perbarui tampilan hanya jika popup sedang terbuka (jangan buka popup jika sedang terlipat/mati!)
+    if (state.enabled && !state.popupCollapsed && verdict === 'incorrect' && verifiedAnswer) {
       renderPopup(activeData, {
         feedbackMsg: 'Solusi resmi Duolingo tertangkap otomatis & disimpan.',
       });
@@ -7799,10 +8013,24 @@ function buildContentJs(defaultApiEndpoint: string): string {
   async function scanAndRender() {
     if (!state.enabled) {
       removeOverlay();
+      if (state.autoLearn) {
+        // Tetap pelajari kursus secara pasif & ringan (tanpa UI, tanpa panggilan AI/jaringan)
+        captureCurrentUserAnswerSnapshot();
+        scanDuolingoCheckBanner();
+        const passiveDetected = detectChallenge();
+        if (passiveDetected) {
+          state.lastRenderedData = passiveDetected;
+          captureCurrentUserAnswerSnapshot(passiveDetected);
+        }
+      }
       return;
     }
+    captureCurrentUserAnswerSnapshot();
     scanDuolingoCheckBanner();
     const detected = detectChallenge();
+    if (detected) {
+      captureCurrentUserAnswerSnapshot(detected);
+    }
     const fbKey = makeFeedbackKey(detected);
     if (detected && fbKey) {
       const session = ensureChallengeSession(fbKey);
@@ -7845,7 +8073,8 @@ function buildContentJs(defaultApiEndpoint: string): string {
     }
 
     if (detected && !detected.exact && state.aiFallback && state.popupCollapsed) {
-      // Hemat kuota Gemini & jaga bebas spoiler: tunda panggilan AI sampai pengguna klik ikon hint!
+      // Hemat kuota Gemini & jaga bebas spoiler: tunda panggilan AI sampai pengguna klik ikon hint,
+      // namun tetap simpan state soal lokal agar evaluasi pasif & Auto-Learn tetap berjalan saat CHECK!
       state.pendingAiPayload = { detected, sig };
       renderPopup(detected);
       return;
@@ -7922,8 +8151,17 @@ function buildContentJs(defaultApiEndpoint: string): string {
       'click',
       (ev) => {
         if (ev.target && ev.target.closest && ev.target.closest('#' + HOST_ID)) return;
+        captureCurrentUserAnswerSnapshot();
         scheduleScan(180);
         scheduleStoryFollowupScan();
+      },
+      true
+    );
+    document.addEventListener(
+      'input',
+      (ev) => {
+        if (ev.target && ev.target.closest && ev.target.closest('#' + HOST_ID)) return;
+        captureCurrentUserAnswerSnapshot();
       },
       true
     );
@@ -7931,6 +8169,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
       'keydown',
       (ev) => {
         if (ev.key === 'Enter' || ev.key === ' ') {
+          captureCurrentUserAnswerSnapshot();
           scheduleScan(220);
           scheduleStoryFollowupScan();
         }
@@ -8682,9 +8921,17 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   backupExport.addEventListener('click', () => {
+    const runtimeVer =
+      typeof chrome !== 'undefined' &&
+      chrome.runtime &&
+      typeof chrome.runtime.getManifest === 'function' &&
+      chrome.runtime.getManifest()?.version
+        ? chrome.runtime.getManifest().version
+        : ${JSON.stringify(APP_VERSION)};
     const payload = {
       app: "Junior's Hints",
-      version: ${JSON.stringify(APP_VERSION)},
+      version: runtimeVer,
+      extensionVersion: runtimeVer,
       exportedAt: new Date().toISOString(),
       preferences: {
         autoSuggest: toggleEnabled.checked,
@@ -9067,13 +9314,14 @@ function buildOptionsHtml(): string {
           </div>
         </div>
         <p class="hint">
-          Setiap klik <strong>Like</strong>, <strong>Dislike</strong>, dan <strong>solusi resmi Duolingo</strong> direkam bersama status server AI, kandidat mentah, dan kategori akar masalah. Gunakan <strong>Ekspor Ringkas</strong> untuk analisis cepat tanpa file besar.
+          Setiap klik <strong>Like</strong>, <strong>Dislike</strong>, <strong>solusi resmi Duolingo</strong>, serta <strong>pembelajaran &amp; evaluasi pasif saat popup terlipat</strong> direkam bersama versi ekstensi, status AI, dan akar masalah. Gunakan <strong>Ekspor Ringkas</strong> untuk analisis cepat.
         </p>
         <div class="stats-grid" id="opt-fb-stats">
           <div class="stat-box"><span class="stat-label">Like (Benar)</span><strong id="opt-fb-likes">0</strong></div>
           <div class="stat-box"><span class="stat-label">Dislike (Salah)</span><strong id="opt-fb-dislikes">0</strong></div>
           <div class="stat-box"><span class="stat-label">Menyerah (3x)</span><strong id="opt-fb-gaveup">0</strong></div>
           <div class="stat-box"><span class="stat-label">Solusi Resmi</span><strong id="opt-fb-official">0</strong></div>
+          <div class="stat-box"><span class="stat-label">Belajar Pasif</span><strong id="opt-fb-passive">0</strong></div>
           <div class="stat-box"><span class="stat-label">Koreksi Benar</span><strong id="opt-fb-corrections">0</strong></div>
           <div class="stat-box"><span class="stat-label">Server AI</span><strong id="opt-fb-aihits">0</strong></div>
           <div class="stat-box"><span class="stat-label">Screenshot</span><strong id="opt-fb-shots">0</strong></div>
@@ -9440,6 +9688,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const optFbDislikes = document.getElementById('opt-fb-dislikes');
   const optFbGaveUp = document.getElementById('opt-fb-gaveup');
   const optFbOfficial = document.getElementById('opt-fb-official');
+  const optFbPassive = document.getElementById('opt-fb-passive');
   const optFbCorrections = document.getElementById('opt-fb-corrections');
   const optFbAiHits = document.getElementById('opt-fb-aihits');
   const optFbShots = document.getElementById('opt-fb-shots');
@@ -9525,15 +9774,35 @@ document.addEventListener('DOMContentLoaded', () => {
     if (optThemeDark) optThemeDark.classList.toggle('active', themeMode === 'dark');
   }
 
+  function getRuntimeExtensionVersion() {
+    try {
+      if (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.getManifest === 'function') {
+        const manifest = chrome.runtime.getManifest();
+        if (manifest && typeof manifest.version === 'string' && manifest.version.trim()) {
+          return manifest.version.trim();
+        }
+      }
+    } catch {}
+    return ${JSON.stringify(APP_VERSION)};
+  }
+
   function buildAnalysisReport(options) {
     const includeScreenshots = !options || options.includeScreenshots !== false;
+    const runtimeVersion = getRuntimeExtensionVersion();
     let totalLikes = 0;
     let totalDislikes = 0;
     let totalGaveUp = 0;
     let totalWithCorrection = 0;
     let totalOfficialCaptured = 0;
+    let totalPassiveCaptures = 0;
+    let totalPassiveCollapsed = 0;
+    let totalPassiveMatches = 0;
+    let totalPassiveMismatches = 0;
+    let totalPassiveMisses = 0;
+    let totalLearnedFromPassive = 0;
     let totalAiServerHits = 0;
     let totalWithScreenshot = 0;
+    const byVersion = {};
     const byType = {};
     const bySource = {};
     const byAiStatus = {};
@@ -9546,6 +9815,44 @@ document.addEventListener('DOMContentLoaded', () => {
       if (log.duolingoOfficialAnswer && String(log.duolingoOfficialAnswer).trim()) totalOfficialCaptured += 1;
       if (log.aiStatus === 'ok' || /fallback ai/i.test(log.source || '')) totalAiServerHits += 1;
       if (log.screenshotDataUrl) totalWithScreenshot += 1;
+
+      const isPassive =
+        log.captureMode === 'passive_collapsed' ||
+        log.captureMode === 'passive_expanded' ||
+        Boolean(log.passiveOutcome);
+      if (isPassive) totalPassiveCaptures += 1;
+      if (log.captureMode === 'passive_collapsed' || (isPassive && log.popupCollapsed)) {
+        totalPassiveCollapsed += 1;
+      }
+      if (log.passiveOutcome === 'eval_match') totalPassiveMatches += 1;
+      if (log.passiveOutcome === 'eval_mismatch') totalPassiveMismatches += 1;
+      if (log.passiveOutcome === 'eval_missed') totalPassiveMisses += 1;
+      if (log.learnedToDictionary) totalLearnedFromPassive += 1;
+
+      const verKey =
+        typeof log.extensionVersion === 'string' && log.extensionVersion.trim()
+          ? log.extensionVersion.trim()
+          : 'unknown';
+      if (!byVersion[verKey]) {
+        byVersion[verKey] = {
+          version: verKey,
+          total: 0,
+          likes: 0,
+          dislikes: 0,
+          passiveCaptures: 0,
+          passiveMatches: 0,
+          passiveMismatches: 0,
+          passiveMisses: 0,
+        };
+      }
+      byVersion[verKey].total += 1;
+      if (log.vote === 'like') byVersion[verKey].likes += 1;
+      else byVersion[verKey].dislikes += 1;
+      if (isPassive) byVersion[verKey].passiveCaptures += 1;
+      if (log.passiveOutcome === 'eval_match') byVersion[verKey].passiveMatches += 1;
+      if (log.passiveOutcome === 'eval_mismatch') byVersion[verKey].passiveMismatches += 1;
+      if (log.passiveOutcome === 'eval_missed') byVersion[verKey].passiveMisses += 1;
+
       const t = log.challengeType || 'unknown';
       if (!byType[t]) byType[t] = { challengeType: t, likes: 0, dislikes: 0, gaveUps: 0 };
       if (log.vote === 'like') byType[t].likes += 1;
@@ -9563,17 +9870,28 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     }
     const outputLogs = feedbackLogs.slice(0, 500).map((rec) => {
-      if (includeScreenshots || !rec.screenshotDataUrl) return rec;
       const copy = Object.assign({}, rec);
-      delete copy.screenshotDataUrl;
+      if (!copy.extensionVersion) copy.extensionVersion = 'unknown';
+      if (!includeScreenshots && copy.screenshotDataUrl) {
+        delete copy.screenshotDataUrl;
+      }
       return copy;
     });
+    const byExtensionVersion = Object.values(byVersion).sort(
+      (a, b) => b.total - a.total || b.version.localeCompare(a.version)
+    );
+    const versionsPresent = byExtensionVersion.map((v) => v.version);
+    const isPassiveRecord = (l) =>
+      l.captureMode === 'passive_collapsed' ||
+      l.captureMode === 'passive_expanded' ||
+      Boolean(l.passiveOutcome);
     const totalVotes = totalLikes + totalDislikes;
     return {
       app: "Junior's Hints",
       reportType: 'feedback-analysis',
-      schemaVersion: '1.1.0',
-      extensionVersion: ${JSON.stringify(APP_VERSION)},
+      schemaVersion: '1.2.0',
+      extensionVersion: runtimeVersion,
+      versionsPresent,
       exportedAt: new Date().toISOString(),
       ...(!includeScreenshots ? { compactExport: true } : {}),
       summary: {
@@ -9583,10 +9901,17 @@ document.addEventListener('DOMContentLoaded', () => {
         totalGaveUp,
         totalWithCorrection,
         totalOfficialCaptured,
+        totalPassiveCaptures,
+        totalPassiveCollapsed,
+        totalPassiveMatches,
+        totalPassiveMismatches,
+        totalPassiveMisses,
+        totalLearnedFromPassive,
         totalAiServerHits,
         totalWithScreenshot,
         likeRatePercent: totalVotes > 0 ? Math.round((totalLikes / totalVotes) * 100) : null,
         uniqueDislikedChallenges: Object.keys(dislikedAnswers || {}).length,
+        byExtensionVersion,
         byChallengeType: Object.values(byType).sort((a, b) => b.dislikes - a.dislikes),
         bySource: Object.values(bySource).sort((a, b) => b.dislikes - a.dislikes),
         byAiStatus: Object.entries(byAiStatus).map(([status, count]) => ({ status, count })),
@@ -9600,6 +9925,13 @@ document.addEventListener('DOMContentLoaded', () => {
       recentOfficialCaptureCases: outputLogs
         .filter((l) => Boolean(l.duolingoOfficialAnswer && String(l.duolingoOfficialAnswer).trim()))
         .slice(0, 50),
+      recentPassiveLessons: outputLogs.filter(isPassiveRecord).slice(0, 80),
+      recentPassiveMismatchCases: outputLogs
+        .filter((l) => l.passiveOutcome === 'eval_mismatch')
+        .slice(0, 50),
+      recentPassiveMissCases: outputLogs
+        .filter((l) => l.passiveOutcome === 'eval_missed')
+        .slice(0, 50),
       feedbackLogs: outputLogs,
     };
   }
@@ -9611,6 +9943,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (optFbDislikes) optFbDislikes.textContent = String(report.summary.totalDislikes);
     if (optFbGaveUp) optFbGaveUp.textContent = String(report.summary.totalGaveUp);
     if (optFbOfficial) optFbOfficial.textContent = String(report.summary.totalOfficialCaptured);
+    if (optFbPassive) optFbPassive.textContent = String(report.summary.totalPassiveCaptures);
     if (optFbCorrections) optFbCorrections.textContent = String(report.summary.totalWithCorrection);
     if (optFbAiHits) optFbAiHits.textContent = String(report.summary.totalAiServerHits);
     if (optFbShots) optFbShots.textContent = String(report.summary.totalWithScreenshot);
@@ -9630,7 +9963,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const li = document.createElement('li');
       li.className = 'empty';
       li.textContent =
-        'Belum ada data Like/Dislike. Gunakan tombol Like atau Dislike di popup Duolingo untuk mulai merekam.';
+        'Belum ada data log. Klik Like/Dislike di popup atau selesaikan soal di Duolingo (termasuk saat popup terlipat) untuk merekam pembelajaran otomatis.';
       optFbList.appendChild(li);
       return;
     }
@@ -9647,6 +9980,12 @@ document.addEventListener('DOMContentLoaded', () => {
       voteTag.className = item.vote === 'like' ? 'fb-vote fb-like' : 'fb-vote fb-dislike';
       voteTag.textContent = item.gaveUp
         ? '[MENYERAH 3x]'
+        : item.passiveOutcome === 'eval_mismatch'
+        ? '[PASIF · USULAN SALAH]'
+        : item.passiveOutcome === 'eval_missed'
+        ? '[PASIF · BELAJAR BARU]'
+        : item.passiveOutcome === 'eval_match'
+        ? '[PASIF · COCOK]'
         : item.vote === 'like'
         ? '[LIKE]'
         : '[DISLIKE #' + (item.attemptNumber || 1) + ']';
@@ -9658,14 +9997,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
       const ansSpan = document.createElement('span');
       ansSpan.className = 'entry-it';
-      ansSpan.textContent = item.suggestedAnswer || '(kosong)';
+      ansSpan.textContent = item.suggestedAnswer || '(belum ada usulan lokal)';
       main.appendChild(ansSpan);
       body.appendChild(main);
 
       if (item.duolingoOfficialAnswer) {
         const offEl = document.createElement('div');
         offEl.className = 'fb-correction';
-        offEl.textContent = 'Solusi resmi Duolingo: ' + item.duolingoOfficialAnswer;
+        offEl.textContent = 'Jawaban benar Duolingo: ' + item.duolingoOfficialAnswer;
         body.appendChild(offEl);
       }
 
@@ -9679,6 +10018,12 @@ document.addEventListener('DOMContentLoaded', () => {
       const meta = document.createElement('div');
       meta.className = 'entry-note';
       const traceParts = [
+        'v' + (item.extensionVersion || 'unknown'),
+        item.captureMode === 'passive_collapsed'
+          ? 'Terlipat'
+          : item.captureMode === 'passive_expanded'
+          ? 'Pasif'
+          : '',
         item.challengeType || 'unknown',
         item.resolvedDirection || 'en-it',
         item.source || '',
@@ -10092,19 +10437,22 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function downloadAnalysisFile(includeScreenshots) {
     const report = buildAnalysisReport({ includeScreenshots });
+    const ver = report.extensionVersion || getRuntimeExtensionVersion();
     const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
     link.download = includeScreenshots
-      ? 'juniors-hints-feedback-full.json'
-      : 'juniors-hints-feedback-analysis.json';
+      ? 'juniors-hints-feedback-full-v' + ver + '.json'
+      : 'juniors-hints-feedback-analysis-v' + ver + '.json';
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     setStatus(
       (includeScreenshots ? 'Laporan lengkap (+screenshot)' : 'Laporan ringkas (cepat)') +
+        ' v' +
+        ver +
         ' diekspor (' +
         report.summary.totalVotes +
         ' catatan).'
@@ -10124,7 +10472,7 @@ document.addEventListener('DOMContentLoaded', () => {
       try {
         const report = buildAnalysisReport({ includeScreenshots: false });
         await navigator.clipboard.writeText(JSON.stringify(report, null, 2));
-        setStatus('JSON laporan ringkas tersalin ke papan klip — siap ditempel untuk dianalisis.');
+        setStatus('JSON laporan ringkas v' + report.extensionVersion + ' tersalin ke papan klip — siap ditempel untuk dianalisis.');
       } catch {
         setStatus('Gagal menyalin JSON. Gunakan tombol Ekspor Ringkas.');
       }
@@ -10142,9 +10490,11 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   optExport.addEventListener('click', () => {
+    const runtimeVer = getRuntimeExtensionVersion();
     const payload = {
       app: "Junior's Hints",
-      version: ${JSON.stringify(APP_VERSION)},
+      version: runtimeVer,
+      extensionVersion: runtimeVer,
       exportedAt: new Date().toISOString(),
       preferences: {
         autoSuggest: optEnabled.checked,

@@ -391,6 +391,16 @@ export function DictionaryView({
             </p>
           </div>
 
+          <div className="p-3 bg-violet-50/70 border border-violet-200/80 rounded-lg">
+            <div className="text-xs font-medium text-violet-800">Belajar Pasif</div>
+            <p
+              data-testid="stat-passive"
+              className="text-xl font-bold font-mono tabular-nums text-violet-900 mt-1"
+            >
+              {feedbackReport.summary.totalPassiveCaptures}
+            </p>
+          </div>
+
           <div className="p-3 bg-indigo-50/70 border border-indigo-200/80 rounded-lg">
             <div className="flex items-center gap-1.5 text-xs font-medium text-indigo-800">
               <Camera className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -464,6 +474,30 @@ export function DictionaryView({
           </div>
         )}
 
+        {/* Breakdown by Extension Version */}
+        {feedbackReport.summary.byExtensionVersion.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            <span className="text-xs font-semibold text-slate-500">Per versi ekstensi:</span>
+            {feedbackReport.summary.byExtensionVersion.map((row) => (
+              <span
+                key={row.version}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-sky-50/80 border border-sky-200/80 rounded-md text-xs text-slate-700"
+              >
+                <span className="font-mono font-semibold text-sky-900">
+                  v{row.version}
+                </span>
+                <span className="text-emerald-700 font-mono">+{row.likes}</span>
+                <span className="text-rose-700 font-mono">-{row.dislikes}</span>
+                {row.passiveCaptures > 0 && (
+                  <span className="text-violet-700 font-medium">
+                    · {row.passiveCaptures} pasif
+                  </span>
+                )}
+              </span>
+            ))}
+          </div>
+        )}
+
         {/* Recent Feedback Logs */}
         {feedbackLogs.length === 0 ? (
           <div className="px-4 py-4 bg-slate-50 border border-dashed border-slate-200 rounded-lg text-xs text-slate-500">
@@ -490,10 +524,24 @@ export function DictionaryView({
                     >
                       {log.gaveUp
                         ? 'Menyerah 3×'
+                        : log.passiveOutcome === 'eval_mismatch'
+                        ? 'Pasif · Salah'
+                        : log.passiveOutcome === 'eval_missed'
+                        ? 'Pasif · Belajar'
+                        : log.passiveOutcome === 'eval_match'
+                        ? 'Pasif · Cocok'
                         : log.vote === 'like'
                         ? 'Like'
                         : `Dislike #${log.attemptNumber}`}
                     </span>
+                    <span className="px-1.5 py-0.5 rounded bg-sky-100/80 text-sky-900 font-mono text-[10px] font-semibold">
+                      v{log.extensionVersion || 'unknown'}
+                    </span>
+                    {log.captureMode === 'passive_collapsed' && (
+                      <span className="px-1.5 py-0.5 rounded bg-violet-100/80 text-violet-800 font-medium text-[10px]">
+                        Terlipat
+                      </span>
+                    )}
                     <span className="font-mono text-[11px] text-slate-500">
                       {log.challengeType} · {log.resolvedDirection}
                     </span>
@@ -514,7 +562,7 @@ export function DictionaryView({
                     <span className="font-medium">{log.promptText || '(tanpa prompt)'}</span>
                     <span className="text-slate-400 mx-1.5">→</span>
                     <span className="font-semibold text-sky-900">
-                      {log.suggestedAnswer || '(kosong)'}
+                      {log.suggestedAnswer || '(belum ada usulan lokal)'}
                     </span>
                   </p>
                   {log.duolingoOfficialAnswer && (

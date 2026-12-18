@@ -23,6 +23,7 @@ import {
   buildFeedbackAnalysisReport,
   classifyFailureCategory,
   createFeedbackRecord,
+  evaluatePassiveDuolingoOutcome,
   getRejectedAnswersForKey,
   isAnswerRejected,
   makeDirectionAgnosticSessionKey,
@@ -30,6 +31,7 @@ import {
   mergeDislikedAnswersMaps,
   mergeFeedbackLogs,
   pruneOldScreenshots,
+  sanitizeFeedbackLogs,
 } from './feedbackStore';
 import {
   GOLDEN_REPLAY_CASES,
@@ -1085,7 +1087,7 @@ test('generates valid v2.1.0 Manifest V3 extension with Decision Trace, Official
   assert.ok(optionsHtmlFile.content.includes('id="opt-fb-copy"'));
   assert.ok(optionsHtmlFile.content.includes('Pengaturan Junior'));
   assert.ok(optionsJsFile.content.includes('juniors-hints-backup.json'));
-  assert.ok(optionsJsFile.content.includes('juniors-hints-feedback-analysis.json'));
+  assert.ok(optionsJsFile.content.includes('juniors-hints-feedback-analysis-v'));
   assert.ok(popupCssFile.content.includes('#ea580c'));
 
   const autoBackup = parseAndValidateBackupJson(
@@ -1433,7 +1435,7 @@ test('v2.1.0 Golden Replay Benchmark passes 100%, classifies failures, captures 
   });
 
   const compactReport = buildFeedbackAnalysisReport([logWithShot], {}, { includeScreenshots: false });
-  assert.equal(compactReport.schemaVersion, '1.1.0');
+  assert.equal(compactReport.schemaVersion, '1.2.0');
   assert.equal(compactReport.compactExport, true);
   assert.equal(compactReport.summary.totalOfficialCaptured, 1);
   assert.equal(compactReport.summary.totalAiServerHits, 1);
@@ -1627,7 +1629,159 @@ test('Keep a Changelog 1.1.0 & SemVer 2.0.0 helpers keep CHANGELOG.md, package.j
   assert.ok((byPath.get('content.js') || '').includes(`EXTENSION_VERSION = ${JSON.stringify(APP_VERSION)}`));
   assert.ok((byPath.get('popup.html') || '').includes(`v${APP_VERSION}`));
   assert.ok((byPath.get('options.html') || '').includes(`v${APP_VERSION}`));
-  assert.ok((byPath.get('options.js') || '').includes(`extensionVersion: ${JSON.stringify(APP_VERSION)}`));
+  assert.ok((byPath.get('options.js') || '').includes(`return ${JSON.stringify(APP_VERSION)};`));
 });
+
+test('v2.4.0 versioned analysis logs, collapsed passive learning, and lightweight shadow self-evaluation', () => {
+  // 1. Passive shadow evaluation compares local suggestion against Duolingo verified answer
+  assert.equal(
+    evaluatePassiveDuolingoOutcome({
+      suggestedAnswer: 'A kind bank employee',
+      verifiedAnswer: 'a kind bank employee.',
+    }),
+    'eval_match'
+  );
+  assert.equal(
+    evaluatePassiveDuolingoOutcome({
+      suggestedAnswer: 'a kind bank',
+      verifiedAnswer: 'a kind bank employee',
+    }),
+    'eval_mismatch'
+  );
+  assert.equal(
+    evaluatePassiveDuolingoOutcome({
+      suggestedAnswer: '',
+      verifiedAnswer: 'un bancario gentile',
+    }),
+    'eval_missed'
+  );
+  assert.equal(
+    evaluatePassiveDuolingoOutcome({
+      suggestedAnswer: 'scorsa',
+      fullSentence: 'La settimana scorsa è stata noiosa?',
+      verifiedAnswer: 'La settimana scorsa è stata noiosa?',
+    }),
+    'eval_match'
+  );
+
+  // 2. Passive capture logs BOTH collapsed correct verdicts (learned from user/Duolingo) and incorrect verdicts (mismatch / missed)
+  let logs = applyOfficialDuolingoVerdictToLogs([], {
+    challengeType: 'translate_text',
+    resolvedDirection: 'it-en',
+    promptText: 'un bancario gentile',
+    suggestedAnswer: 'a kind bank',
+    source: 'Glosarium Lokal',
+    verdict: 'correct',
+    userSubmittedAnswer: 'a kind bank employee',
+    popupCollapsed: true,
+    learnedToDictionary: true,
+    extensionVersion: '2.4.0',
+  });
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0].extensionVersion, '2.4.0');
+  assert.equal(logs[0].captureMode, 'passive_collapsed');
+  assert.equal(logs[0].popupCollapsed, true);
+  assert.equal(logs[0].passiveOutcome, 'eval_mismatch');
+  assert.equal(logs[0].vote, 'dislike');
+  assert.equal(logs[0].duolingoOfficialAnswer, 'a kind bank employee');
+  assert.equal(logs[0].userSubmittedAnswer, 'a kind bank employee');
+  assert.equal(logs[0].learnedToDictionary, true);
+  assert.deepEqual(logs[0].rejectedAnswers, ['a kind bank']);
+
+  // Missed local answer while collapsed (empty suggestion) -> still logged as eval_missed + learned
+  logs = applyOfficialDuolingoVerdictToLogs(logs, {
+    challengeType: 'word_bank',
+    resolvedDirection: 'en-it',
+    promptText: 'The train arrives late',
+    suggestedAnswer: '',
+    source: 'Menyusun Kepingan Kata',
+    verdict: 'incorrect',
+    officialAnswer: 'Il treno arriva in ritardo',
+    popupCollapsed: true,
+    learnedToDictionary: true,
+    extensionVersion: '2.4.0',
+  });
+  assert.equal(logs.length, 2);
+  assert.equal(logs[0].passiveOutcome, 'eval_missed');
+  assert.equal(logs[0].captureMode, 'passive_collapsed');
+  assert.equal(logs[0].duolingoOfficialAnswer, 'Il treno arriva in ritardo');
+
+  // Matching local suggestion while collapsed -> logged as eval_match (like)
+  logs = applyOfficialDuolingoVerdictToLogs(logs, {
+    challengeType: 'translate_text',
+    resolvedDirection: 'en-it',
+    promptText: 'Good morning',
+    suggestedAnswer: 'Buongiorno',
+    source: 'Kamus Lokal',
+    verdict: 'correct',
+    userSubmittedAnswer: 'Buongiorno',
+    popupCollapsed: true,
+    learnedToDictionary: true,
+    extensionVersion: '2.3.0',
+  });
+  assert.equal(logs.length, 3);
+  assert.equal(logs[0].passiveOutcome, 'eval_match');
+  assert.equal(logs[0].vote, 'like');
+  assert.equal(logs[0].extensionVersion, '2.3.0');
+
+  // Legacy record without extensionVersion preserves 'unknown' instead of faking current version
+  const sanitizedLegacy = sanitizeFeedbackLogs([
+    {
+      id: 'legacy-1',
+      timestamp: '2026-12-01T00:00:00.000Z',
+      vote: 'dislike',
+      attemptNumber: 1,
+      gaveUp: false,
+      challengeType: 'word_bank',
+      directionMode: 'auto',
+      resolvedDirection: 'en-it',
+      promptText: 'Hello',
+      suggestedAnswer: 'Ciaoo',
+      rejectedAnswers: ['Ciaoo'],
+      source: 'Kamus Lokal',
+    },
+  ]);
+  assert.equal(sanitizedLegacy[0].extensionVersion, 'unknown');
+
+  // 3. Report schema v1.2.0 tracks extensionVersion, versionsPresent, byExtensionVersion, and passive buckets
+  const report = buildFeedbackAnalysisReport([...logs, ...sanitizedLegacy], {}, { includeScreenshots: false });
+  assert.equal(report.schemaVersion, '1.2.0');
+  assert.equal(report.extensionVersion, APP_VERSION);
+  assert.ok(report.versionsPresent.includes('2.4.0'));
+  assert.ok(report.versionsPresent.includes('2.3.0'));
+  assert.ok(report.versionsPresent.includes('unknown'));
+  assert.equal(report.summary.totalPassiveCaptures, 3);
+  assert.equal(report.summary.totalPassiveCollapsed, 3);
+  assert.equal(report.summary.totalPassiveMatches, 1);
+  assert.equal(report.summary.totalPassiveMismatches, 1);
+  assert.equal(report.summary.totalPassiveMisses, 1);
+  assert.equal(report.summary.totalLearnedFromPassive, 3);
+  assert.equal(report.recentPassiveLessons.length, 3);
+  assert.equal(report.recentPassiveMismatchCases.length, 1);
+  assert.equal(report.recentPassiveMissCases.length, 1);
+
+  const v240Stats = report.summary.byExtensionVersion.find((v) => v.version === '2.4.0');
+  assert.ok(v240Stats);
+  assert.equal(v240Stats.total, 2);
+  assert.equal(v240Stats.passiveMismatches, 1);
+  assert.equal(v240Stats.passiveMisses, 1);
+
+  // 4. Generated extension includes passive learning/evaluation and versioned log exports
+  const files = getExtensionSourceFiles('https://juniors-hints.ai.studio');
+  const byPath = new Map(files.map((f) => [f.path, f.content]));
+  const contentJs = byPath.get('content.js') || '';
+  const optionsJs = byPath.get('options.js') || '';
+
+  assert.ok(contentJs.includes('getRuntimeExtensionVersion'));
+  assert.ok(contentJs.includes('extractUserSubmittedAnswerFromDom'));
+  assert.ok(contentJs.includes('evaluatePassiveShadowOutcome'));
+  assert.ok(contentJs.includes('passive_collapsed'));
+  assert.ok(optionsJs.includes("schemaVersion: '1.2.0'"));
+  assert.ok(optionsJs.includes('versionsPresent'));
+  assert.ok(optionsJs.includes('byExtensionVersion'));
+  assert.ok(optionsJs.includes("'juniors-hints-feedback-analysis-v' + ver + '.json'"));
+  assert.ok(optionsJs.includes("'juniors-hints-feedback-full-v' + ver + '.json'"));
+});
+
 
 
