@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.3] - 2026-12-18
+
+### Fixed
+- Restored full dark mode support across the Chromium extension action popup (`popup.css`/`popup.js`), extension options page (`options.css`/`options.js`), and web toolbar preview (`ExtensionToolbarPopup.tsx`), automatically respecting both manual **Tema Popup Hints** selection and browser `prefers-color-scheme: dark`.
+- Fixed dark mode detection regressions in `content.js` and `popupLayout.ts`: inspected active challenge / `#root` / `main` stage containers before `body`/`html`, added CSS Color 4 `color(srgb ...)` luminance parsing, prevented `color-scheme: light dark` false positives, and re-synced theme state on DOM/root mutations.
+- Replaced hardcoded light inline styles on low-confidence hints, official Duolingo solution callouts, and extension options status banners with theme-aware CSS classes, and enabled `color-scheme: dark` on dark Shadow DOM popup cards for matching dark scrollbars.
+
 ## [2.6.2] - 2026-12-18
 
 ### Fixed

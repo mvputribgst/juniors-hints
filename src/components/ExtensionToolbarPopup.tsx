@@ -174,42 +174,82 @@ export function ExtensionToolbarPopup({
     setShowAddForm(false);
   };
 
+  const isDark = settings.themeMode === 'dark';
+
   return (
     <section
       id="extension-settings-panel"
+      data-theme={isDark ? 'dark' : 'light'}
       aria-label="Popup Toolbar Ekstensi Chrome dan Brave"
-      className="bg-white border border-slate-200 rounded-xl overflow-hidden scroll-mt-24"
+      className={`border rounded-xl overflow-hidden scroll-mt-24 transition-colors ${
+        isDark
+          ? 'bg-[#1a2830] border-[#2f4858] text-slate-100'
+          : 'bg-white border-slate-200 text-slate-900'
+      }`}
     >
       {/* Simulated Chrome/Brave Extension Popup Titlebar */}
-      <div className="px-5 py-3.5 border-b border-sky-200/70 bg-sky-50/75">
+      <div
+        className={`px-5 py-3.5 border-b ${
+          isDark
+            ? 'border-[#2f4858] bg-[#131f24]'
+            : 'border-sky-200/70 bg-sky-50/75'
+        }`}
+      >
         <div className="flex items-center justify-between gap-3">
-          <h2 className="text-base font-bold text-sky-800">
+          <h2
+            className={`text-base font-bold ${
+              isDark ? 'text-sky-400' : 'text-sky-800'
+            }`}
+          >
             Junior<span className="text-orange-500">'</span>s Hints
           </h2>
           <button
             type="button"
             onClick={onOpenSettingsPage}
-            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-sky-800 bg-sky-100/80 hover:bg-sky-200/80 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+            className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+              isDark
+                ? 'text-sky-300 bg-[#20333e] border border-[#365364] hover:bg-[#29414f]'
+                : 'text-sky-800 bg-sky-100/80 hover:bg-sky-200/80'
+            }`}
           >
             <Settings className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             <span>Pengaturan</span>
           </button>
         </div>
-        <p className="text-xs text-slate-600 mt-0.5">
-          <span className="font-semibold text-orange-600">Don't tell Duo</span> · Chrome & Brave · Sinkron dengan popup lesson.
+        <p
+          className={`text-xs mt-0.5 ${
+            isDark ? 'text-slate-400' : 'text-slate-600'
+          }`}
+        >
+          <span
+            className={`font-semibold ${
+              isDark ? 'text-orange-400' : 'text-orange-600'
+            }`}
+          >
+            Don't tell Duo
+          </span>{' '}
+          · Chrome & Brave · Sinkron dengan popup lesson.
         </p>
       </div>
 
       <div className="p-5 space-y-4">
         {/* Course Direction Segmented Control */}
         <div>
-          <p className="text-xs font-semibold text-slate-700 mb-2">
+          <p
+            className={`text-xs font-semibold mb-2 ${
+              isDark ? 'text-slate-200' : 'text-slate-700'
+            }`}
+          >
             Arah Kursus Duolingo
           </p>
           <div
             role="group"
             aria-label="Pilih arah kursus bahasa"
-            className="grid grid-cols-3 gap-1 p-1 bg-sky-50 border border-sky-100 rounded-lg"
+            className={`grid grid-cols-3 gap-1 p-1 border rounded-lg ${
+              isDark
+                ? 'bg-[#132028] border-[#274a5f]'
+                : 'bg-sky-50 border-sky-100'
+            }`}
           >
             <button
               type="button"
@@ -221,7 +261,11 @@ export function ExtensionToolbarPopup({
               aria-pressed={settings.direction === 'auto'}
               className={`px-2 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                 settings.direction === 'auto'
-                  ? 'bg-white text-sky-800 shadow-xs'
+                  ? isDark
+                    ? 'bg-[#223540] text-sky-300 shadow-xs'
+                    : 'bg-white text-sky-800 shadow-xs'
+                  : isDark
+                  ? 'text-slate-400 hover:text-slate-200'
                   : 'text-slate-600 hover:text-sky-800'
               }`}
             >
@@ -237,7 +281,11 @@ export function ExtensionToolbarPopup({
               aria-pressed={settings.direction === 'en-it'}
               className={`px-2 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                 settings.direction === 'en-it'
-                  ? 'bg-white text-sky-800 shadow-xs'
+                  ? isDark
+                    ? 'bg-[#223540] text-sky-300 shadow-xs'
+                    : 'bg-white text-sky-800 shadow-xs'
+                  : isDark
+                  ? 'text-slate-400 hover:text-slate-200'
                   : 'text-slate-600 hover:text-sky-800'
               }`}
             >
@@ -253,7 +301,11 @@ export function ExtensionToolbarPopup({
               aria-pressed={settings.direction === 'it-en'}
               className={`px-2 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                 settings.direction === 'it-en'
-                  ? 'bg-white text-sky-800 shadow-xs'
+                  ? isDark
+                    ? 'bg-[#223540] text-sky-300 shadow-xs'
+                    : 'bg-white text-sky-800 shadow-xs'
+                  : isDark
+                  ? 'text-slate-400 hover:text-slate-200'
                   : 'text-slate-600 hover:text-sky-800'
               }`}
             >
@@ -261,18 +313,28 @@ export function ExtensionToolbarPopup({
             </button>
           </div>
           {settings.direction === 'auto' && (
-            <p className="text-[11px] text-slate-500 mt-1.5 leading-snug">
+            <p
+              className={`text-[11px] mt-1.5 leading-snug ${
+                isDark ? 'text-slate-400' : 'text-slate-500'
+              }`}
+            >
               Mendeteksi arah EN ↔ IT otomatis tiap soal Duolingo berpindah bahasa.
             </p>
           )}
         </div>
 
         {/* Popup Position & Theme Mode Controls */}
-        <div className="space-y-3 pt-2.5 border-t border-slate-100">
+        <div
+          className={`space-y-3 pt-2.5 border-t ${
+            isDark ? 'border-[#293e4a]' : 'border-slate-100'
+          }`}
+        >
           <div>
             <label
               htmlFor="sim-popup-position"
-              className="block text-xs font-semibold text-slate-700 mb-1.5"
+              className={`block text-xs font-semibold mb-1.5 ${
+                isDark ? 'text-slate-200' : 'text-slate-700'
+              }`}
             >
               Posisi Popup Hints
             </label>
@@ -284,7 +346,11 @@ export function ExtensionToolbarPopup({
                   popupPosition: sanitizePopupPosition(e.target.value, 'near-challenge'),
                 })
               }
-              className="w-full px-3 py-2 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:bg-white focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-600/15 cursor-pointer"
+              className={`w-full px-3 py-2 text-xs font-medium border rounded-lg focus:outline-none focus:ring-2 cursor-pointer ${
+                isDark
+                  ? 'bg-[#132028] border-[#365364] text-slate-100 focus:border-sky-400 focus:ring-sky-400/20'
+                  : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white focus:border-sky-600 focus:ring-sky-600/15'
+              }`}
             >
               {POPUP_POSITION_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
@@ -292,19 +358,31 @@ export function ExtensionToolbarPopup({
                 </option>
               ))}
             </select>
-            <p className="text-[11px] text-slate-500 mt-1 leading-snug">
+            <p
+              className={`text-[11px] mt-1 leading-snug ${
+                isDark ? 'text-slate-400' : 'text-slate-500'
+              }`}
+            >
               Di ekstensi Chrome/Brave, header popup juga bisa diseret bebas ke posisi mana pun.
             </p>
           </div>
 
           <div>
-            <p className="text-xs font-semibold text-slate-700 mb-1.5">
+            <p
+              className={`text-xs font-semibold mb-1.5 ${
+                isDark ? 'text-slate-200' : 'text-slate-700'
+              }`}
+            >
               Tema Popup Hints
             </p>
             <div
               role="group"
               aria-label="Pilih tema popup hints"
-              className="grid grid-cols-3 gap-1 p-1 bg-sky-50 border border-sky-100 rounded-lg"
+              className={`grid grid-cols-3 gap-1 p-1 border rounded-lg ${
+                isDark
+                  ? 'bg-[#132028] border-[#274a5f]'
+                  : 'bg-sky-50 border-sky-100'
+              }`}
             >
               {THEME_MODE_OPTIONS.map((opt) => {
                 const isSelected = settings.themeMode === opt.value;
@@ -316,7 +394,11 @@ export function ExtensionToolbarPopup({
                     aria-pressed={isSelected}
                     className={`px-2 py-1.5 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                       isSelected
-                        ? 'bg-white text-sky-800 shadow-xs'
+                        ? isDark
+                          ? 'bg-[#223540] text-sky-300 shadow-xs'
+                          : 'bg-white text-sky-800 shadow-xs'
+                        : isDark
+                        ? 'text-slate-400 hover:text-slate-200'
                         : 'text-slate-600 hover:text-sky-800'
                     }`}
                   >
@@ -329,13 +411,25 @@ export function ExtensionToolbarPopup({
         </div>
 
         {/* Functional Extension Toggles */}
-        <div className="space-y-2.5 pt-2 border-t border-slate-100">
+        <div
+          className={`space-y-2.5 pt-2 border-t ${
+            isDark ? 'border-[#293e4a]' : 'border-slate-100'
+          }`}
+        >
           <label className="flex items-center justify-between gap-3 cursor-pointer py-0.5">
             <div>
-              <span className="block text-sm font-medium text-slate-900">
+              <span
+                className={`block text-sm font-medium ${
+                  isDark ? 'text-slate-100' : 'text-slate-900'
+                }`}
+              >
                 Saran Otomatis
               </span>
-              <span className="block text-xs text-slate-500">
+              <span
+                className={`block text-xs ${
+                  isDark ? 'text-slate-400' : 'text-slate-500'
+                }`}
+              >
                 Muncul otomatis saat soal Duolingo terdeteksi
               </span>
             </div>
@@ -345,16 +439,26 @@ export function ExtensionToolbarPopup({
               onChange={(e) =>
                 onUpdateSettings({ autoSuggest: e.target.checked })
               }
-              className="w-5 h-5 accent-sky-700 rounded cursor-pointer shrink-0"
+              className={`w-5 h-5 rounded cursor-pointer shrink-0 ${
+                isDark ? 'accent-sky-400' : 'accent-sky-700'
+              }`}
             />
           </label>
 
           <label className="flex items-center justify-between gap-3 cursor-pointer py-0.5">
             <div>
-              <span className="block text-sm font-medium text-slate-900">
+              <span
+                className={`block text-sm font-medium ${
+                  isDark ? 'text-slate-100' : 'text-slate-900'
+                }`}
+              >
                 Mode Fallback AI
               </span>
-              <span className="block text-xs text-slate-500">
+              <span
+                className={`block text-xs ${
+                  isDark ? 'text-slate-400' : 'text-slate-500'
+                }`}
+              >
                 Otomatis gunakan AI saat kalimat belum ada di kamus lokal
               </span>
             </div>
@@ -364,16 +468,26 @@ export function ExtensionToolbarPopup({
               onChange={(e) =>
                 onUpdateSettings({ aiFallback: e.target.checked })
               }
-              className="w-5 h-5 accent-sky-700 rounded cursor-pointer shrink-0"
+              className={`w-5 h-5 rounded cursor-pointer shrink-0 ${
+                isDark ? 'accent-sky-400' : 'accent-sky-700'
+              }`}
             />
           </label>
 
           <label className="flex items-center justify-between gap-3 cursor-pointer py-0.5">
             <div>
-              <span className="block text-sm font-medium text-slate-900">
+              <span
+                className={`block text-sm font-medium ${
+                  isDark ? 'text-slate-100' : 'text-slate-900'
+                }`}
+              >
                 Auto-Learn Permanen
               </span>
-              <span className="block text-xs text-slate-500">
+              <span
+                className={`block text-xs ${
+                  isDark ? 'text-slate-400' : 'text-slate-500'
+                }`}
+              >
                 Simpan hasil Fallback AI ke kamus offline agar tidak perlu panggil ulang
               </span>
             </div>
@@ -383,16 +497,26 @@ export function ExtensionToolbarPopup({
               onChange={(e) =>
                 onUpdateSettings({ autoLearn: e.target.checked })
               }
-              className="w-5 h-5 accent-sky-700 rounded cursor-pointer shrink-0"
+              className={`w-5 h-5 rounded cursor-pointer shrink-0 ${
+                isDark ? 'accent-sky-400' : 'accent-sky-700'
+              }`}
             />
           </label>
 
           <label className="flex items-center justify-between gap-3 cursor-pointer py-0.5">
             <div>
-              <span className="block text-sm font-medium text-slate-900">
+              <span
+                className={`block text-sm font-medium ${
+                  isDark ? 'text-slate-100' : 'text-slate-900'
+                }`}
+              >
                 Catatan Tata Bahasa
               </span>
-              <span className="block text-xs text-slate-500">
+              <span
+                className={`block text-xs ${
+                  isDark ? 'text-slate-400' : 'text-slate-500'
+                }`}
+              >
                 Penjelasan singkat gender, artikel, & konjugasi
               </span>
             </div>
@@ -402,16 +526,26 @@ export function ExtensionToolbarPopup({
               onChange={(e) =>
                 onUpdateSettings({ showGrammar: e.target.checked })
               }
-              className="w-5 h-5 accent-sky-700 rounded cursor-pointer shrink-0"
+              className={`w-5 h-5 rounded cursor-pointer shrink-0 ${
+                isDark ? 'accent-sky-400' : 'accent-sky-700'
+              }`}
             />
           </label>
 
           <label className="flex items-center justify-between gap-3 cursor-pointer py-0.5">
             <div>
-              <span className="block text-sm font-medium text-slate-900">
+              <span
+                className={`block text-sm font-medium ${
+                  isDark ? 'text-slate-100' : 'text-slate-900'
+                }`}
+              >
                 Mode Popup Ringkas
               </span>
-              <span className="block text-xs text-slate-500">
+              <span
+                className={`block text-xs ${
+                  isDark ? 'text-slate-400' : 'text-slate-500'
+                }`}
+              >
                 Tampilkan jawaban inti saja tanpa teks tambahan
               </span>
             </div>
@@ -421,16 +555,26 @@ export function ExtensionToolbarPopup({
               onChange={(e) =>
                 onUpdateSettings({ compactMode: e.target.checked })
               }
-              className="w-5 h-5 accent-sky-700 rounded cursor-pointer shrink-0"
+              className={`w-5 h-5 rounded cursor-pointer shrink-0 ${
+                isDark ? 'accent-sky-400' : 'accent-sky-700'
+              }`}
             />
           </label>
 
           <label className="flex items-center justify-between gap-3 cursor-pointer py-0.5">
             <div>
-              <span className="block text-sm font-medium text-slate-900">
+              <span
+                className={`block text-sm font-medium ${
+                  isDark ? 'text-slate-100' : 'text-slate-900'
+                }`}
+              >
                 Screenshot saat Dislike
               </span>
-              <span className="block text-xs text-slate-500">
+              <span
+                className={`block text-xs ${
+                  isDark ? 'text-slate-400' : 'text-slate-500'
+                }`}
+              >
                 Ambil tangkapan layar situasi soal otomatis saat klik Dislike (maks. 15 terbaru)
               </span>
             </div>
@@ -442,19 +586,33 @@ export function ExtensionToolbarPopup({
                   captureScreenshotOnDislike: e.target.checked,
                 })
               }
-              className="w-5 h-5 accent-sky-700 rounded cursor-pointer shrink-0"
+              className={`w-5 h-5 rounded cursor-pointer shrink-0 ${
+                isDark ? 'accent-sky-400' : 'accent-sky-700'
+              }`}
             />
           </label>
         </div>
 
         {/* Custom Dictionary Quick Add inside Popup */}
-        <div className="pt-3 border-t border-slate-100 space-y-2.5">
+        <div
+          className={`pt-3 border-t space-y-2.5 ${
+            isDark ? 'border-[#293e4a]' : 'border-slate-100'
+          }`}
+        >
           <div className="flex items-center justify-between gap-2">
             <div>
-              <p className="text-xs font-semibold text-slate-700">
+              <p
+                className={`text-xs font-semibold ${
+                  isDark ? 'text-slate-200' : 'text-slate-700'
+                }`}
+              >
                 Kamus Kustom Pengguna
               </p>
-              <p className="text-xs text-slate-500 font-mono tabular-nums">
+              <p
+                className={`text-xs font-mono tabular-nums ${
+                  isDark ? 'text-slate-400' : 'text-slate-500'
+                }`}
+              >
                 {customEntries.length} entri tersimpan lokal
               </p>
             </div>
@@ -465,7 +623,11 @@ export function ExtensionToolbarPopup({
                 setAddError(null);
               }}
               aria-expanded={showAddForm}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-orange-700 bg-orange-50 hover:bg-orange-100 border border-orange-200/80 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold border rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                isDark
+                  ? 'text-orange-300 bg-[#332012] hover:bg-[#432815] border-orange-800'
+                  : 'text-orange-700 bg-orange-50 hover:bg-orange-100 border-orange-200/80'
+              }`}
             >
               <Plus className="w-3.5 h-3.5" aria-hidden="true" />
               <span>{showAddForm ? 'Tutup' : 'Tambah Kata'}</span>
@@ -487,7 +649,11 @@ export function ExtensionToolbarPopup({
                     setAddError(null);
                   }}
                   placeholder="Inggris (mis. Good night)"
-                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:border-sky-600"
+                  className={`w-full px-3 py-2 text-xs border rounded-lg focus:outline-none ${
+                    isDark
+                      ? 'bg-[#132028] border-[#365364] text-slate-100 placeholder:text-slate-500 focus:border-sky-400'
+                      : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-sky-600'
+                  }`}
                 />
               </div>
               <div>
@@ -503,17 +669,28 @@ export function ExtensionToolbarPopup({
                     setAddError(null);
                   }}
                   placeholder="Italia (mis. Buonanotte)"
-                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:border-sky-600"
+                  className={`w-full px-3 py-2 text-xs border rounded-lg focus:outline-none ${
+                    isDark
+                      ? 'bg-[#132028] border-[#365364] text-slate-100 placeholder:text-slate-500 focus:border-sky-400'
+                      : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-sky-600'
+                  }`}
                 />
               </div>
               {addError && (
-                <p role="alert" className="text-xs text-rose-600">
+                <p
+                  role="alert"
+                  className={`text-xs ${isDark ? 'text-rose-400' : 'text-rose-600'}`}
+                >
                   {addError}
                 </p>
               )}
               <button
                 type="submit"
-                className="w-full px-3 py-2 text-xs font-semibold text-white bg-sky-700 hover:bg-sky-800 rounded-lg transition-colors cursor-pointer"
+                className={`w-full px-3 py-2 text-xs font-semibold text-white rounded-lg transition-colors cursor-pointer ${
+                  isDark
+                    ? 'bg-sky-600 hover:bg-sky-700'
+                    : 'bg-sky-700 hover:bg-sky-800'
+                }`}
               >
                 Simpan ke Kamus Kustom
               </button>
@@ -522,13 +699,25 @@ export function ExtensionToolbarPopup({
         </div>
 
         {/* Backup & Restore (Preferences + Custom + Auto-Learn) */}
-        <div className="pt-3 border-t border-slate-100 space-y-2.5">
+        <div
+          className={`pt-3 border-t space-y-2.5 ${
+            isDark ? 'border-[#293e4a]' : 'border-slate-100'
+          }`}
+        >
           <div className="flex items-center justify-between gap-2">
             <div>
-              <p className="text-xs font-semibold text-slate-700">
+              <p
+                className={`text-xs font-semibold ${
+                  isDark ? 'text-slate-200' : 'text-slate-700'
+                }`}
+              >
                 Cadangan Data & Auto-Learn
               </p>
-              <p className="text-xs text-slate-500 font-mono tabular-nums">
+              <p
+                className={`text-xs font-mono tabular-nums ${
+                  isDark ? 'text-slate-400' : 'text-slate-500'
+                }`}
+              >
                 {learnedEntries.length} frasa Auto-Learn tersimpan
               </p>
             </div>
@@ -536,7 +725,9 @@ export function ExtensionToolbarPopup({
               <button
                 type="button"
                 onClick={onClearLearnedEntries}
-                className="text-xs font-semibold text-orange-700 hover:underline whitespace-nowrap cursor-pointer"
+                className={`text-xs font-semibold hover:underline whitespace-nowrap cursor-pointer ${
+                  isDark ? 'text-orange-300' : 'text-orange-700'
+                }`}
               >
                 Bersihkan
               </button>
@@ -547,7 +738,11 @@ export function ExtensionToolbarPopup({
             <button
               type="button"
               onClick={onExportBackup}
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-sky-700 hover:bg-sky-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                isDark
+                  ? 'bg-sky-600 hover:bg-sky-700'
+                  : 'bg-sky-700 hover:bg-sky-800'
+              }`}
             >
               <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>Ekspor JSON</span>
@@ -555,7 +750,11 @@ export function ExtensionToolbarPopup({
             <button
               type="button"
               onClick={() => importInputRef.current?.click()}
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-orange-700 bg-orange-50 hover:bg-orange-100 border border-orange-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold border rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                isDark
+                  ? 'text-orange-300 bg-[#332012] hover:bg-[#432815] border-orange-800'
+                  : 'text-orange-700 bg-orange-50 hover:bg-orange-100 border-orange-200'
+              }`}
             >
               <Upload className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>Impor JSON</span>
@@ -569,17 +768,39 @@ export function ExtensionToolbarPopup({
               aria-label="Pilih berkas cadangan JSON Junior's Hints"
             />
           </div>
-          <p className="text-[11px] text-slate-500 leading-relaxed">
-            Simpan file <span className="font-mono text-slate-700">juniors-hints-backup.json</span> ke folder pilihan Anda agar data aman saat uninstall/reinstall.
+          <p
+            className={`text-[11px] leading-relaxed ${
+              isDark ? 'text-slate-400' : 'text-slate-500'
+            }`}
+          >
+            Simpan file{' '}
+            <span
+              className={`font-mono ${
+                isDark ? 'text-slate-200' : 'text-slate-700'
+              }`}
+            >
+              juniors-hints-backup.json
+            </span>{' '}
+            ke folder pilihan Anda agar data aman saat uninstall/reinstall.
           </p>
         </div>
 
         {/* Current Detected Context */}
-        <div className="pt-3 border-t border-slate-100">
-          <p className="text-xs font-semibold text-slate-700 mb-0.5">
+        <div
+          className={`pt-3 border-t ${
+            isDark ? 'border-[#293e4a]' : 'border-slate-100'
+          }`}
+        >
+          <p
+            className={`text-xs font-semibold mb-0.5 ${
+              isDark ? 'text-slate-200' : 'text-slate-700'
+            }`}
+          >
             Deteksi Halaman Aktif
           </p>
-          <p className="text-xs text-slate-600">
+          <p
+            className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-600'}`}
+          >
             {activeChallenge.typeLabel} ·{' '}
             {activeChallenge.isTextInput
               ? 'Isian teks (tombol salin aktif)'
@@ -588,10 +809,16 @@ export function ExtensionToolbarPopup({
         </div>
 
         {/* Custom Prompt Quick Solver */}
-        <div className="pt-3 border-t border-slate-100 space-y-2.5">
+        <div
+          className={`pt-3 border-t space-y-2.5 ${
+            isDark ? 'border-[#293e4a]' : 'border-slate-100'
+          }`}
+        >
           <label
             htmlFor="custom-prompt-input"
-            className="block text-xs font-semibold text-slate-700"
+            className={`block text-xs font-semibold ${
+              isDark ? 'text-slate-200' : 'text-slate-700'
+            }`}
           >
             Uji Kalimat Sendiri (
             {settings.direction === 'auto'
@@ -603,7 +830,9 @@ export function ExtensionToolbarPopup({
           </label>
           <div className="relative">
             <Search
-              className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              className={`w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none ${
+                isDark ? 'text-slate-500' : 'text-slate-400'
+              }`}
               aria-hidden="true"
             />
             <input
@@ -623,16 +852,28 @@ export function ExtensionToolbarPopup({
                   ? 'Contoh: Thank you very much'
                   : 'Contoh: Il pane è fresco'
               }
-              className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-600/15"
+              className={`w-full pl-9 pr-3 py-2 text-sm border rounded-lg focus:outline-none focus:ring-2 ${
+                isDark
+                  ? 'bg-[#132028] border-[#365364] text-slate-100 placeholder:text-slate-500 focus:border-sky-400 focus:ring-sky-400/20'
+                  : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-sky-600 focus:ring-sky-600/15'
+              }`}
             />
           </div>
 
           {activeQuerySuggestion && (
-            <div className="p-3 bg-sky-50/70 border border-sky-200 rounded-lg space-y-2.5">
+            <div
+              className={`p-3 border rounded-lg space-y-2.5 ${
+                isDark
+                  ? 'bg-[#132028] border-[#274a5f]'
+                  : 'bg-sky-50/70 border-sky-200'
+              }`}
+            >
               <div>
                 <p
                   data-testid="custom-solver-meta"
-                  className="text-xs text-slate-500"
+                  className={`text-xs ${
+                    isDark ? 'text-slate-400' : 'text-slate-500'
+                  }`}
                 >
                   {activeQuerySuggestion.sourceLabel}
                   {settings.direction === 'auto'
@@ -645,14 +886,21 @@ export function ExtensionToolbarPopup({
                 </p>
                 <p
                   data-testid="custom-solver-answer"
-                  className="text-sm font-semibold text-slate-900 mt-0.5"
+                  className={`text-sm font-semibold mt-0.5 ${
+                    isDark ? 'text-slate-50' : 'text-slate-900'
+                  }`}
                 >
                   {activeQuerySuggestion.primaryAnswer}
                 </p>
               </div>
 
               {aiQueryError && (
-                <p role="alert" className="text-xs text-orange-800 flex items-start gap-1.5">
+                <p
+                  role="alert"
+                  className={`text-xs flex items-start gap-1.5 ${
+                    isDark ? 'text-orange-300' : 'text-orange-800'
+                  }`}
+                >
                   <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
                   <span>{aiQueryError}</span>
                 </p>
@@ -662,7 +910,11 @@ export function ExtensionToolbarPopup({
                 <button
                   type="button"
                   onClick={handleCopyCustom}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-sky-700 hover:bg-sky-800 rounded-md transition-colors cursor-pointer"
+                  className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white rounded-md transition-colors cursor-pointer ${
+                    isDark
+                      ? 'bg-sky-600 hover:bg-sky-700'
+                      : 'bg-sky-700 hover:bg-sky-800'
+                  }`}
                 >
                   {customCopied ? (
                     <>
@@ -682,7 +934,11 @@ export function ExtensionToolbarPopup({
                     type="button"
                     onClick={handleAiQuickSolve}
                     disabled={aiQueryLoading}
-                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-orange-700 bg-orange-50 border border-orange-200 hover:bg-orange-100 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                    className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold border rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                      isDark
+                        ? 'text-orange-300 bg-[#332012] border-orange-800 hover:bg-[#432815]'
+                        : 'text-orange-700 bg-orange-50 border-orange-200 hover:bg-orange-100'
+                    }`}
                   >
                     {aiQueryLoading ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />

@@ -1959,6 +1959,69 @@ test('v2.5.0 Cloud SQL compact log sync: strips screenshots, preserves mixed ver
   assert.ok(optionsExportMatch && !optionsExportMatch[0].includes('syncToken'));
 });
 
+test('dark mode regression checks: color(srgb), light dark colorScheme, Shadow DOM classes, and extension popup/options dark theme', () => {
+  // 1. parseRgbLuminance supports modern CSS Color 4 color(srgb ...)
+  const srgbDark = parseRgbLuminance('color(srgb 0.075 0.122 0.141)');
+  assert.ok(srgbDark !== null && srgbDark < 0.2);
+  const srgbLight = parseRgbLuminance('color(srgb 1 1 1 / 1)');
+  assert.ok(srgbLight !== null && srgbLight > 0.95);
+  assert.equal(parseRgbLuminance('color(srgb 0 0 0 / 0)'), null);
 
+  // 2. detectThemeFromSignals must NOT false-positive dark when colorScheme is 'light dark'
+  assert.equal(
+    detectThemeFromSignals({
+      backgroundColors: ['transparent'],
+      colorScheme: 'light dark',
+      prefersDark: false,
+    }),
+    'light'
+  );
+  assert.equal(
+    detectThemeFromSignals({
+      backgroundColors: ['transparent'],
+      colorScheme: 'only dark',
+      prefersDark: false,
+    }),
+    'dark'
+  );
 
+  // 3. Generated extension bundle fixes dark mode regressions across content.js, popup, and options
+  const files = getExtensionSourceFiles('https://juniors-hints.ai.studio');
+  const byPath = new Map(files.map((f) => [f.path, f.content]));
+  const contentJs = byPath.get('content.js') || '';
+  const popupCss = byPath.get('popup.css') || '';
+  const popupJs = byPath.get('popup.js') || '';
+  const optionsCss = byPath.get('options.css') || '';
+  const optionsJs = byPath.get('options.js') || '';
 
+  // content.js inspects challenge/root containers BEFORE body/documentElement and supports color(srgb)
+  const challengeIdx = contentJs.indexOf("document.querySelector('[data-test*=\"challenge\"]')");
+  const bodyIdx = contentJs.indexOf('document.body,', challengeIdx);
+  assert.ok(challengeIdx > 0 && bodyIdx > challengeIdx);
+  assert.ok(contentJs.includes('color\\(\\s*srgb'));
+  assert.ok(contentJs.includes("colorSchemeRaw === 'dark' || colorSchemeRaw === 'only dark'"));
+
+  // content.js uses theme-aware classes instead of hardcoded inline styles for low-confidence and official answers
+  assert.ok(contentJs.includes("answerEl.classList.add('answer-low-confidence')"));
+  assert.ok(contentJs.includes("contextEl.classList.add('context-official')"));
+  assert.equal(contentJs.includes('answerEl.style.background'), false);
+  assert.equal(contentJs.includes('contextEl.style.color'), false);
+  assert.ok(contentJs.includes('.card[data-theme="dark"] {\n          color-scheme: dark;'));
+
+  // popup.css preserves 360px popup width fix AND includes full dark mode
+  assert.ok(popupCss.includes('width: 360px;'));
+  assert.ok(popupCss.includes('min-width: 360px;'));
+  assert.ok(popupCss.includes('html[data-theme="dark"]'));
+  assert.ok(popupCss.includes('@media (prefers-color-scheme: dark)'));
+  assert.ok(popupJs.includes('document.documentElement.dataset.theme = resolved;'));
+
+  // options.css & options.js include full dark mode and class-based status tones (no hardcoded light inline colors)
+  assert.ok(optionsCss.includes('html[data-theme="dark"]'));
+  assert.ok(optionsCss.includes('@media (prefers-color-scheme: dark)'));
+  assert.ok(optionsCss.includes('.status-ok'));
+  assert.ok(optionsJs.includes('document.documentElement.dataset.theme = resolved;'));
+  assert.ok(optionsJs.includes('setToneClass(optSyncStatus'));
+  assert.ok(optionsJs.includes('setToneClass(optEndpointStatus'));
+  assert.equal(optionsJs.includes("optSyncStatus.style.color = '#"), false);
+  assert.equal(optionsJs.includes("optEndpointStatus.style.color = '#"), false);
+});

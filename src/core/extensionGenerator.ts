@@ -6574,22 +6574,40 @@ function buildContentJs(defaultApiEndpoint: string): string {
     const m = trimmed.match(
       /^rgba?\\(\\s*(\\d+(?:\\.\\d+)?)\\s*[,\\s]\\s*(\\d+(?:\\.\\d+)?)\\s*[,\\s]\\s*(\\d+(?:\\.\\d+)?)(?:\\s*[,\\/]\\s*(\\d*(?:\\.\\d+)?))?\\s*\\)$/
     );
-    if (!m) return null;
-    const r = Number(m[1]);
-    const g = Number(m[2]);
-    const b = Number(m[3]);
-    const a = m[4] !== undefined ? Number(m[4]) : 1;
-    if (!Number.isFinite(a) || a < 0.15) return null;
-    return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+    if (m) {
+      const r = Number(m[1]);
+      const g = Number(m[2]);
+      const b = Number(m[3]);
+      const a = m[4] !== undefined ? Number(m[4]) : 1;
+      if (!Number.isFinite(a) || a < 0.15) return null;
+      return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+    }
+    const srgb = trimmed.match(
+      /^color\\(\\s*srgb\\s+(\\d*(?:\\.\\d+)?)\\s+(\\d*(?:\\.\\d+)?)\\s+(\\d*(?:\\.\\d+)?)(?:\\s*\\/\\s*(\\d*(?:\\.\\d+)?))?\\s*\\)$/
+    );
+    if (srgb) {
+      const r = Number(srgb[1]);
+      const g = Number(srgb[2]);
+      const b = Number(srgb[3]);
+      const a = srgb[4] !== undefined ? Number(srgb[4]) : 1;
+      if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b) || !Number.isFinite(a) || a < 0.15) {
+        return null;
+      }
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }
+    return null;
   }
 
   function detectDuolingoTheme() {
     try {
+      const rootNode = document.getElementById('root');
       const candidates = [
+        document.querySelector('[data-test*="challenge"]'),
+        document.querySelector('[data-test="stories-player"]'),
+        document.querySelector('main'),
+        rootNode,
         document.body,
         document.documentElement,
-        document.querySelector('main'),
-        document.getElementById('root'),
       ];
       for (const el of candidates) {
         if (!el) continue;
@@ -6601,21 +6619,37 @@ function buildContentJs(defaultApiEndpoint: string): string {
       }
       const rootEl = document.documentElement;
       const bodyEl = document.body;
-      const attrHint = (
-        (rootEl ? (rootEl.getAttribute('data-theme') || '') + ' ' + (rootEl.getAttribute('data-color-scheme') || '') : '') +
-        ' ' +
-        (bodyEl ? (bodyEl.getAttribute('data-theme') || '') : '') +
-        ' ' +
-        (rootEl ? window.getComputedStyle(rootEl).colorScheme || '' : '')
-      ).toLowerCase();
-      if (/\\bdark\\b/.test(attrHint)) return 'dark';
-      if (/\\blight\\b/.test(attrHint)) return 'light';
+      const dataThemeHint = [
+        rootEl ? rootEl.getAttribute('data-theme') || '' : '',
+        rootEl ? rootEl.getAttribute('data-color-scheme') || '' : '',
+        bodyEl ? bodyEl.getAttribute('data-theme') || '' : '',
+        bodyEl ? bodyEl.getAttribute('data-color-scheme') || '' : '',
+        rootNode ? rootNode.getAttribute('data-theme') || '' : '',
+        rootNode ? rootNode.getAttribute('data-color-scheme') || '' : '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (/\\bdark\\b/.test(dataThemeHint)) return 'dark';
+      if (/\\blight\\b/.test(dataThemeHint)) return 'light';
+
+      const colorSchemeRaw = (
+        rootEl ? window.getComputedStyle(rootEl).colorScheme || '' : ''
+      )
+        .trim()
+        .toLowerCase()
+        .replace(/\\s+/g, ' ');
+      if (colorSchemeRaw === 'dark' || colorSchemeRaw === 'only dark') return 'dark';
+      if (colorSchemeRaw === 'light' || colorSchemeRaw === 'only light') return 'light';
+
       const clsHint = (
         ((rootEl && rootEl.className) || '') +
         ' ' +
-        ((bodyEl && bodyEl.className) || '')
+        ((bodyEl && bodyEl.className) || '') +
+        ' ' +
+        ((rootNode && rootNode.className) || '')
       ).toLowerCase();
       if (/(^|\\s)(dark|dark-mode|theme-dark)(\\s|$)/.test(clsHint)) return 'dark';
+      if (/(^|\\s)(light|light-mode|theme-light)(\\s|$)/.test(clsHint)) return 'light';
       if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
         return 'dark';
       }
@@ -7255,6 +7289,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
           .collapsed-fab[data-theme="dark"] {
             background: #131f24;
             border-color: #38bdf8;
+            color: #38bdf8;
             box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
           }
           .fab-logo {
@@ -7517,6 +7552,10 @@ function buildContentJs(defaultApiEndpoint: string): string {
         .answer-hint {
           background: #fff7ed; border-color: #fed7aa; color: #9a3412; font-size: 13px;
         }
+        .answer-low-confidence {
+          background: #fffbeb;
+          border-color: #f59e0b;
+        }
         .answer-giveup {
           background: #fef2f2;
           border: 1px solid #fecaca;
@@ -7536,6 +7575,10 @@ function buildContentJs(defaultApiEndpoint: string): string {
           max-width: 100%;
           overflow-wrap: anywhere;
           word-break: break-word;
+        }
+        .context-official {
+          border-left-color: #10b981;
+          color: #065f46;
         }
         .note {
           font-size: 12px;
@@ -7632,6 +7675,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
 
         /* Dark Mode matching Duolingo dark canvas (#131f24) */
         .card[data-theme="dark"] {
+          color-scheme: dark;
           background: #1a2830;
           color: #f1f5f9;
           border-color: #2f4858;
@@ -7661,6 +7705,11 @@ function buildContentJs(defaultApiEndpoint: string): string {
           border-color: #274a5f;
           color: #f8fafc;
         }
+        .card[data-theme="dark"] .answer-low-confidence {
+          background: #2c2212;
+          border-color: #d97706;
+          color: #fef3c7;
+        }
         .card[data-theme="dark"] .answer-hint {
           background: #2b1d12;
           border-color: #9a3412;
@@ -7675,6 +7724,10 @@ function buildContentJs(defaultApiEndpoint: string): string {
           background: #142129;
           border-left-color: #38bdf8;
           color: #7dd3fc;
+        }
+        .card[data-theme="dark"] .context-official {
+          border-left-color: #10b981;
+          color: #6ee7b7;
         }
         .card[data-theme="dark"] .note { color: #cbd5e1; }
         .card[data-theme="dark"] .note-err { color: #fdba74; }
@@ -7711,10 +7764,12 @@ function buildContentJs(defaultApiEndpoint: string): string {
           border-color: #9a3412;
         }
         .card[data-theme="dark"] .btn-ai:hover { background: #432815; }
+        .card[data-theme="dark"] .actions > .btn-close,
         .card[data-theme="dark"] .btn-close {
           background: #243742;
           color: #e2e8f0;
         }
+        .card[data-theme="dark"] .actions > .btn-close:hover,
         .card[data-theme="dark"] .btn-close:hover { background: #2f4654; }
         .correct-box {
           margin-top: 8px;
@@ -7823,6 +7878,9 @@ function buildContentJs(defaultApiEndpoint: string): string {
           border-color: #385261;
           color: #f8fafc;
         }
+        .card[data-theme="dark"] .correct-input::placeholder { color: #94a3b8; }
+        .card[data-theme="dark"] .btn-save-correct { background: #0284c7; color: #ffffff; }
+        .card[data-theme="dark"] .btn-save-correct:hover { background: #0369a1; }
         .card[data-theme="dark"] .chip-btn,
         .card[data-theme="dark"] .btn-correct-open {
           background: #1e3340;
@@ -8132,14 +8190,12 @@ function buildContentJs(defaultApiEndpoint: string): string {
     }
 
     if (data.confidenceLevel === 'low' && !opts.loadingAi) {
-      answerEl.style.borderColor = effectiveTheme === 'dark' ? '#d97706' : '#f59e0b';
-      answerEl.style.background = effectiveTheme === 'dark' ? '#2c2212' : '#fffbeb';
+      answerEl.classList.add('answer-low-confidence');
     }
 
     if (session.duolingoOfficialAnswer) {
       contextEl.textContent = 'Solusi resmi Duolingo: ' + session.duolingoOfficialAnswer;
-      contextEl.style.borderLeftColor = '#10b981';
-      contextEl.style.color = effectiveTheme === 'dark' ? '#6ee7b7' : '#065f46';
+      contextEl.classList.add('context-official');
     } else if ((data.type === 'fill_blank' || data.type === 'story_mode') && data.fullSentence) {
       contextEl.textContent = 'Kalimat lengkap: ' + data.fullSentence;
     } else if (data.type === 'story_line' && data.originalLine) {
@@ -8583,7 +8639,10 @@ function buildContentJs(defaultApiEndpoint: string): string {
           state.learnedEntries.length,
         ])
       : '';
-    if (sig === state.lastSignature) return;
+    if (sig === state.lastSignature) {
+      applyThemeToHost();
+      return;
+    }
     state.lastSignature = sig;
 
     // Jika Mode Belajar Mandiri aktif, otomatis lipat kembali ke ikon setiap kali soal/baris baru muncul
@@ -8662,6 +8721,13 @@ function buildContentJs(defaultApiEndpoint: string): string {
     }
     if (document.body) {
       themeObserver.observe(document.body, {
+        attributes: true,
+        attributeFilter: ['class', 'style', 'data-theme', 'data-color-scheme'],
+      });
+    }
+    const appRootEl = document.getElementById('root');
+    if (appRootEl) {
+      themeObserver.observe(appRootEl, {
         attributes: true,
         attributeFilter: ['class', 'style', 'data-theme', 'data-color-scheme'],
       });
@@ -9133,6 +9199,71 @@ input[type="text"], input[type="url"], input[type="password"], select {
 }
 .link-btn:hover { text-decoration: underline; }
 .hidden { display: none; }
+
+/* Dark Mode for Extension Action Popup (manual 'dark' or OS prefers-color-scheme when 'auto') */
+html[data-theme="dark"] { color-scheme: dark; }
+html[data-theme="dark"] body { background: #131f24; color: #f1f5f9; }
+html[data-theme="dark"] .header h1 { color: #38bdf8; }
+html[data-theme="dark"] .settings-link { background: #20333e; color: #7dd3fc; border: 1px solid #365364; }
+html[data-theme="dark"] .settings-link:hover { background: #29414f; color: #bae6fd; }
+html[data-theme="dark"] .subtitle { color: #fb923c; }
+html[data-theme="dark"] .panel { background: #1a2830; border-color: #2f4858; }
+html[data-theme="dark"] .row input[type="checkbox"] { accent-color: #38bdf8; }
+html[data-theme="dark"] .label { color: #cbd5e1; }
+html[data-theme="dark"] .hint { color: #94a3b8; }
+html[data-theme="dark"] .segmented { background: #132028; border-color: #274a5f; }
+html[data-theme="dark"] .seg-btn { color: #94a3b8; }
+html[data-theme="dark"] .seg-btn:hover { color: #e2e8f0; }
+html[data-theme="dark"] .seg-btn.active { background: #223540; color: #7dd3fc; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35); }
+html[data-theme="dark"] input[type="text"],
+html[data-theme="dark"] input[type="url"],
+html[data-theme="dark"] input[type="password"],
+html[data-theme="dark"] select {
+  background: #132028;
+  border-color: #365364;
+  color: #f8fafc;
+}
+html[data-theme="dark"] input::placeholder { color: #64748b; }
+html[data-theme="dark"] .result { background: #132028; border-color: #274a5f; }
+html[data-theme="dark"] .result-text { color: #f8fafc; }
+html[data-theme="dark"] .btn-primary { background: #0284c7; color: #ffffff; }
+html[data-theme="dark"] .btn-primary:hover { background: #0369a1; }
+html[data-theme="dark"] .btn-secondary { background: #332012; color: #fdba74; border-color: #9a3412; }
+html[data-theme="dark"] .btn-secondary:hover { background: #432815; }
+html[data-theme="dark"] .link-btn { color: #fdba74; }
+
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme="light"]) { color-scheme: dark; }
+  html:not([data-theme="light"]) body { background: #131f24; color: #f1f5f9; }
+  html:not([data-theme="light"]) .header h1 { color: #38bdf8; }
+  html:not([data-theme="light"]) .settings-link { background: #20333e; color: #7dd3fc; border: 1px solid #365364; }
+  html:not([data-theme="light"]) .settings-link:hover { background: #29414f; color: #bae6fd; }
+  html:not([data-theme="light"]) .subtitle { color: #fb923c; }
+  html:not([data-theme="light"]) .panel { background: #1a2830; border-color: #2f4858; }
+  html:not([data-theme="light"]) .row input[type="checkbox"] { accent-color: #38bdf8; }
+  html:not([data-theme="light"]) .label { color: #cbd5e1; }
+  html:not([data-theme="light"]) .hint { color: #94a3b8; }
+  html:not([data-theme="light"]) .segmented { background: #132028; border-color: #274a5f; }
+  html:not([data-theme="light"]) .seg-btn { color: #94a3b8; }
+  html:not([data-theme="light"]) .seg-btn:hover { color: #e2e8f0; }
+  html:not([data-theme="light"]) .seg-btn.active { background: #223540; color: #7dd3fc; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35); }
+  html:not([data-theme="light"]) input[type="text"],
+  html:not([data-theme="light"]) input[type="url"],
+  html:not([data-theme="light"]) input[type="password"],
+  html:not([data-theme="light"]) select {
+    background: #132028;
+    border-color: #365364;
+    color: #f8fafc;
+  }
+  html:not([data-theme="light"]) input::placeholder { color: #64748b; }
+  html:not([data-theme="light"]) .result { background: #132028; border-color: #274a5f; }
+  html:not([data-theme="light"]) .result-text { color: #f8fafc; }
+  html:not([data-theme="light"]) .btn-primary { background: #0284c7; color: #ffffff; }
+  html:not([data-theme="light"]) .btn-primary:hover { background: #0369a1; }
+  html:not([data-theme="light"]) .btn-secondary { background: #332012; color: #fdba74; border-color: #9a3412; }
+  html:not([data-theme="light"]) .btn-secondary:hover { background: #432815; }
+  html:not([data-theme="light"]) .link-btn { color: #fdba74; }
+}
 `;
 }
 
@@ -9302,12 +9433,37 @@ document.addEventListener('DOMContentLoaded', () => {
     if (popupPosSelect) popupPosSelect.value = currentPopupPosition;
   }
 
+  function applyPopupPageTheme() {
+    const prefersDark =
+      typeof window !== 'undefined' &&
+      window.matchMedia &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches;
+    const resolved =
+      currentThemeMode === 'dark'
+        ? 'dark'
+        : currentThemeMode === 'light'
+        ? 'light'
+        : prefersDark
+        ? 'dark'
+        : 'light';
+    document.documentElement.dataset.theme = resolved;
+  }
+
   function updateThemeModeUI(mode) {
     currentThemeMode = mode === 'light' || mode === 'dark' || mode === 'auto' ? mode : 'auto';
     if (themeAutoBtn) themeAutoBtn.classList.toggle('active', currentThemeMode === 'auto');
     if (themeLightBtn) themeLightBtn.classList.toggle('active', currentThemeMode === 'light');
     if (themeDarkBtn) themeDarkBtn.classList.toggle('active', currentThemeMode === 'dark');
+    applyPopupPageTheme();
   }
+
+  if (typeof window !== 'undefined' && window.matchMedia) {
+    const schemeQuery = window.matchMedia('(prefers-color-scheme: dark)');
+    if (typeof schemeQuery.addEventListener === 'function') {
+      schemeQuery.addEventListener('change', () => applyPopupPageTheme());
+    }
+  }
+  applyPopupPageTheme();
 
   function resolvePromptDirection(promptText) {
     if (currentDirection === 'en-it' || currentDirection === 'it-en') {
@@ -9413,6 +9569,7 @@ document.addEventListener('DOMContentLoaded', () => {
     aiEndpointInput.value = DEFAULT_API_ENDPOINT;
     renderCounts();
     renderPopupSizeInfo();
+    updateThemeModeUI(currentThemeMode);
   }
 
   if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
@@ -10271,6 +10428,119 @@ input[type="text"], input[type="url"], input[type="password"], select {
 }
 .empty { font-size: 12px; color: #64748b; padding: 6px 0; }
 .hidden { display: none; }
+.status-ok { color: #047857; }
+.status-warn { color: #b45309; }
+.status-info { color: #0369a1; }
+.status-muted { color: #475569; }
+
+/* Dark Mode for Extension Options Page (manual 'dark' or OS prefers-color-scheme when 'auto') */
+html[data-theme="dark"] { color-scheme: dark; }
+html[data-theme="dark"] body { background: #131f24; color: #f1f5f9; }
+html[data-theme="dark"] .hero { border-bottom-color: #293e4a; }
+html[data-theme="dark"] .hero h1 { color: #38bdf8; }
+html[data-theme="dark"] .tagline { color: #fb923c; }
+html[data-theme="dark"] .status { color: #7dd3fc; }
+html[data-theme="dark"] .card { background: #1a2830; border-color: #2f4858; }
+html[data-theme="dark"] .card h2 { color: #f8fafc; }
+html[data-theme="dark"] .row input[type="checkbox"] { accent-color: #38bdf8; }
+html[data-theme="dark"] .label { color: #cbd5e1; }
+html[data-theme="dark"] .hint { color: #94a3b8; }
+html[data-theme="dark"] input[type="text"],
+html[data-theme="dark"] input[type="url"],
+html[data-theme="dark"] input[type="password"],
+html[data-theme="dark"] select {
+  background: #132028;
+  border-color: #365364;
+  color: #f8fafc;
+}
+html[data-theme="dark"] input::placeholder { color: #64748b; }
+html[data-theme="dark"] .segmented { background: #132028; border-color: #274a5f; }
+html[data-theme="dark"] .seg-btn { color: #94a3b8; }
+html[data-theme="dark"] .seg-btn:hover { color: #e2e8f0; }
+html[data-theme="dark"] .seg-btn.active { background: #223540; color: #7dd3fc; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35); }
+html[data-theme="dark"] .btn-primary { background: #0284c7; border-color: #0284c7; color: #ffffff; }
+html[data-theme="dark"] .btn-primary:hover { background: #0369a1; border-color: #0369a1; }
+html[data-theme="dark"] .btn-secondary { background: #332012; color: #fdba74; border-color: #9a3412; }
+html[data-theme="dark"] .btn-secondary:hover { background: #432815; }
+html[data-theme="dark"] .btn-subtle { background: #223540; color: #e2e8f0; border-color: #385261; }
+html[data-theme="dark"] .btn-subtle:hover { background: #2c4351; color: #ffffff; }
+html[data-theme="dark"] .link-btn { color: #fdba74; }
+html[data-theme="dark"] .entry-item { background: #132028; border-color: #2b4250; }
+html[data-theme="dark"] .entry-main { color: #f8fafc; }
+html[data-theme="dark"] .entry-it { color: #7dd3fc; }
+html[data-theme="dark"] .entry-note { color: #94a3b8; }
+html[data-theme="dark"] .entry-del { background: #1f323d; border-color: #365364; color: #cbd5e1; }
+html[data-theme="dark"] .entry-del:hover { color: #fecdd3; border-color: #be123c; background: #45121d; }
+html[data-theme="dark"] .stat-box { background: #132028; border-color: #2b4250; }
+html[data-theme="dark"] .stat-label { color: #94a3b8; }
+html[data-theme="dark"] .stat-box strong { color: #f8fafc; }
+html[data-theme="dark"] .fb-like { color: #34d399; }
+html[data-theme="dark"] .fb-dislike { color: #fb7185; }
+html[data-theme="dark"] .fb-correction { color: #a7f3d0; background: #0b3b2c; border-color: #34d399; }
+html[data-theme="dark"] .fb-shot-btn { background: #1e3340; border-color: #385261; color: #7dd3fc; }
+html[data-theme="dark"] .fb-shot-btn:hover { background: #264252; }
+html[data-theme="dark"] .shot-modal-card { background: #1a2830; border: 1px solid #2f4858; color: #f1f5f9; }
+html[data-theme="dark"] .shot-modal-img { border-color: #2f4858; }
+html[data-theme="dark"] .empty { color: #94a3b8; }
+html[data-theme="dark"] .status-ok { color: #34d399; }
+html[data-theme="dark"] .status-warn { color: #fbbf24; }
+html[data-theme="dark"] .status-info { color: #7dd3fc; }
+html[data-theme="dark"] .status-muted { color: #94a3b8; }
+
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme="light"]) { color-scheme: dark; }
+  html:not([data-theme="light"]) body { background: #131f24; color: #f1f5f9; }
+  html:not([data-theme="light"]) .hero { border-bottom-color: #293e4a; }
+  html:not([data-theme="light"]) .hero h1 { color: #38bdf8; }
+  html:not([data-theme="light"]) .tagline { color: #fb923c; }
+  html:not([data-theme="light"]) .status { color: #7dd3fc; }
+  html:not([data-theme="light"]) .card { background: #1a2830; border-color: #2f4858; }
+  html:not([data-theme="light"]) .card h2 { color: #f8fafc; }
+  html:not([data-theme="light"]) .row input[type="checkbox"] { accent-color: #38bdf8; }
+  html:not([data-theme="light"]) .label { color: #cbd5e1; }
+  html:not([data-theme="light"]) .hint { color: #94a3b8; }
+  html:not([data-theme="light"]) input[type="text"],
+  html:not([data-theme="light"]) input[type="url"],
+  html:not([data-theme="light"]) input[type="password"],
+  html:not([data-theme="light"]) select {
+    background: #132028;
+    border-color: #365364;
+    color: #f8fafc;
+  }
+  html:not([data-theme="light"]) input::placeholder { color: #64748b; }
+  html:not([data-theme="light"]) .segmented { background: #132028; border-color: #274a5f; }
+  html:not([data-theme="light"]) .seg-btn { color: #94a3b8; }
+  html:not([data-theme="light"]) .seg-btn:hover { color: #e2e8f0; }
+  html:not([data-theme="light"]) .seg-btn.active { background: #223540; color: #7dd3fc; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35); }
+  html:not([data-theme="light"]) .btn-primary { background: #0284c7; border-color: #0284c7; color: #ffffff; }
+  html:not([data-theme="light"]) .btn-primary:hover { background: #0369a1; border-color: #0369a1; }
+  html:not([data-theme="light"]) .btn-secondary { background: #332012; color: #fdba74; border-color: #9a3412; }
+  html:not([data-theme="light"]) .btn-secondary:hover { background: #432815; }
+  html:not([data-theme="light"]) .btn-subtle { background: #223540; color: #e2e8f0; border-color: #385261; }
+  html:not([data-theme="light"]) .btn-subtle:hover { background: #2c4351; color: #ffffff; }
+  html:not([data-theme="light"]) .link-btn { color: #fdba74; }
+  html:not([data-theme="light"]) .entry-item { background: #132028; border-color: #2b4250; }
+  html:not([data-theme="light"]) .entry-main { color: #f8fafc; }
+  html:not([data-theme="light"]) .entry-it { color: #7dd3fc; }
+  html:not([data-theme="light"]) .entry-note { color: #94a3b8; }
+  html:not([data-theme="light"]) .entry-del { background: #1f323d; border-color: #365364; color: #cbd5e1; }
+  html:not([data-theme="light"]) .entry-del:hover { color: #fecdd3; border-color: #be123c; background: #45121d; }
+  html:not([data-theme="light"]) .stat-box { background: #132028; border-color: #2b4250; }
+  html:not([data-theme="light"]) .stat-label { color: #94a3b8; }
+  html:not([data-theme="light"]) .stat-box strong { color: #f8fafc; }
+  html:not([data-theme="light"]) .fb-like { color: #34d399; }
+  html:not([data-theme="light"]) .fb-dislike { color: #fb7185; }
+  html:not([data-theme="light"]) .fb-correction { color: #a7f3d0; background: #0b3b2c; border-color: #34d399; }
+  html:not([data-theme="light"]) .fb-shot-btn { background: #1e3340; border-color: #385261; color: #7dd3fc; }
+  html:not([data-theme="light"]) .fb-shot-btn:hover { background: #264252; }
+  html:not([data-theme="light"]) .shot-modal-card { background: #1a2830; border: 1px solid #2f4858; color: #f1f5f9; }
+  html:not([data-theme="light"]) .shot-modal-img { border-color: #2f4858; }
+  html:not([data-theme="light"]) .empty { color: #94a3b8; }
+  html:not([data-theme="light"]) .status-ok { color: #34d399; }
+  html:not([data-theme="light"]) .status-warn { color: #fbbf24; }
+  html:not([data-theme="light"]) .status-info { color: #7dd3fc; }
+  html:not([data-theme="light"]) .status-muted { color: #94a3b8; }
+}
 `;
 }
 
@@ -10466,12 +10736,44 @@ document.addEventListener('DOMContentLoaded', () => {
     if (optPopupPos) optPopupPos.value = popupPosition;
   }
 
+  function setToneClass(el, tone) {
+    if (!el) return;
+    el.classList.remove('status-ok', 'status-warn', 'status-info', 'status-muted');
+    el.style.color = '';
+    if (tone) el.classList.add('status-' + tone);
+  }
+
+  function applyOptionsPageTheme() {
+    const prefersDark =
+      typeof window !== 'undefined' &&
+      window.matchMedia &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches;
+    const resolved =
+      themeMode === 'dark'
+        ? 'dark'
+        : themeMode === 'light'
+        ? 'light'
+        : prefersDark
+        ? 'dark'
+        : 'light';
+    document.documentElement.dataset.theme = resolved;
+  }
+
   function renderThemeMode(mode) {
     themeMode = mode === 'light' || mode === 'dark' || mode === 'auto' ? mode : 'auto';
     if (optThemeAuto) optThemeAuto.classList.toggle('active', themeMode === 'auto');
     if (optThemeLight) optThemeLight.classList.toggle('active', themeMode === 'light');
     if (optThemeDark) optThemeDark.classList.toggle('active', themeMode === 'dark');
+    applyOptionsPageTheme();
   }
+
+  if (typeof window !== 'undefined' && window.matchMedia) {
+    const schemeQuery = window.matchMedia('(prefers-color-scheme: dark)');
+    if (typeof schemeQuery.addEventListener === 'function') {
+      schemeQuery.addEventListener('change', () => applyOptionsPageTheme());
+    }
+  }
+  applyOptionsPageTheme();
 
   function getRuntimeExtensionVersion() {
     try {
@@ -10896,6 +11198,7 @@ document.addEventListener('DOMContentLoaded', () => {
     } else {
       optEndpoint.value = DEFAULT_API_ENDPOINT;
       renderPopupSizeInfo();
+      renderThemeMode(themeMode);
       renderAllLists();
     }
 
@@ -10920,7 +11223,7 @@ document.addEventListener('DOMContentLoaded', () => {
           }
           if (optSyncStatus && res.lastLogSyncStatus && res.lastLogSyncStatus.message) {
             optSyncStatus.textContent = res.lastLogSyncStatus.message;
-            optSyncStatus.style.color = res.lastLogSyncStatus.ok ? '#047857' : '#b45309';
+            setToneClass(optSyncStatus, res.lastLogSyncStatus.ok ? 'ok' : 'warn');
           }
           renderAllLists();
         }
@@ -10982,7 +11285,7 @@ document.addEventListener('DOMContentLoaded', () => {
           optSyncStatus.textContent = labelVal
             ? 'Nama perangkat tersimpan (' + labelVal + ').'
             : 'Nama perangkat dikosongkan (memakai ID perangkat acak).';
-          optSyncStatus.style.color = '#0369a1';
+          setToneClass(optSyncStatus, 'info');
         }
         setStatus('Pengaturan sinkronisasi log disimpan.');
       });
@@ -10993,7 +11296,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const candidate = optEndpoint.value.trim() || currentEndpoint;
       if (optSyncStatus) {
         optSyncStatus.textContent = 'Menguji koneksi ke server log…';
-        optSyncStatus.style.color = '#475569';
+        setToneClass(optSyncStatus, 'muted');
       }
       ensureHostPermissionForEndpoint(candidate).then(() => {
         if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
@@ -11003,7 +11306,7 @@ document.addEventListener('DOMContentLoaded', () => {
               if (optSyncStatus) {
                 optSyncStatus.textContent =
                   (resp && resp.message) || 'Gagal menghubungi server sinkronisasi.';
-                optSyncStatus.style.color = resp && resp.ok ? '#047857' : '#b45309';
+                setToneClass(optSyncStatus, resp && resp.ok ? 'ok' : 'warn');
               }
             }
           );
@@ -11018,7 +11321,7 @@ document.addEventListener('DOMContentLoaded', () => {
       saveSync({ deviceLabel: labelVal });
       if (optSyncStatus) {
         optSyncStatus.textContent = 'Mengunggah log ringkas (tanpa screenshot)…';
-        optSyncStatus.style.color = '#475569';
+        setToneClass(optSyncStatus, 'muted');
       }
       ensureHostPermissionForEndpoint(candidate).then(() => {
         if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
@@ -11026,7 +11329,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (optSyncStatus) {
               optSyncStatus.textContent =
                 (resp && resp.message) || 'Gagal menyinkronkan log.';
-              optSyncStatus.style.color = resp && resp.ok ? '#047857' : '#b45309';
+              setToneClass(optSyncStatus, resp && resp.ok ? 'ok' : 'warn');
             }
           });
         }
@@ -11168,13 +11471,13 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!isValidEndpointUrl(candidate)) {
         if (optEndpointStatus) {
           optEndpointStatus.textContent = 'URL tidak valid. Harus diawali https:// atau http://localhost.';
-          optEndpointStatus.style.color = '#b45309';
+          setToneClass(optEndpointStatus, 'warn');
         }
         return;
       }
       if (optEndpointStatus) {
         optEndpointStatus.textContent = 'Menguji koneksi ke server AI…';
-        optEndpointStatus.style.color = '#475569';
+        setToneClass(optEndpointStatus, 'muted');
       }
       ensureHostPermissionForEndpoint(candidate).then(() => {
         if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
@@ -11184,13 +11487,13 @@ document.addEventListener('DOMContentLoaded', () => {
               if (chrome.runtime.lastError || !resp) {
                 if (optEndpointStatus) {
                   optEndpointStatus.textContent = 'Gagal menguji server AI dari service worker.';
-                  optEndpointStatus.style.color = '#b45309';
+                  setToneClass(optEndpointStatus, 'warn');
                 }
                 return;
               }
               if (optEndpointStatus) {
                 optEndpointStatus.textContent = resp.message || 'Status: ' + resp.status;
-                optEndpointStatus.style.color = resp.aiReady ? '#047857' : '#b45309';
+                setToneClass(optEndpointStatus, resp.aiReady ? 'ok' : 'warn');
               }
             }
           );

@@ -180,7 +180,7 @@ export function getNextPopupPosition(
 }
 
 /**
- * Parses an rgb()/rgba()/#hex CSS color into normalized perceived luminance (0 = black, 1 = white).
+ * Parses an rgb()/rgba()/color(srgb ...)/#hex CSS color into normalized perceived luminance (0 = black, 1 = white).
  * Returns null for transparent or unparseable colors.
  */
 export function parseRgbLuminance(color: string | null | undefined): number | null {
@@ -198,6 +198,20 @@ export function parseRgbLuminance(color: string | null | undefined): number | nu
     const a = rgbaMatch[4] !== undefined ? Number(rgbaMatch[4]) : 1;
     if (!Number.isFinite(a) || a < 0.15) return null;
     return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  }
+
+  const srgbMatch = trimmed.match(
+    /^color\(\s*srgb\s+(\d*(?:\.\d+)?)\s+(\d*(?:\.\d+)?)\s+(\d*(?:\.\d+)?)(?:\s*\/\s*(\d*(?:\.\d+)?))?\s*\)$/
+  );
+  if (srgbMatch) {
+    const r = Number(srgbMatch[1]);
+    const g = Number(srgbMatch[2]);
+    const b = Number(srgbMatch[3]);
+    const a = srgbMatch[4] !== undefined ? Number(srgbMatch[4]) : 1;
+    if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b) || !Number.isFinite(a) || a < 0.15) {
+      return null;
+    }
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
   }
 
   const hexMatch = trimmed.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/);
@@ -242,9 +256,13 @@ export function detectThemeFromSignals(signals: {
   }
 
   // 2. Explicit theme attributes or classes
-  const attr = `${signals.dataTheme || ''} ${signals.colorScheme || ''}`.toLowerCase();
-  if (/\bdark\b/.test(attr)) return 'dark';
-  if (/\blight\b/.test(attr)) return 'light';
+  const dataTheme = (signals.dataTheme || '').trim().toLowerCase();
+  if (/\bdark\b/.test(dataTheme)) return 'dark';
+  if (/\blight\b/.test(dataTheme)) return 'light';
+
+  const colorScheme = (signals.colorScheme || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (colorScheme === 'dark' || colorScheme === 'only dark') return 'dark';
+  if (colorScheme === 'light' || colorScheme === 'only light') return 'light';
 
   const cls = (signals.classNames || '').toLowerCase();
   if (/(^|\s)(dark|dark-mode|theme-dark)(\s|$)/.test(cls)) return 'dark';
