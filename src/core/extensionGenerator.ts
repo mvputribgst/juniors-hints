@@ -8983,16 +8983,19 @@ function buildPopupHtml(): string {
 
 function buildPopupCss(): string {
   return `* { box-sizing: border-box; }
-body {
+html, body {
   margin: 0;
-  width: 344px;
-  max-width: 100vw;
+  padding: 0;
+  width: 360px;
+  min-width: 360px;
   overflow-x: hidden;
+}
+body {
   font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
   background: #f8fafc;
   color: #0f172a;
 }
-.shell { padding: 14px; display: flex; flex-direction: column; gap: 10px; min-width: 0; max-width: 100%; overflow-x: hidden; }
+.shell { padding: 14px; display: flex; flex-direction: column; gap: 10px; width: 100%; min-width: 0; overflow-x: hidden; }
 .header-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-width: 0; }
 .header h1 { margin: 0; font-size: 17px; font-weight: 700; color: #0369a1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .settings-link {
@@ -9007,7 +9010,7 @@ body {
   flex-shrink: 0;
 }
 .settings-link:hover { background: #bae6fd; color: #075985; }
-.subtitle { margin: 2px 0 0; font-size: 12px; font-weight: 600; color: #ea580c; overflow-wrap: anywhere; }
+.subtitle { margin: 2px 0 0; font-size: 12px; font-weight: 600; color: #ea580c; }
 .panel {
   background: #ffffff;
   border: 1px solid #e2e8f0;
@@ -9020,13 +9023,13 @@ body {
   max-width: 100%;
   overflow: hidden;
 }
-.summary-toggle { cursor: pointer; user-select: none; overflow-wrap: anywhere; }
+.summary-toggle { cursor: pointer; user-select: none; }
 details.panel[open] .summary-toggle { margin-bottom: 4px; }
 .row { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 13px; cursor: pointer; min-width: 0; }
-.row span { min-width: 0; overflow-wrap: anywhere; line-height: 1.35; }
+.row span { min-width: 0; line-height: 1.35; overflow-wrap: break-word; }
 .row input[type="checkbox"] { accent-color: #0369a1; flex-shrink: 0; }
-.label { font-size: 12px; font-weight: 600; color: #475569; min-width: 0; overflow-wrap: anywhere; }
-.hint { margin: 0; font-size: 11px; color: #64748b; line-height: 1.4; min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+.label { font-size: 12px; font-weight: 600; color: #475569; min-width: 0; }
+.hint { margin: 0; font-size: 11px; color: #64748b; line-height: 1.4; min-width: 0; overflow-wrap: break-word; word-break: break-word; }
 .segmented {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -9082,7 +9085,7 @@ input[type="text"], input[type="url"], input[type="password"], select {
   overflow: hidden;
 }
 .result.hidden { display: none; }
-.result-text { font-size: 14px; font-weight: 600; min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+.result-text { font-size: 14px; font-weight: 600; min-width: 0; overflow-wrap: break-word; word-break: break-word; }
 .btn-row { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; max-width: 100%; }
 .btn-primary {
   flex: 1 1 auto;

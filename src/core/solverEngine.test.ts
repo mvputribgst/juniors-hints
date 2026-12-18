@@ -1586,6 +1586,9 @@ test('Story Mode multi-blank (aaa ... bbb ... ccc) and resizable popup size/posi
   assert.ok(contentJs.includes('.actions > button'));
   assert.ok(contentJs.includes('right: 0; bottom: 14px; width: 7px;'));
   assert.ok((byPath.get('popup.css') || '').includes('overflow-x: hidden;'));
+  assert.ok((byPath.get('popup.css') || '').includes('width: 360px;'));
+  assert.ok((byPath.get('popup.css') || '').includes('min-width: 360px;'));
+  assert.equal((byPath.get('popup.css') || '').includes('max-width: 100vw'), false);
   assert.ok((byPath.get('popup.css') || '').includes('repeat(3, minmax(0, 1fr))'));
   assert.ok(popupHtml.includes('popup-layout-reset'));
   assert.ok(optionsHtml.includes('opt-popup-layout-reset'));

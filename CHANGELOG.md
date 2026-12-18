@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.2] - 2026-12-18
+
+### Fixed
+- Fixed critical regression where `max-width: 100vw` on `body` in `popup.css` collapsed the Chromium extension action popup into a narrow vertical column; restored explicit `width: 360px; min-width: 360px;` on `html, body` and switched normal text labels from `overflow-wrap: anywhere` to `break-word`.
+
 ## [2.6.1] - 2026-12-18
 
 ### Fixed
