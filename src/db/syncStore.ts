@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { db } from './index.ts';
-import { learningLogs, syncTokens, users } from './schema.ts';
+import { autoLearnEntries, learningLogs, syncTokens, users } from './schema.ts';
 import {
   classifyLearningOutcome,
   type CompactLogUploadBatch,
@@ -79,9 +79,20 @@ export interface LearningLogQueryFilters {
   limit?: number;
 }
 
+export interface SyncedAutoLearnItem {
+  en: string;
+  it: string;
+  note: string | null;
+  extensionVersion: string;
+  seenCount: number;
+  learnedAt: string;
+  uploadedAt: string;
+}
+
 export interface LearningLogQueryResponse {
   summary: {
     totalLogs: number;
+    totalAutoLearn: number;
     correctCount: number;
     incorrectCount: number;
     missedCount: number;
@@ -90,6 +101,7 @@ export interface LearningLogQueryResponse {
     byDevice: Array<{ deviceId: string; deviceLabel: string | null; count: number }>;
   };
   logs: LearningLogListItem[];
+  autoLearnEntries: SyncedAutoLearnItem[];
 }
 
 export function hashSyncToken(rawToken: string): string {
@@ -329,91 +341,139 @@ export async function verifySyncToken(rawToken: string): Promise<VerifiedSyncTok
 export async function upsertLearningLogsBatch(
   userId: number,
   batch: CompactLogUploadBatch
-): Promise<{ accepted: number; syncedClientLogIds: string[] }> {
+): Promise<{
+  accepted: number;
+  acceptedLearned: number;
+  syncedClientLogIds: string[];
+  syncedLearnedKeys: string[];
+}> {
   try {
     const now = new Date();
-    const values = batch.logs.map((item) => {
-      const scopedClientLogId = item.clientLogId.startsWith(`${batch.deviceId}:`)
-        ? item.clientLogId
-        : `${batch.deviceId}:${item.clientLogId}`.slice(0, 180);
-      return {
-        userId,
-        clientLogId: scopedClientLogId,
-        deviceId: batch.deviceId,
-        deviceLabel: batch.deviceLabel,
-        extensionVersion: item.extensionVersion,
-        uploaderVersion: batch.uploaderVersion,
-        recordedAt: new Date(item.recordedAt),
-        uploadedAt: now,
-        vote: item.vote,
-        captureMode: item.captureMode,
-        popupCollapsed: item.popupCollapsed,
-        passiveOutcome: item.passiveOutcome,
-        learnedToDictionary: item.learnedToDictionary,
-        attemptNumber: item.attemptNumber,
-        gaveUp: item.gaveUp,
-        challengeType: item.challengeType,
-        directionMode: item.directionMode,
-        resolvedDirection: item.resolvedDirection,
-        promptText: item.promptText,
-        suggestedAnswer: item.suggestedAnswer,
-        duolingoOfficialAnswer: item.duolingoOfficialAnswer,
-        userSubmittedAnswer: item.userSubmittedAnswer,
-        userCorrectAnswer: item.userCorrectAnswer,
-        duolingoVerdict: item.duolingoVerdict,
-        source: item.source,
-        aiStatus: item.aiStatus,
-        confidenceLevel: item.confidenceLevel,
-        failureCategory: item.failureCategory,
-        choiceIndex: item.choiceIndex,
-        blankTemplate: item.blankTemplate,
-        rejectedAnswersJson: item.rejectedAnswers.length ? JSON.stringify(item.rejectedAnswers) : null,
-        choicesJson: item.choices.length ? JSON.stringify(item.choices) : null,
-        wordBankJson: item.wordBank.length ? JSON.stringify(item.wordBank) : null,
-        storyContextJson: item.storyContext.length ? JSON.stringify(item.storyContext) : null,
-        rawCandidatesJson: item.rawCandidates.length ? JSON.stringify(item.rawCandidates) : null,
-        domSummary: item.domSummary,
-      };
-    });
+    let accepted = 0;
+    const syncedClientLogIds: string[] = [];
 
-    await db
-      .insert(learningLogs)
-      .values(values)
-      .onConflictDoUpdate({
-        target: [learningLogs.userId, learningLogs.clientLogId],
-        set: {
-          deviceLabel: sql`COALESCE(excluded.device_label, ${learningLogs.deviceLabel})`,
-          uploaderVersion: sql`excluded.uploader_version`,
+    if (batch.logs.length > 0) {
+      const values = batch.logs.map((item) => {
+        const scopedClientLogId = item.clientLogId.startsWith(`${batch.deviceId}:`)
+          ? item.clientLogId
+          : `${batch.deviceId}:${item.clientLogId}`.slice(0, 180);
+        return {
+          userId,
+          clientLogId: scopedClientLogId,
+          deviceId: batch.deviceId,
+          deviceLabel: batch.deviceLabel,
+          extensionVersion: item.extensionVersion,
+          uploaderVersion: batch.uploaderVersion,
+          recordedAt: new Date(item.recordedAt),
           uploadedAt: now,
-          vote: sql`excluded.vote`,
-          captureMode: sql`excluded.capture_mode`,
-          popupCollapsed: sql`excluded.popup_collapsed`,
-          passiveOutcome: sql`excluded.passive_outcome`,
-          learnedToDictionary: sql`excluded.learned_to_dictionary`,
-          attemptNumber: sql`excluded.attempt_number`,
-          gaveUp: sql`excluded.gave_up`,
-          suggestedAnswer: sql`excluded.suggested_answer`,
-          duolingoOfficialAnswer: sql`COALESCE(excluded.duolingo_official_answer, ${learningLogs.duolingoOfficialAnswer})`,
-          userSubmittedAnswer: sql`COALESCE(excluded.user_submitted_answer, ${learningLogs.userSubmittedAnswer})`,
-          userCorrectAnswer: sql`COALESCE(excluded.user_correct_answer, ${learningLogs.userCorrectAnswer})`,
-          duolingoVerdict: sql`COALESCE(excluded.duolingo_verdict, ${learningLogs.duolingoVerdict})`,
-          source: sql`excluded.source`,
-          aiStatus: sql`excluded.ai_status`,
-          confidenceLevel: sql`excluded.confidence_level`,
-          failureCategory: sql`excluded.failure_category`,
-          rejectedAnswersJson: sql`COALESCE(excluded.rejected_answers_json, ${learningLogs.rejectedAnswersJson})`,
-          rawCandidatesJson: sql`COALESCE(excluded.raw_candidates_json, ${learningLogs.rawCandidatesJson})`,
-          domSummary: sql`COALESCE(excluded.dom_summary, ${learningLogs.domSummary})`,
-        },
+          vote: item.vote,
+          captureMode: item.captureMode,
+          popupCollapsed: item.popupCollapsed,
+          passiveOutcome: item.passiveOutcome,
+          learnedToDictionary: item.learnedToDictionary,
+          attemptNumber: item.attemptNumber,
+          gaveUp: item.gaveUp,
+          challengeType: item.challengeType,
+          directionMode: item.directionMode,
+          resolvedDirection: item.resolvedDirection,
+          promptText: item.promptText,
+          suggestedAnswer: item.suggestedAnswer,
+          duolingoOfficialAnswer: item.duolingoOfficialAnswer,
+          userSubmittedAnswer: item.userSubmittedAnswer,
+          userCorrectAnswer: item.userCorrectAnswer,
+          duolingoVerdict: item.duolingoVerdict,
+          source: item.source,
+          aiStatus: item.aiStatus,
+          confidenceLevel: item.confidenceLevel,
+          failureCategory: item.failureCategory,
+          choiceIndex: item.choiceIndex,
+          blankTemplate: item.blankTemplate,
+          rejectedAnswersJson: item.rejectedAnswers.length ? JSON.stringify(item.rejectedAnswers) : null,
+          choicesJson: item.choices.length ? JSON.stringify(item.choices) : null,
+          wordBankJson: item.wordBank.length ? JSON.stringify(item.wordBank) : null,
+          storyContextJson: item.storyContext.length ? JSON.stringify(item.storyContext) : null,
+          rawCandidatesJson: item.rawCandidates.length ? JSON.stringify(item.rawCandidates) : null,
+          domSummary: item.domSummary,
+        };
       });
 
+      await db
+        .insert(learningLogs)
+        .values(values)
+        .onConflictDoUpdate({
+          target: [learningLogs.userId, learningLogs.clientLogId],
+          set: {
+            deviceLabel: sql`COALESCE(excluded.device_label, ${learningLogs.deviceLabel})`,
+            uploaderVersion: sql`excluded.uploader_version`,
+            uploadedAt: now,
+            vote: sql`excluded.vote`,
+            captureMode: sql`excluded.capture_mode`,
+            popupCollapsed: sql`excluded.popup_collapsed`,
+            passiveOutcome: sql`excluded.passive_outcome`,
+            learnedToDictionary: sql`excluded.learned_to_dictionary`,
+            attemptNumber: sql`excluded.attempt_number`,
+            gaveUp: sql`excluded.gave_up`,
+            suggestedAnswer: sql`excluded.suggested_answer`,
+            duolingoOfficialAnswer: sql`COALESCE(excluded.duolingo_official_answer, ${learningLogs.duolingoOfficialAnswer})`,
+            userSubmittedAnswer: sql`COALESCE(excluded.user_submitted_answer, ${learningLogs.userSubmittedAnswer})`,
+            userCorrectAnswer: sql`COALESCE(excluded.user_correct_answer, ${learningLogs.userCorrectAnswer})`,
+            duolingoVerdict: sql`COALESCE(excluded.duolingo_verdict, ${learningLogs.duolingoVerdict})`,
+            source: sql`excluded.source`,
+            aiStatus: sql`excluded.ai_status`,
+            confidenceLevel: sql`excluded.confidence_level`,
+            failureCategory: sql`excluded.failure_category`,
+            rejectedAnswersJson: sql`COALESCE(excluded.rejected_answers_json, ${learningLogs.rejectedAnswersJson})`,
+            rawCandidatesJson: sql`COALESCE(excluded.raw_candidates_json, ${learningLogs.rawCandidatesJson})`,
+            domSummary: sql`COALESCE(excluded.dom_summary, ${learningLogs.domSummary})`,
+          },
+        });
+      accepted = values.length;
+      syncedClientLogIds.push(...batch.logs.map((v) => v.clientLogId));
+    }
+
+    let acceptedLearned = 0;
+    const syncedLearnedKeys: string[] = [];
+    if (batch.learnedEntries && batch.learnedEntries.length > 0) {
+      const learnedValues = batch.learnedEntries.map((item) => ({
+        userId,
+        pairKey: item.pairKey,
+        en: item.en,
+        it: item.it,
+        note: item.note,
+        extensionVersion: batch.uploaderVersion,
+        deviceId: batch.deviceId,
+        deviceLabel: batch.deviceLabel,
+        seenCount: 1,
+        learnedAt: new Date(item.learnedAt),
+        uploadedAt: now,
+      }));
+
+      await db
+        .insert(autoLearnEntries)
+        .values(learnedValues)
+        .onConflictDoUpdate({
+          target: [autoLearnEntries.userId, autoLearnEntries.pairKey],
+          set: {
+            note: sql`COALESCE(excluded.note, ${autoLearnEntries.note})`,
+            extensionVersion: sql`excluded.extension_version`,
+            deviceLabel: sql`COALESCE(excluded.device_label, ${autoLearnEntries.deviceLabel})`,
+            seenCount: sql`CASE WHEN ${autoLearnEntries.deviceId} <> excluded.device_id THEN ${autoLearnEntries.seenCount} + 1 ELSE ${autoLearnEntries.seenCount} END`,
+            uploadedAt: now,
+          },
+        });
+      acceptedLearned = learnedValues.length;
+      syncedLearnedKeys.push(...batch.learnedEntries.map((v) => v.pairKey));
+    }
+
     return {
-      accepted: values.length,
-      syncedClientLogIds: batch.logs.map((v) => v.clientLogId),
+      accepted,
+      acceptedLearned,
+      syncedClientLogIds,
+      syncedLearnedKeys,
     };
   } catch (error) {
     console.error('[syncStore] upsertLearningLogsBatch failed:', error);
-    throw new Error('Gagal menyimpan batch log pembelajaran.', { cause: error });
+    throw new Error('Gagal menyimpan batch log & Auto-Learn.', { cause: error });
   }
 }
 
@@ -522,9 +582,31 @@ export async function queryUserLearningLogs(
       })
       .slice(0, limit);
 
+    const [autoLearnCountRows, autoLearnRows] = await Promise.all([
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(autoLearnEntries)
+        .where(eq(autoLearnEntries.userId, userId)),
+      db
+        .select({
+          en: autoLearnEntries.en,
+          it: autoLearnEntries.it,
+          note: autoLearnEntries.note,
+          extensionVersion: autoLearnEntries.extensionVersion,
+          seenCount: autoLearnEntries.seenCount,
+          learnedAt: autoLearnEntries.learnedAt,
+          uploadedAt: autoLearnEntries.uploadedAt,
+        })
+        .from(autoLearnEntries)
+        .where(eq(autoLearnEntries.userId, userId))
+        .orderBy(desc(autoLearnEntries.uploadedAt), desc(autoLearnEntries.id))
+        .limit(200),
+    ]);
+
     return {
       summary: {
         totalLogs: allSummaryRows.length,
+        totalAutoLearn: autoLearnCountRows[0]?.count ?? 0,
         correctCount,
         incorrectCount,
         missedCount,
@@ -533,9 +615,317 @@ export async function queryUserLearningLogs(
         byDevice: deviceRows,
       },
       logs: mapped,
+      autoLearnEntries: autoLearnRows.map((row) => ({
+        en: row.en,
+        it: row.it,
+        note: row.note,
+        extensionVersion: row.extensionVersion,
+        seenCount: row.seenCount,
+        learnedAt: row.learnedAt.toISOString(),
+        uploadedAt: row.uploadedAt.toISOString(),
+      })),
     };
   } catch (error) {
     console.error('[syncStore] queryUserLearningLogs failed:', error);
     throw new Error('Gagal memuat riwayat log pembelajaran.', { cause: error });
   }
 }
+
+export interface AnonymizedLearningLogItem {
+  extensionVersion: string;
+  recordedAt: string;
+  vote: string;
+  captureMode: string;
+  popupCollapsed: boolean;
+  passiveOutcome: string | null;
+  outcomeCategory: 'correct' | 'incorrect' | 'missed' | 'other';
+  learnedToDictionary: boolean;
+  attemptNumber: number;
+  gaveUp: boolean;
+  challengeType: string;
+  directionMode: string;
+  resolvedDirection: string;
+  promptText: string;
+  suggestedAnswer: string;
+  duolingoOfficialAnswer: string | null;
+  userSubmittedAnswer: string | null;
+  userCorrectAnswer: string | null;
+  duolingoVerdict: string | null;
+  source: string;
+  aiStatus: string | null;
+  confidenceLevel: string | null;
+  failureCategory: string | null;
+  blankTemplate: string | null;
+  domSummary: string | null;
+}
+
+export interface PublicLearningReportResponse {
+  summary: {
+    totalLogs: number;
+    totalAutoLearn: number;
+    correctCount: number;
+    incorrectCount: number;
+    missedCount: number;
+    learnedCount: number;
+    uniqueDevicesCount: number;
+    byVersion: Array<{ version: string; count: number }>;
+  };
+  pagination: {
+    limit: number;
+    offset: number;
+    returned: number;
+    totalMatched: number;
+    hasMore: boolean;
+    nextOffset: number | null;
+  };
+  autoLearnPagination: {
+    limit: number;
+    offset: number;
+    returned: number;
+    totalMatched: number;
+    hasMore: boolean;
+    nextOffset: number | null;
+  };
+  logs: AnonymizedLearningLogItem[];
+  autoLearnEntries: SyncedAutoLearnItem[];
+}
+
+export async function queryPublicLearningReport(
+  filters: Omit<LearningLogQueryFilters, 'deviceId'> & {
+    offset?: number;
+    autoLearnLimit?: number;
+    autoLearnOffset?: number;
+  } = {}
+): Promise<PublicLearningReportResponse> {
+  const limit = Math.max(1, Math.min(500, Math.floor(filters.limit ?? 200)));
+  const offset = Math.max(0, Math.floor(filters.offset ?? 0));
+  const autoLearnLimit = Math.max(1, Math.min(500, Math.floor(filters.autoLearnLimit ?? 200)));
+  const autoLearnOffset = Math.max(0, Math.floor(filters.autoLearnOffset ?? 0));
+
+  try {
+    const owner = await getOrCreateServerOwner();
+    const [allSummaryRows, versionRows, deviceCountRows, autoLearnTotalRows, autoLearnPageRows] = await Promise.all([
+      db
+        .select({
+          vote: learningLogs.vote,
+          passiveOutcome: learningLogs.passiveOutcome,
+          duolingoVerdict: learningLogs.duolingoVerdict,
+          learnedToDictionary: learningLogs.learnedToDictionary,
+        })
+        .from(learningLogs)
+        .where(eq(learningLogs.userId, owner.id)),
+      db
+        .select({
+          version: learningLogs.extensionVersion,
+          count: sql<number>`count(*)::int`,
+        })
+        .from(learningLogs)
+        .where(eq(learningLogs.userId, owner.id))
+        .groupBy(learningLogs.extensionVersion)
+        .orderBy(desc(sql`count(*)`)),
+      db
+        .select({
+          count: sql<number>`count(distinct ${learningLogs.deviceId})::int`,
+        })
+        .from(learningLogs)
+        .where(eq(learningLogs.userId, owner.id)),
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(autoLearnEntries)
+        .where(eq(autoLearnEntries.userId, owner.id)),
+      db
+        .select({
+          en: autoLearnEntries.en,
+          it: autoLearnEntries.it,
+          note: autoLearnEntries.note,
+          extensionVersion: autoLearnEntries.extensionVersion,
+          seenCount: autoLearnEntries.seenCount,
+          learnedAt: autoLearnEntries.learnedAt,
+          uploadedAt: autoLearnEntries.uploadedAt,
+        })
+        .from(autoLearnEntries)
+        .where(eq(autoLearnEntries.userId, owner.id))
+        .orderBy(desc(autoLearnEntries.uploadedAt), desc(autoLearnEntries.id))
+        .offset(autoLearnOffset)
+        .limit(autoLearnLimit),
+    ]);
+
+    let correctCount = 0;
+    let incorrectCount = 0;
+    let missedCount = 0;
+    let learnedCount = 0;
+
+    for (const row of allSummaryRows) {
+      const cat = classifyLearningOutcome(row);
+      if (cat === 'correct') correctCount += 1;
+      else if (cat === 'incorrect') incorrectCount += 1;
+      else if (cat === 'missed') missedCount += 1;
+      if (row.learnedToDictionary) learnedCount += 1;
+    }
+
+    const conditions = [eq(learningLogs.userId, owner.id)];
+    if (filters.extensionVersion && filters.extensionVersion !== 'all') {
+      conditions.push(eq(learningLogs.extensionVersion, filters.extensionVersion));
+    }
+
+    const selectFields = {
+      extensionVersion: learningLogs.extensionVersion,
+      recordedAt: learningLogs.recordedAt,
+      vote: learningLogs.vote,
+      captureMode: learningLogs.captureMode,
+      popupCollapsed: learningLogs.popupCollapsed,
+      passiveOutcome: learningLogs.passiveOutcome,
+      learnedToDictionary: learningLogs.learnedToDictionary,
+      attemptNumber: learningLogs.attemptNumber,
+      gaveUp: learningLogs.gaveUp,
+      challengeType: learningLogs.challengeType,
+      directionMode: learningLogs.directionMode,
+      resolvedDirection: learningLogs.resolvedDirection,
+      promptText: learningLogs.promptText,
+      suggestedAnswer: learningLogs.suggestedAnswer,
+      duolingoOfficialAnswer: learningLogs.duolingoOfficialAnswer,
+      userSubmittedAnswer: learningLogs.userSubmittedAnswer,
+      userCorrectAnswer: learningLogs.userCorrectAnswer,
+      duolingoVerdict: learningLogs.duolingoVerdict,
+      source: learningLogs.source,
+      aiStatus: learningLogs.aiStatus,
+      confidenceLevel: learningLogs.confidenceLevel,
+      failureCategory: learningLogs.failureCategory,
+      blankTemplate: learningLogs.blankTemplate,
+      domSummary: learningLogs.domSummary,
+    };
+
+    const mapRow = (row: {
+      extensionVersion: string;
+      recordedAt: Date;
+      vote: string;
+      captureMode: string;
+      popupCollapsed: boolean;
+      passiveOutcome: string | null;
+      learnedToDictionary: boolean;
+      attemptNumber: number;
+      gaveUp: boolean;
+      challengeType: string;
+      directionMode: string;
+      resolvedDirection: string;
+      promptText: string;
+      suggestedAnswer: string;
+      duolingoOfficialAnswer: string | null;
+      userSubmittedAnswer: string | null;
+      userCorrectAnswer: string | null;
+      duolingoVerdict: string | null;
+      source: string;
+      aiStatus: string | null;
+      confidenceLevel: string | null;
+      failureCategory: string | null;
+      blankTemplate: string | null;
+      domSummary: string | null;
+    }): AnonymizedLearningLogItem => ({
+      extensionVersion: row.extensionVersion,
+      recordedAt: row.recordedAt.toISOString(),
+      vote: row.vote,
+      captureMode: row.captureMode,
+      popupCollapsed: row.popupCollapsed,
+      passiveOutcome: row.passiveOutcome,
+      outcomeCategory: classifyLearningOutcome(row),
+      learnedToDictionary: row.learnedToDictionary,
+      attemptNumber: row.attemptNumber,
+      gaveUp: row.gaveUp,
+      challengeType: row.challengeType,
+      directionMode: row.directionMode,
+      resolvedDirection: row.resolvedDirection,
+      promptText: row.promptText,
+      suggestedAnswer: row.suggestedAnswer,
+      duolingoOfficialAnswer: row.duolingoOfficialAnswer,
+      userSubmittedAnswer: row.userSubmittedAnswer,
+      userCorrectAnswer: row.userCorrectAnswer,
+      duolingoVerdict: row.duolingoVerdict,
+      source: row.source,
+      aiStatus: row.aiStatus,
+      confidenceLevel: row.confidenceLevel,
+      failureCategory: row.failureCategory,
+      blankTemplate: row.blankTemplate,
+      domSummary: row.domSummary,
+    });
+
+    let mapped: AnonymizedLearningLogItem[] = [];
+    let totalMatched = 0;
+
+    if (!filters.outcome || filters.outcome === 'all') {
+      const [countRows, pageRows] = await Promise.all([
+        db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(learningLogs)
+          .where(and(...conditions)),
+        db
+          .select(selectFields)
+          .from(learningLogs)
+          .where(and(...conditions))
+          .orderBy(desc(learningLogs.recordedAt), desc(learningLogs.id))
+          .offset(offset)
+          .limit(limit),
+      ]);
+      totalMatched = countRows[0]?.count ?? 0;
+      mapped = pageRows.map(mapRow);
+    } else {
+      const allVersionRows = await db
+        .select(selectFields)
+        .from(learningLogs)
+        .where(and(...conditions))
+        .orderBy(desc(learningLogs.recordedAt), desc(learningLogs.id));
+      const matched = allVersionRows
+        .map(mapRow)
+        .filter((item) => item.outcomeCategory === filters.outcome);
+      totalMatched = matched.length;
+      mapped = matched.slice(offset, offset + limit);
+    }
+
+    const hasMore = offset + mapped.length < totalMatched;
+    const totalAutoLearn = autoLearnTotalRows[0]?.count ?? 0;
+    const mappedAutoLearn: SyncedAutoLearnItem[] = autoLearnPageRows.map((row) => ({
+      en: row.en,
+      it: row.it,
+      note: row.note,
+      extensionVersion: row.extensionVersion,
+      seenCount: row.seenCount,
+      learnedAt: row.learnedAt.toISOString(),
+      uploadedAt: row.uploadedAt.toISOString(),
+    }));
+    const autoLearnHasMore = autoLearnOffset + mappedAutoLearn.length < totalAutoLearn;
+
+    return {
+      summary: {
+        totalLogs: allSummaryRows.length,
+        totalAutoLearn,
+        correctCount,
+        incorrectCount,
+        missedCount,
+        learnedCount,
+        uniqueDevicesCount: deviceCountRows[0]?.count ?? 0,
+        byVersion: versionRows,
+      },
+      pagination: {
+        limit,
+        offset,
+        returned: mapped.length,
+        totalMatched,
+        hasMore,
+        nextOffset: hasMore ? offset + mapped.length : null,
+      },
+      autoLearnPagination: {
+        limit: autoLearnLimit,
+        offset: autoLearnOffset,
+        returned: mappedAutoLearn.length,
+        totalMatched: totalAutoLearn,
+        hasMore: autoLearnHasMore,
+        nextOffset: autoLearnHasMore ? autoLearnOffset + mappedAutoLearn.length : null,
+      },
+      logs: mapped,
+      autoLearnEntries: mappedAutoLearn,
+    };
+  } catch (error) {
+    console.error('[syncStore] queryPublicLearningReport failed:', error);
+    throw new Error('Gagal memuat ringkasan log pembelajaran.', { cause: error });
+  }
+}
+

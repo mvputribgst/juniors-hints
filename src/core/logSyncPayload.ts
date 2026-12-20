@@ -1,4 +1,5 @@
 export const MAX_SYNC_BATCH_SIZE = 50;
+export const MAX_SYNC_LEARNED_BATCH_SIZE = 100;
 
 export interface CompactLearningLogInput {
   clientLogId: string;
@@ -34,11 +35,20 @@ export interface CompactLearningLogInput {
   domSummary: string | null;
 }
 
+export interface CompactAutoLearnInput {
+  pairKey: string;
+  en: string;
+  it: string;
+  note: string | null;
+  learnedAt: string;
+}
+
 export interface CompactLogUploadBatch {
   deviceId: string;
   deviceLabel: string | null;
   uploaderVersion: string;
   logs: CompactLearningLogInput[];
+  learnedEntries: CompactAutoLearnInput[];
 }
 
 function clampString(value: unknown, maxChars: number): string {
@@ -159,6 +169,38 @@ export function sanitizeCompactLogRecord(raw: unknown): CompactLearningLogInput 
   };
 }
 
+export function normalizeAutoLearnPairKey(en: string, it: string): string {
+  const norm = (s: string) =>
+    s
+      .trim()
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/\s+/g, ' ');
+  return `${norm(en)}||${norm(it)}`.slice(0, 360);
+}
+
+export function sanitizeCompactAutoLearnEntry(raw: unknown): CompactAutoLearnInput | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const en = clampString(r.en, 240);
+  const it = clampString(r.it, 240);
+  if (!en || !it) return null;
+  const pairKey = normalizeAutoLearnPairKey(en, it);
+  if (!pairKey || pairKey === '||') return null;
+  return {
+    pairKey,
+    en,
+    it,
+    note: clampNullableString(r.note ?? r.grammarNote, 240),
+    learnedAt: normalizeIsoTimestamp(r.learnedAt ?? r.createdAt),
+  };
+}
+
+export function computeAutoLearnSyncSignature(entry: CompactAutoLearnInput): string {
+  return JSON.stringify([entry.pairKey, entry.en, entry.it, entry.note || '']);
+}
+
 export function validateLogUploadBatch(
   body: unknown
 ): { ok: true; data: CompactLogUploadBatch } | { ok: false; error: string } {
@@ -175,27 +217,46 @@ export function validateLogUploadBatch(
   const deviceLabel = clampNullableString(raw.deviceLabel, 64);
   const uploaderVersion = normalizeVersion(raw.uploaderVersion, 'unknown');
 
-  if (!Array.isArray(raw.logs) || raw.logs.length === 0) {
-    return { ok: false, error: 'Daftar logs harus berupa array non-kosong.' };
+  const rawLogs = Array.isArray(raw.logs) ? raw.logs : [];
+  const rawLearned = Array.isArray(raw.learnedEntries) ? raw.learnedEntries : [];
+
+  if (rawLogs.length === 0 && rawLearned.length === 0) {
+    return { ok: false, error: 'Daftar logs atau learnedEntries wajib berisi minimal 1 item.' };
   }
 
-  if (raw.logs.length > MAX_SYNC_BATCH_SIZE) {
+  if (rawLogs.length > MAX_SYNC_BATCH_SIZE) {
     return {
       ok: false,
       error: `Maksimal ${MAX_SYNC_BATCH_SIZE} log per batch upload.`,
     };
   }
 
+  if (rawLearned.length > MAX_SYNC_LEARNED_BATCH_SIZE) {
+    return {
+      ok: false,
+      error: `Maksimal ${MAX_SYNC_LEARNED_BATCH_SIZE} entri Auto-Learn per batch upload.`,
+    };
+  }
+
   const logs: CompactLearningLogInput[] = [];
-  for (const item of raw.logs) {
+  for (const item of rawLogs) {
     const sanitized = sanitizeCompactLogRecord(item);
     if (sanitized) {
       logs.push(sanitized);
     }
   }
 
-  if (logs.length === 0) {
-    return { ok: false, error: 'Tidak ada item log yang valid dalam batch ini.' };
+  const learnedMap = new Map<string, CompactAutoLearnInput>();
+  for (const item of rawLearned) {
+    const sanitized = sanitizeCompactAutoLearnEntry(item);
+    if (sanitized) {
+      learnedMap.set(sanitized.pairKey, sanitized);
+    }
+  }
+  const learnedEntries = Array.from(learnedMap.values());
+
+  if (logs.length === 0 && learnedEntries.length === 0) {
+    return { ok: false, error: 'Tidak ada item log atau Auto-Learn yang valid dalam batch ini.' };
   }
 
   return {
@@ -205,6 +266,7 @@ export function validateLogUploadBatch(
       deviceLabel,
       uploaderVersion,
       logs,
+      learnedEntries,
     },
   };
 }

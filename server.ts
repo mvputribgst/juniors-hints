@@ -21,6 +21,7 @@ import {
   getOrCreateServerOwner,
   getSyncBootstrapStatus,
   listSyncTokens,
+  queryPublicLearningReport,
   queryUserLearningLogs,
   revokeSyncToken,
   upsertLearningLogsBatch,
@@ -418,6 +419,66 @@ async function startServer() {
     }
   });
 
+  // --- Read-only anonymized analysis feed (no tokens, no device IDs, no personal data) ---
+  app.get('/api/logs/public-report', async (req, res) => {
+    const clientIp = req.ip || 'unknown';
+    if (!checkLogSyncRateLimit(clientIp, 30)) {
+      res.status(429).json({
+        errorCode: 'rate_limited',
+        error: 'Terlalu banyak permintaan laporan log. Coba lagi sebentar lagi.',
+      });
+      return;
+    }
+
+    try {
+      const extensionVersion =
+        typeof req.query.version === 'string' && req.query.version.trim()
+          ? req.query.version.trim().slice(0, 32)
+          : undefined;
+      const rawOutcome = typeof req.query.outcome === 'string' ? req.query.outcome.trim() : 'all';
+      const outcome =
+        rawOutcome === 'correct' || rawOutcome === 'incorrect' || rawOutcome === 'missed'
+          ? rawOutcome
+          : 'all';
+      const limit =
+        typeof req.query.limit === 'string' && Number.isFinite(Number(req.query.limit))
+          ? Number(req.query.limit)
+          : 200;
+      const offset =
+        typeof req.query.offset === 'string' && Number.isFinite(Number(req.query.offset))
+          ? Number(req.query.offset)
+          : 0;
+      const autoLearnLimit =
+        typeof req.query.autoLearnLimit === 'string' && Number.isFinite(Number(req.query.autoLearnLimit))
+          ? Number(req.query.autoLearnLimit)
+          : 200;
+      const autoLearnOffset =
+        typeof req.query.autoLearnOffset === 'string' && Number.isFinite(Number(req.query.autoLearnOffset))
+          ? Number(req.query.autoLearnOffset)
+          : 0;
+
+      const report = await queryPublicLearningReport({
+        extensionVersion,
+        outcome,
+        limit,
+        offset,
+        autoLearnLimit,
+        autoLearnOffset,
+      });
+
+      res.json({
+        ok: true,
+        serverVersion: APP_VERSION,
+        anonymized: true,
+        ...report,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Gagal memuat ringkasan log pembelajaran.',
+      });
+    }
+  });
+
   // --- Extension write-only log upload & ping (zero-config default opt-out, anti-spam guarded) ---
   app.post('/api/logs/verify-token', requireSyncToken, (req: SyncTokenRequest, res) => {
     const verified = req.syncAuth!;
@@ -513,10 +574,11 @@ async function startServer() {
       return;
     }
 
-    // Anti-spam hourly quotas per IP (400 logs/hour) and per device (250 logs/hour)
+    // Anti-spam hourly quotas per IP (600 items/hour) and per device (350 items/hour)
+    const incomingVolume = validated.data.logs.length + validated.data.learnedEntries.length;
     if (
-      !checkHourlyLogVolumeQuota(`ip:${clientIp}`, validated.data.logs.length, 400) ||
-      !checkHourlyLogVolumeQuota(`dev:${validated.data.deviceId}`, validated.data.logs.length, 250)
+      !checkHourlyLogVolumeQuota(`ip:${clientIp}`, incomingVolume, 600) ||
+      !checkHourlyLogVolumeQuota(`dev:${validated.data.deviceId}`, incomingVolume, 350)
     ) {
       res.status(429).json({
         errorCode: 'quota_exceeded',
@@ -530,13 +592,15 @@ async function startServer() {
       res.json({
         ok: true,
         accepted: saved.accepted,
+        acceptedLearned: saved.acceptedLearned,
         syncedClientLogIds: saved.syncedClientLogIds,
+        syncedLearnedKeys: saved.syncedLearnedKeys,
         serverVersion: APP_VERSION,
       });
     } catch (err) {
       res.status(500).json({
         errorCode: 'upload_failed',
-        error: err instanceof Error ? err.message : 'Gagal menyimpan log sinkronisasi.',
+        error: err instanceof Error ? err.message : 'Gagal menyimpan log & Auto-Learn sinkronisasi.',
       });
     }
   });

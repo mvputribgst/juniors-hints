@@ -2313,11 +2313,13 @@ async function handleAiSolve(payload, overrideEndpoint) {
   };
 }
 
-// --- Sinkronisasi Log Ringkas Otomatis (Tanpa Screenshot, Token Pribadi, Multi-Perangkat & Multi-Versi) ---
+// --- Sinkronisasi Log Ringkas & Auto-Learn Otomatis (Tanpa Screenshot, Multi-Perangkat & Multi-Versi) ---
 const LOG_SYNC_BATCH_SIZE = 40;
+const LOG_SYNC_LEARNED_BATCH_SIZE = 80;
 const LOG_SYNC_DEBOUNCE_MS = 4500;
 let logSyncDebounceTimer = null;
 let logSyncInFlight = false;
+let logSyncPendingResync = false;
 
 function getRuntimeExtensionVersion() {
   try {
@@ -2534,9 +2536,40 @@ async function pingLogSyncServer(overrideEndpoint) {
   }
 }
 
+function normalizeLearnedPairKeyBg(en, it) {
+  const norm = (s) =>
+    String(s || '')
+      .trim()
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\\u0300-\\u036f]/g, '')
+      .replace(/\\s+/g, ' ');
+  return (norm(en) + '||' + norm(it)).slice(0, 360);
+}
+
+function buildCompactLearnedForUpload(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const en = typeof raw.en === 'string' ? raw.en.trim().slice(0, 240) : '';
+  const it = typeof raw.it === 'string' ? raw.it.trim().slice(0, 240) : '';
+  if (!en || !it) return null;
+  const pairKey = normalizeLearnedPairKeyBg(en, it);
+  if (!pairKey || pairKey === '||') return null;
+  const rawNote = typeof raw.note === 'string' ? raw.note : typeof raw.grammarNote === 'string' ? raw.grammarNote : '';
+  const note = rawNote.trim() ? rawNote.trim().slice(0, 240) : null;
+  const rawAt = typeof raw.learnedAt === 'string' ? raw.learnedAt : typeof raw.createdAt === 'string' ? raw.createdAt : '';
+  const parsedAt = rawAt ? Date.parse(rawAt) : NaN;
+  const learnedAt = !Number.isNaN(parsedAt) ? new Date(parsedAt).toISOString() : new Date().toISOString();
+  return { pairKey, en, it, note, learnedAt };
+}
+
+function computeCompactLearnedSignature(entry) {
+  return JSON.stringify([entry.pairKey, entry.en, entry.it, entry.note || '']);
+}
+
 async function uploadPendingLogsBatch(options) {
   const force = Boolean(options && options.force);
   if (logSyncInFlight) {
+    logSyncPendingResync = true;
     return { ok: true, skipped: true, reason: 'in_flight', message: 'Sinkronisasi sedang berjalan...' };
   }
   if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.sync || !chrome.storage.local) {
@@ -2562,11 +2595,18 @@ async function uploadPendingLogsBatch(options) {
   const localData = await chrome.storage.local.get({
     feedbackLogs: [],
     syncedLogHashes: {},
+    learnedEntries: [],
+    syncedLearnedHashes: {},
   });
   const feedbackLogs = Array.isArray(localData.feedbackLogs) ? localData.feedbackLogs : [];
   const syncedLogHashes =
     localData.syncedLogHashes && typeof localData.syncedLogHashes === 'object'
       ? Object.assign({}, localData.syncedLogHashes)
+      : {};
+  const learnedEntries = Array.isArray(localData.learnedEntries) ? localData.learnedEntries : [];
+  const syncedLearnedHashes =
+    localData.syncedLearnedHashes && typeof localData.syncedLearnedHashes === 'object'
+      ? Object.assign({}, localData.syncedLearnedHashes)
       : {};
 
   const pendingItems = [];
@@ -2579,13 +2619,30 @@ async function uploadPendingLogsBatch(options) {
     }
   }
 
-  if (pendingItems.length === 0) {
+  const pendingLearnedMap = new Map();
+  for (const rawLearned of learnedEntries) {
+    const compact = buildCompactLearnedForUpload(rawLearned);
+    if (!compact) continue;
+    const sig = computeCompactLearnedSignature(compact);
+    if (syncedLearnedHashes[compact.pairKey] !== sig && !pendingLearnedMap.has(compact.pairKey)) {
+      pendingLearnedMap.set(compact.pairKey, { compact, sig });
+    }
+  }
+  const pendingLearned = Array.from(pendingLearnedMap.values());
+
+  if (pendingItems.length === 0 && pendingLearned.length === 0) {
     const statusObj = {
       at: new Date().toISOString(),
       ok: true,
       uploadedCount: 0,
+      uploadedLearnedCount: 0,
       pendingCount: 0,
-      message: 'Semua log (' + feedbackLogs.length + ') sudah tersinkronisasi.',
+      message:
+        'Semua log (' +
+        feedbackLogs.length +
+        ') & Auto-Learn (' +
+        learnedEntries.length +
+        ') sudah tersinkronisasi.',
     };
     await chrome.storage.local.set({ lastLogSyncStatus: statusObj });
     return Object.assign({ skipped: false }, statusObj);
@@ -2593,6 +2650,7 @@ async function uploadPendingLogsBatch(options) {
 
   logSyncInFlight = true;
   let totalUploaded = 0;
+  let totalLearnedUploaded = 0;
   try {
     const deviceId = await getOrCreateDeviceId();
     const deviceLabel =
@@ -2601,8 +2659,19 @@ async function uploadPendingLogsBatch(options) {
         : null;
     const uploaderVersion = getRuntimeExtensionVersion();
 
-    for (let i = 0; i < pendingItems.length; i += LOG_SYNC_BATCH_SIZE) {
-      const chunk = pendingItems.slice(i, i + LOG_SYNC_BATCH_SIZE);
+    const maxBatches = Math.max(
+      Math.ceil(pendingItems.length / LOG_SYNC_BATCH_SIZE),
+      Math.ceil(pendingLearned.length / LOG_SYNC_LEARNED_BATCH_SIZE)
+    );
+
+    for (let b = 0; b < maxBatches; b++) {
+      const logChunk = pendingItems.slice(b * LOG_SYNC_BATCH_SIZE, (b + 1) * LOG_SYNC_BATCH_SIZE);
+      const learnedChunk = pendingLearned.slice(
+        b * LOG_SYNC_LEARNED_BATCH_SIZE,
+        (b + 1) * LOG_SYNC_LEARNED_BATCH_SIZE
+      );
+      if (logChunk.length === 0 && learnedChunk.length === 0) continue;
+
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 12000);
       try {
@@ -2617,7 +2686,8 @@ async function uploadPendingLogsBatch(options) {
             deviceId,
             deviceLabel,
             uploaderVersion,
-            logs: chunk.map((item) => item.compact),
+            logs: logChunk.map((item) => item.compact),
+            learnedEntries: learnedChunk.map((item) => item.compact),
           }),
           signal: controller.signal,
         });
@@ -2629,10 +2699,14 @@ async function uploadPendingLogsBatch(options) {
         if (!res.ok || !data || !data.ok) {
           throw new Error((data && data.error) || 'Upload log ditolak server (' + res.status + ').');
         }
-        for (const item of chunk) {
+        for (const item of logChunk) {
           syncedLogHashes[item.compact.clientLogId] = item.sig;
         }
-        totalUploaded += chunk.length;
+        for (const item of learnedChunk) {
+          syncedLearnedHashes[item.compact.pairKey] = item.sig;
+        }
+        totalUploaded += logChunk.length;
+        totalLearnedUploaded += learnedChunk.length;
       } finally {
         clearTimeout(timer);
       }
@@ -2648,32 +2722,69 @@ async function uploadPendingLogsBatch(options) {
         }
       }
     }
+    const learnedHashKeys = Object.keys(syncedLearnedHashes);
+    if (learnedHashKeys.length > 800) {
+      const activeLearnedKeys = new Set(
+        learnedEntries
+          .map((r) => (r ? normalizeLearnedPairKeyBg(r.en, r.it) : ''))
+          .filter(Boolean)
+      );
+      for (const k of learnedHashKeys) {
+        if (!activeLearnedKeys.has(k)) {
+          delete syncedLearnedHashes[k];
+        }
+      }
+    }
 
+    const parts = [];
+    if (totalUploaded > 0) parts.push(totalUploaded + ' log ringkas');
+    if (totalLearnedUploaded > 0) parts.push(totalLearnedUploaded + ' entri Auto-Learn');
     const statusObj = {
       at: new Date().toISOString(),
       ok: true,
       uploadedCount: totalUploaded,
+      uploadedLearnedCount: totalLearnedUploaded,
       pendingCount: 0,
-      message: 'Berhasil menyinkronkan ' + totalUploaded + ' log ringkas (tanpa screenshot).',
+      message:
+        'Berhasil menyinkronkan ' +
+        (parts.length > 0 ? parts.join(' & ') : 'data terbaru') +
+        ' (tanpa screenshot).',
     };
-    await chrome.storage.local.set({ syncedLogHashes, lastLogSyncStatus: statusObj });
+    await chrome.storage.local.set({
+      syncedLogHashes,
+      syncedLearnedHashes,
+      lastLogSyncStatus: statusObj,
+    });
     return Object.assign({ skipped: false }, statusObj);
   } catch (err) {
-    const remaining = Math.max(0, pendingItems.length - totalUploaded);
+    const remaining =
+      Math.max(0, pendingItems.length - totalUploaded) +
+      Math.max(0, pendingLearned.length - totalLearnedUploaded);
     const statusObj = {
       at: new Date().toISOString(),
       ok: false,
       uploadedCount: totalUploaded,
+      uploadedLearnedCount: totalLearnedUploaded,
       pendingCount: remaining,
       message:
         err && err.message
           ? err.message
           : 'Gagal mengunggah log. Akan dicoba otomatis lagi saat berikutnya.',
     };
-    await chrome.storage.local.set({ syncedLogHashes, lastLogSyncStatus: statusObj });
+    await chrome.storage.local.set({
+      syncedLogHashes,
+      syncedLearnedHashes,
+      lastLogSyncStatus: statusObj,
+    });
     return Object.assign({ skipped: false }, statusObj);
   } finally {
     logSyncInFlight = false;
+    if (logSyncPendingResync) {
+      logSyncPendingResync = false;
+      setTimeout(() => {
+        uploadPendingLogsBatch({ force: false }).catch(() => {});
+      }, 300);
+    }
   }
 }
 
@@ -2685,6 +2796,14 @@ function scheduleAutoLogSync() {
     logSyncDebounceTimer = null;
     uploadPendingLogsBatch({ force: false }).catch(() => {});
   }, LOG_SYNC_DEBOUNCE_MS);
+}
+
+function flushAutoLogSyncImmediately() {
+  if (logSyncDebounceTimer) {
+    clearTimeout(logSyncDebounceTimer);
+    logSyncDebounceTimer = null;
+  }
+  return uploadPendingLogsBatch({ force: false });
 }
 
 if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
@@ -2702,7 +2821,17 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage)
       sendResponse({ ok: true });
       return false;
     }
+    if (message.type === 'FLUSH_LOGS_ON_LESSON_COMPLETE') {
+      flushAutoLogSyncImmediately()
+        .then(sendResponse)
+        .catch(() => sendResponse({ ok: false }));
+      return true;
+    }
     if (message.type === 'SYNC_LOGS_NOW') {
+      if (logSyncDebounceTimer) {
+        clearTimeout(logSyncDebounceTimer);
+        logSyncDebounceTimer = null;
+      }
       uploadPendingLogsBatch({ force: true })
         .then(sendResponse)
         .catch((err) => {
@@ -3125,7 +3254,7 @@ window.JuniorsHintsDict = (() => {
 
     const groups = [
       { source: 'Kamus Kustom', hits: collectAllInList(norm, direction, customEntries, 'Entri kamus kustom Anda.') },
-      { source: 'Auto-Learn', hits: collectAllInList(norm, direction, learnedEntries, 'Dipelajari otomatis dari Fallback AI (tersimpan offline).') },
+      { source: 'Auto-Learn', hits: collectAllInList(norm, direction, learnedEntries, 'Dipelajari otomatis dari Fallback AI (Auto-Learn).') },
       { source: 'Kamus Bawaan', hits: collectAllInList(norm, direction, LEXICON, '') },
     ];
 
@@ -4374,6 +4503,9 @@ function buildContentJs(defaultApiEndpoint: string): string {
     return { record, domSnapshot };
   }
 
+  let lessonSessionActive = false;
+  let lessonCompleteFlushedKey = '';
+
   function notifyBackgroundLogSync() {
     if (!state.autoUploadLogs) return;
     try {
@@ -4383,6 +4515,86 @@ function buildContentJs(defaultApiEndpoint: string): string {
         });
       }
     } catch {}
+  }
+
+  function flushBackgroundLogSyncNow(reason) {
+    if (!state.autoUploadLogs) return;
+    try {
+      if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+        chrome.runtime.sendMessage(
+          { type: 'FLUSH_LOGS_ON_LESSON_COMPLETE', reason: reason || 'lesson_complete' },
+          () => {
+            void (chrome.runtime && chrome.runtime.lastError);
+          }
+        );
+      }
+    } catch {}
+  }
+
+  function isActiveLessonPath(pathname) {
+    const p = String(pathname || '');
+    return /\\/(lesson|practice|skill|stories\\/.+|alphabets\\/.+|checkpoint|placement|mistakes-review|review)/i.test(
+      p
+    );
+  }
+
+  function isLessonCompleteDomVisible() {
+    try {
+      const completeMarker = document.querySelector(
+        '[data-test="lesson-complete"], [data-test="session-complete-slide"], [data-test="practice-complete"], [data-test="stories-complete"], [data-test="end-carousel"], [data-test="xp-earned"], [data-test="session-complete-xp"]'
+      );
+      if (completeMarker && isElementVisible(completeMarker)) {
+        return true;
+      }
+      const hasActiveChallenge = Boolean(
+        document.querySelector('[data-test*="challenge"], [data-test="challenge-header"]')
+      );
+      if (!hasActiveChallenge) {
+        const headings = document.querySelectorAll('h1, h2, [role="heading"]');
+        for (const h of headings) {
+          if (!isElementVisible(h)) continue;
+          const txt = String(h.textContent || '').trim();
+          if (
+            /^(lesson|practice|story|session|review|legendary)\\s+(complete|finished)|pelajaran\\s+selesai|latihan\\s+selesai|cerita\\s+selesai|lezione\\s+completata|storia\\s+completata/i.test(
+              txt
+            )
+          ) {
+            return true;
+          }
+        }
+      }
+    } catch {}
+    return false;
+  }
+
+  function checkLessonCompletionAndFlush(detected) {
+    const pathname = window.location ? String(window.location.pathname || '') : '';
+    const onLessonRoute = isActiveLessonPath(pathname);
+
+    if (detected) {
+      lessonSessionActive = true;
+      lessonCompleteFlushedKey = '';
+      return;
+    }
+
+    if (!lessonSessionActive) {
+      if (onLessonRoute) {
+        lessonSessionActive = true;
+      }
+      return;
+    }
+
+    const domCompleted = isLessonCompleteDomVisible();
+    const leftLessonRoute = !onLessonRoute;
+
+    if (domCompleted || leftLessonRoute) {
+      const flushKey = (domCompleted ? 'dom:' : 'nav:') + pathname;
+      if (lessonCompleteFlushedKey !== flushKey) {
+        lessonCompleteFlushedKey = flushKey;
+        lessonSessionActive = false;
+        flushBackgroundLogSyncNow(domCompleted ? 'lesson_complete_screen' : 'lesson_route_exit');
+      }
+    }
   }
 
   // Penangkap pasif jawaban pengguna & solusi resmi dari banner Duolingo setelah pengguna menekan tombol CHECK
@@ -4791,19 +5003,20 @@ function buildContentJs(defaultApiEndpoint: string): string {
     const key = normalizePairKey(en, it);
     const cleanNote =
       String(note || '').trim().slice(0, 400) ||
-      'Dipelajari otomatis dari Fallback AI (tersimpan offline).';
+      'Dipelajari otomatis dari Fallback AI (Auto-Learn).';
 
     const filtered = state.learnedEntries.filter(
       (item) => normalizePairKey(item.en, item.it) !== key
     );
-    state.learnedEntries = [{ en, it, note: cleanNote }, ...filtered].slice(
-      0,
-      MAX_LEARNED_ENTRIES
-    );
+    state.learnedEntries = [
+      { en, it, note: cleanNote, learnedAt: new Date().toISOString() },
+      ...filtered,
+    ].slice(0, MAX_LEARNED_ENTRIES);
 
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
       chrome.storage.local.set({ learnedEntries: state.learnedEntries });
     }
+    notifyBackgroundLogSync();
     return true;
   }
 
@@ -9514,16 +9727,20 @@ function buildContentJs(defaultApiEndpoint: string): string {
         captureCurrentUserAnswerSnapshot();
         scanDuolingoCheckBanner();
         const passiveDetected = detectChallenge();
+        checkLessonCompletionAndFlush(passiveDetected);
         if (passiveDetected) {
           state.lastRenderedData = passiveDetected;
           captureCurrentUserAnswerSnapshot(passiveDetected);
         }
+      } else {
+        checkLessonCompletionAndFlush(null);
       }
       return;
     }
     captureCurrentUserAnswerSnapshot();
     scanDuolingoCheckBanner();
     const detected = detectChallenge();
+    checkLessonCompletionAndFlush(detected);
     if (detected) {
       captureCurrentUserAnswerSnapshot(detected);
     }
@@ -9705,6 +9922,20 @@ function buildContentJs(defaultApiEndpoint: string): string {
     }, 1100);
     window.addEventListener('resize', scheduleReposition, { passive: true });
     window.addEventListener('scroll', scheduleReposition, { passive: true });
+    window.addEventListener(
+      'pagehide',
+      () => {
+        if (lessonSessionActive) {
+          flushBackgroundLogSyncNow('pagehide');
+        }
+      },
+      { passive: true }
+    );
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden' && lessonSessionActive) {
+        flushBackgroundLogSyncNow('tab_hidden');
+      }
+    });
     if (window.matchMedia) {
       const mql = window.matchMedia('(prefers-color-scheme: dark)');
       if (mql && typeof mql.addEventListener === 'function') {
@@ -9727,6 +9958,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
             k === 'deviceLabel' ||
             k === 'deviceId' ||
             k === 'syncedLogHashes' ||
+            k === 'syncedLearnedHashes' ||
             k === 'lastLogSyncStatus'
         );
       if (onlyFeedbackChanged) {
@@ -10457,7 +10689,7 @@ document.addEventListener('DOMContentLoaded', () => {
   function renderCounts() {
     customCount.textContent = customEntries.length + ' entri tersimpan di kamus kustom.';
     learnedCount.textContent =
-      learnedEntries.length + ' frasa tersimpan otomatis (Auto-Learn offline).';
+      learnedEntries.length + ' frasa tersimpan otomatis (Auto-Learn).';
     learnedClear.classList.toggle('hidden', learnedEntries.length === 0);
   }
 
@@ -11121,7 +11353,7 @@ function buildOptionsHtml(): string {
           aria-controls="view-learned"
           data-view="learned"
         >
-          <span>Auto-Learn Offline</span>
+          <span>Auto-Learn</span>
           <span class="tab-badge" id="nav-learned-count">0</span>
         </button>
       </nav>
@@ -11143,7 +11375,7 @@ function buildOptionsHtml(): string {
               <input type="checkbox" id="opt-ai" checked />
             </label>
             <label class="row">
-              <span>Auto-Learn Permanen (simpan hasil AI ke penyimpanan offline)</span>
+              <span>Auto-Learn Permanen (simpan hasil belajar &amp; kirim bersama log)</span>
               <input type="checkbox" id="opt-autolearn" checked />
             </label>
             <label class="row">
@@ -11286,10 +11518,10 @@ function buildOptionsHtml(): string {
             </div>
             <div class="data-hub-card">
               <div class="data-hub-meta">
-                <span class="data-hub-label">Auto-Learn Offline</span>
+                <span class="data-hub-label">Auto-Learn</span>
                 <strong class="data-hub-count" id="hub-learned-count">0</strong>
               </div>
-              <p class="hint">Terjemahan hasil Fallback AI &amp; Duolingo yang disimpan offline.</p>
+              <p class="hint">Terjemahan hasil Fallback AI &amp; Duolingo yang dipelajari otomatis dan ikut dikirim bersama log.</p>
               <button type="button" class="btn-subtle data-hub-btn" data-open-view="learned">Buka Auto-Learn →</button>
             </div>
           </div>
@@ -11403,7 +11635,7 @@ function buildOptionsHtml(): string {
         </div>
         <section class="card">
           <div class="card-head">
-            <h2>Kamus Auto-Learn Offline (<span id="opt-learned-total">0</span>)</h2>
+            <h2>Kamus Auto-Learn (<span id="opt-learned-total">0</span>)</h2>
             <button type="button" id="opt-learned-clear" class="link-btn hidden">Bersihkan Semua</button>
           </div>
           <div class="list-toolbar">
@@ -11412,7 +11644,7 @@ function buildOptionsHtml(): string {
               type="search"
               class="toolbar-search"
               placeholder="Cari frasa Inggris, Italia, atau catatan Auto-Learn…"
-              aria-label="Cari entri Auto-Learn Offline"
+              aria-label="Cari entri Auto-Learn"
             />
             <select id="opt-learned-page-size" class="toolbar-select toolbar-size" aria-label="Jumlah entri Auto-Learn per halaman">
               <option value="10">10 / halaman</option>

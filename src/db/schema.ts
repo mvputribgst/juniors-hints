@@ -86,9 +86,35 @@ export const learningLogs = pgTable(
   ]
 );
 
+export const autoLearnEntries = pgTable(
+  'auto_learn_entries',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    pairKey: text('pair_key').notNull(),
+    en: text('en').notNull(),
+    it: text('it').notNull(),
+    note: text('note'),
+    extensionVersion: text('extension_version').notNull(),
+    deviceId: text('device_id').notNull(),
+    deviceLabel: text('device_label'),
+    seenCount: integer('seen_count').notNull().default(1),
+    learnedAt: timestamp('learned_at', { withTimezone: true }).notNull(),
+    uploadedAt: timestamp('uploaded_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('auto_learn_user_pair_uidx').on(table.userId, table.pairKey),
+    index('auto_learn_user_uploaded_idx').on(table.userId, table.uploadedAt),
+    index('auto_learn_version_idx').on(table.extensionVersion),
+  ]
+);
+
 export const usersRelations = relations(users, ({ many }) => ({
   syncTokens: many(syncTokens),
   learningLogs: many(learningLogs),
+  autoLearnEntries: many(autoLearnEntries),
 }));
 
 export const syncTokensRelations = relations(syncTokens, ({ one }) => ({
@@ -101,6 +127,13 @@ export const syncTokensRelations = relations(syncTokens, ({ one }) => ({
 export const learningLogsRelations = relations(learningLogs, ({ one }) => ({
   owner: one(users, {
     fields: [learningLogs.userId],
+    references: [users.id],
+  }),
+}));
+
+export const autoLearnEntriesRelations = relations(autoLearnEntries, ({ one }) => ({
+  owner: one(users, {
+    fields: [autoLearnEntries.userId],
     references: [users.id],
   }),
 }));

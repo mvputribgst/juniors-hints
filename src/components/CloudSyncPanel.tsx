@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Cloud,
   Copy,
+  Download,
   KeyRound,
   Laptop,
   Lock,
@@ -50,8 +51,19 @@ interface CloudLogItem {
   failureCategory: string | null;
 }
 
+interface SyncedAutoLearnItem {
+  en: string;
+  it: string;
+  note: string | null;
+  extensionVersion: string;
+  seenCount: number;
+  learnedAt: string;
+  uploadedAt: string;
+}
+
 interface CloudLogsSummary {
   totalLogs: number;
+  totalAutoLearn?: number;
   correctCount: number;
   incorrectCount: number;
   missedCount: number;
@@ -87,9 +99,11 @@ export function CloudSyncPanel({ onCopied }: CloudSyncPanelProps) {
   const [creatingToken, setCreatingToken] = useState(false);
   const [justCreatedToken, setJustCreatedToken] = useState<string | null>(null);
   const [copiedNewToken, setCopiedNewToken] = useState(false);
+  const [copiedReportJson, setCopiedReportJson] = useState(false);
 
   const [summary, setSummary] = useState<CloudLogsSummary | null>(null);
   const [logs, setLogs] = useState<CloudLogItem[]>([]);
+  const [autoLearnEntries, setAutoLearnEntries] = useState<SyncedAutoLearnItem[]>([]);
   const [versionFilter, setVersionFilter] = useState('all');
   const [deviceFilter, setDeviceFilter] = useState('all');
   const [outcomeFilter, setOutcomeFilter] = useState<'all' | 'correct' | 'incorrect' | 'missed'>('all');
@@ -178,6 +192,7 @@ export function CloudSyncPanel({ onCopied }: CloudSyncPanelProps) {
       }
       setSummary(data.summary ?? null);
       setLogs(Array.isArray(data.logs) ? data.logs : []);
+      setAutoLearnEntries(Array.isArray(data.autoLearnEntries) ? data.autoLearnEntries : []);
     },
     [tokenFetch, versionFilter, deviceFilter, outcomeFilter, saveSessionToken]
   );
@@ -313,6 +328,68 @@ export function CloudSyncPanel({ onCopied }: CloudSyncPanelProps) {
     window.setTimeout(() => setCopiedNewToken(false), 2000);
   };
 
+  const buildAnonymizedReportJson = () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      anonymized: true,
+      summary: summary
+        ? {
+            totalLogs: summary.totalLogs,
+            totalAutoLearn: summary.totalAutoLearn ?? autoLearnEntries.length,
+            correctCount: summary.correctCount,
+            incorrectCount: summary.incorrectCount,
+            missedCount: summary.missedCount,
+            learnedCount: summary.learnedCount,
+            uniqueDevicesCount: summary.byDevice.length,
+            byVersion: summary.byVersion,
+          }
+        : null,
+      logs: logs.map((item) => ({
+        extensionVersion: item.extensionVersion,
+        recordedAt: item.recordedAt,
+        vote: item.vote,
+        captureMode: item.captureMode,
+        popupCollapsed: item.popupCollapsed,
+        passiveOutcome: item.passiveOutcome,
+        outcomeCategory: item.outcomeCategory,
+        learnedToDictionary: item.learnedToDictionary,
+        challengeType: item.challengeType,
+        resolvedDirection: item.resolvedDirection,
+        promptText: item.promptText,
+        suggestedAnswer: item.suggestedAnswer,
+        duolingoOfficialAnswer: item.duolingoOfficialAnswer,
+        userSubmittedAnswer: item.userSubmittedAnswer,
+        userCorrectAnswer: item.userCorrectAnswer,
+        duolingoVerdict: item.duolingoVerdict,
+        source: item.source,
+        failureCategory: item.failureCategory,
+      })),
+      autoLearnEntries,
+    };
+    return JSON.stringify(payload, null, 2);
+  };
+
+  const handleCopyReportJson = async () => {
+    const jsonText = buildAnonymizedReportJson();
+    await copyTextToClipboard(jsonText);
+    setCopiedReportJson(true);
+    onCopied?.('Laporan log JSON anonim');
+    window.setTimeout(() => setCopiedReportJson(false), 2000);
+  };
+
+  const handleDownloadReportJson = () => {
+    const jsonText = buildAnonymizedReportJson();
+    const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `juniors-hints-cloud-logs-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <section
       id="cloud-sync-panel"
@@ -328,12 +405,36 @@ export function CloudSyncPanel({ onCopied }: CloudSyncPanelProps) {
             </h2>
           </div>
           <p className="text-xs text-slate-600 max-w-2xl leading-relaxed">
-            Semua ekstensi yang terpasang otomatis mengunggah log teks ringkas secara bawaan (bisa dimatikan/opt-out di pengaturan ekstensi, tanpa login &amp; tanpa perlu menempel token). Token rahasia server di sini khusus untuk pemilik membuka dan mempelajari log yang masuk.
+            Semua ekstensi yang terpasang otomatis mengunggah log teks ringkas secara bawaan (bisa dimatikan/opt-out di pengaturan ekstensi, tanpa login &amp; tanpa perlu menempel token). Ringkasan log anonim juga tersedia di{' '}
+            <code className="px-1 py-0.5 bg-slate-100 rounded font-mono text-[11px] text-slate-700">/api/logs/public-report</code>{' '}
+            agar mudah dianalisis langsung tanpa perlu kirim token.
           </p>
         </div>
 
         {activeToken && (
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleCopyReportJson()}
+              disabled={!summary}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-sky-800 bg-sky-50 hover:bg-sky-100 disabled:opacity-50 border border-sky-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              {copiedReportJson ? (
+                <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>{copiedReportJson ? 'Tersalin' : 'Salin JSON'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadReportJson}
+              disabled={!summary}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-50 hover:bg-slate-100 disabled:opacity-50 border border-slate-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Unduh JSON</span>
+            </button>
             <button
               type="button"
               onClick={() => void refreshAll()}
@@ -563,9 +664,12 @@ export function CloudSyncPanel({ onCopied }: CloudSyncPanelProps) {
                   </p>
                 </div>
                 <div className="p-3 bg-indigo-50/70 border border-indigo-200/80 rounded-lg">
-                  <div className="text-[11px] font-medium text-indigo-800">Versi Tercatat</div>
+                  <div className="text-[11px] font-medium text-indigo-800">Auto-Learn / Versi</div>
                   <p className="text-lg font-bold font-mono tabular-nums text-indigo-900 mt-0.5">
-                    {summary.byVersion.length}
+                    {summary.totalAutoLearn ?? autoLearnEntries.length}
+                    <span className="text-xs font-normal text-indigo-700 ml-1">
+                      ({summary.byVersion.length}v)
+                    </span>
                   </p>
                 </div>
               </div>

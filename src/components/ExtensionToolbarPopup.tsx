@@ -481,14 +481,14 @@ export function ExtensionToolbarPopup({
                   isDark ? 'text-slate-100' : 'text-slate-900'
                 }`}
               >
-                Auto-Learn Permanen
+                Auto-Learn
               </span>
               <span
                 className={`block text-xs ${
                   isDark ? 'text-slate-400' : 'text-slate-500'
                 }`}
               >
-                Simpan hasil Fallback AI ke kamus offline agar tidak perlu panggil ulang
+                Simpan jawaban terverifikasi otomatis &amp; ikut dikirim bersama log
               </span>
             </div>
             <input

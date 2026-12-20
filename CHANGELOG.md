@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.11] - 2026-12-20
+
+### Changed
+- Polished remaining "offline" / "Permanen" wording in Auto-Learn labels across the extension dictionary notes and web companion popup/dictionary views.
+
+## [2.6.10] - 2026-12-20
+
+### Changed
+- Renamed **Auto-Learn Offline** to **Auto-Learn** across the Chromium extension (popup, options page, floating overlay) and web companion app.
+
+### Added
+- Bundled **Auto-Learn** vocabulary entries (`learnedEntries`) into the extension's automatic cloud sync (`POST /api/logs/upload`), persisted them in Cloud SQL (`auto_learn_entries`), and exposed anonymized paginated Auto-Learn entries in `GET /api/logs/public-report` (`autoLearnLimit` / `autoLearnOffset`) as well as the dashboard summary and JSON export.
+- Added immediate lesson-completion log flushing (`FLUSH_LOGS_ON_LESSON_COMPLETE`) whenever a Duolingo lesson finishes (plus `pagehide` and `visibilitychange` safety-net flushes) so trailing logs and newly learned pairs upload immediately without waiting for debounce timers.
+
+## [2.6.9] - 2026-12-20
+
+### Added
+- Added a rate-limited, strictly anonymized read-only analysis endpoint (`GET /api/logs/public-report`) with full `offset`/`limit` pagination (up to 500 logs per pull, returning `totalMatched`, `hasMore`, and `nextOffset`) that strips device IDs, device labels, user IDs, and tokens so live extension logs can be read and analyzed sequentially without sharing secrets.
+- Added 1-click **Salin JSON** and **Unduh JSON** buttons in `CloudSyncPanel`.
+
 ## [2.6.8] - 2026-12-20
 
 ### Added

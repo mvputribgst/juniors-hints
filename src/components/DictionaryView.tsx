@@ -174,7 +174,7 @@ export function DictionaryView({
             Kamus Frasa, Kustom & Auto-Learn EN ↔ IT
           </h1>
           <p className="text-sm text-slate-600 mt-1.5 max-w-2xl">
-            Urutan pencocokan: Kamus Kustom → Auto-Learn (hasil Fallback AI tersimpan offline) → Kamus Bawaan. Ekspor data Anda ke JSON agar tetap aman saat ekstensi dipasang ulang.
+            Urutan pencocokan: Kamus Kustom → Auto-Learn (hasil belajar otomatis) → Kamus Bawaan. Ekspor data Anda ke JSON agar tetap aman saat ekstensi dipasang ulang.
           </p>
         </div>
 
@@ -781,7 +781,7 @@ export function DictionaryView({
               {category === 'Kustom' && !query
                 ? 'Tambahkan pasangan frasa Inggris dan Italia lewat formulir di atas.'
                 : category === 'Auto-Learn' && !query
-                ? 'Aktifkan Auto-Learn Permanen lalu uji kalimat baru lewat Fallback AI agar tersimpan otomatis di sini.'
+                ? 'Aktifkan Auto-Learn lalu uji kalimat baru lewat Fallback AI agar tersimpan otomatis di sini.'
                 : 'Coba kata kunci lain atau ubah kategori ke Semua.'}
             </p>
             {(query || category !== 'Semua') && (

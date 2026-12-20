@@ -44,8 +44,12 @@ import {
 } from './languageDetector';
 import {
   MAX_SYNC_BATCH_SIZE,
+  MAX_SYNC_LEARNED_BATCH_SIZE,
   classifyLearningOutcome,
+  computeAutoLearnSyncSignature,
   computeLogSyncSignature,
+  normalizeAutoLearnPairKey,
+  sanitizeCompactAutoLearnEntry,
   sanitizeCompactLogRecord,
   validateLogUploadBatch,
 } from './logSyncPayload';
@@ -2274,4 +2278,207 @@ test('non-intrusive Masukkan Jawaban feature types natively, uses keyboard short
     assert.doesNotThrow(() => new Function(src), `${scriptName} must be valid JavaScript`);
   }
 });
+
+test('public-report endpoint is strictly anonymized with offset pagination (up to 500/pull) and CloudSyncPanel provides JSON export', () => {
+  const serverSrc = fs.readFileSync(path.resolve('server.ts'), 'utf8');
+  const syncStoreSrc = fs.readFileSync(path.resolve('src/db/syncStore.ts'), 'utf8');
+  const panelSrc = fs.readFileSync(path.resolve('src/components/CloudSyncPanel.tsx'), 'utf8');
+
+  assert.ok(serverSrc.includes("app.get('/api/logs/public-report'"));
+  assert.ok(serverSrc.includes('queryPublicLearningReport'));
+  assert.ok(serverSrc.includes('anonymized: true'));
+  assert.ok(serverSrc.includes('req.query.offset'));
+
+  // Ensure queryPublicLearningReport supports offset/limit pagination up to 500 and omits device/token fields
+  const pubFnStart = syncStoreSrc.indexOf('export async function queryPublicLearningReport(');
+  assert.ok(pubFnStart > 0);
+  const pubFnBody = syncStoreSrc.slice(pubFnStart);
+  assert.ok(pubFnBody.includes('Math.min(500,'));
+  assert.ok(pubFnBody.includes('nextOffset:'));
+  assert.ok(pubFnBody.includes('totalMatched'));
+  assert.ok(pubFnBody.includes('.offset(offset)'));
+
+  const mapRowStart = pubFnBody.indexOf('const mapRow =');
+  assert.ok(mapRowStart > 0);
+  const mapRowSlice = pubFnBody.slice(mapRowStart, pubFnBody.indexOf('let mapped:'));
+  assert.equal(mapRowSlice.includes('deviceId:'), false);
+  assert.equal(mapRowSlice.includes('deviceLabel:'), false);
+  assert.equal(mapRowSlice.includes('clientLogId:'), false);
+  assert.equal(mapRowSlice.includes('tokenHash'), false);
+
+  // CloudSyncPanel keeps sessionStorage unlock convenience and provides 1-click JSON export
+  assert.ok(panelSrc.includes('SESSION_TOKEN_KEY'));
+  assert.ok(panelSrc.includes('window.sessionStorage'));
+  assert.ok(panelSrc.includes('handleCopyReportJson'));
+  assert.ok(panelSrc.includes('handleDownloadReportJson'));
+});
+
+test('Auto-Learn rename, bundled Auto-Learn cloud sync, and immediate lesson-complete flush work end-to-end', () => {
+  // 1. Auto-Learn pair normalization, sanitization, and signature stability
+  const pairKeyA = normalizeAutoLearnPairKey('Good   Morning', 'Buongiorno');
+  const pairKeyB = normalizeAutoLearnPairKey('  good morning ', '  buongiorno  ');
+  assert.equal(pairKeyA, pairKeyB);
+
+  const sanitized = sanitizeCompactAutoLearnEntry({
+    en: 'Good morning',
+    it: 'Buongiorno',
+    note: '  Dipelajari otomatis  ',
+    learnedAt: '2026-12-20T04:00:00.000Z',
+  });
+  const sanitizedSame = sanitizeCompactAutoLearnEntry({
+    en: 'Good morning',
+    it: 'Buongiorno',
+    note: 'Dipelajari otomatis',
+  });
+  assert.ok(sanitized);
+  assert.ok(sanitizedSame);
+  assert.equal(sanitized.pairKey, pairKeyA);
+  assert.equal(sanitized.en, 'Good morning');
+  assert.equal(sanitized.it, 'Buongiorno');
+  assert.equal(sanitized.note, 'Dipelajari otomatis');
+  assert.equal(
+    computeAutoLearnSyncSignature(sanitized),
+    computeAutoLearnSyncSignature(sanitizedSame)
+  );
+
+  // 2. validateLogUploadBatch accepts logs + learnedEntries together AND learnedEntries-only batches, deduplicating pairs
+  const learnedOnly = validateLogUploadBatch({
+    deviceId: 'dev_test_001',
+    uploaderVersion: APP_VERSION,
+    logs: [],
+    learnedEntries: [
+      { en: 'Thank you', it: 'Grazie', note: 'Auto' },
+      { en: '  thank you ', it: 'grazie', note: 'Duplicate pair' },
+      { en: 'Please', it: 'Per favore' },
+    ],
+  });
+  assert.equal(learnedOnly.ok, true);
+  if (learnedOnly.ok) {
+    assert.equal(learnedOnly.data.logs.length, 0);
+    assert.equal(learnedOnly.data.learnedEntries.length, 2);
+  }
+
+  const combined = validateLogUploadBatch({
+    deviceId: 'dev_test_001',
+    uploaderVersion: APP_VERSION,
+    logs: [
+      {
+        clientLogId: 'log-1',
+        timestamp: '2026-12-20T04:00:00.000Z',
+        vote: 'like',
+        challengeType: 'translate_text',
+        resolvedDirection: 'en-it',
+        promptText: 'Thank you',
+        suggestedAnswer: 'Grazie',
+        source: 'Kamus Lokal',
+      },
+    ],
+    learnedEntries: [{ en: 'Thank you', it: 'Grazie' }],
+  });
+  assert.equal(combined.ok, true);
+  if (combined.ok) {
+    assert.equal(combined.data.logs.length, 1);
+    assert.equal(combined.data.learnedEntries.length, 1);
+  }
+
+  // Empty batch (no logs and no learnedEntries) is rejected
+  const emptyBatch = validateLogUploadBatch({
+    deviceId: 'dev_test_001',
+    logs: [],
+    learnedEntries: [],
+  });
+  assert.equal(emptyBatch.ok, false);
+
+  // Exceeding MAX_SYNC_LEARNED_BATCH_SIZE is rejected
+  const oversizedLearned = validateLogUploadBatch({
+    deviceId: 'dev_test_001',
+    logs: [],
+    learnedEntries: Array.from({ length: MAX_SYNC_LEARNED_BATCH_SIZE + 1 }, (_, i) => ({
+      en: `Word ${i}`,
+      it: `Parola ${i}`,
+    })),
+  });
+  assert.equal(oversizedLearned.ok, false);
+
+  // 3. No remaining "Auto-Learn Offline" label in generated extension or web app UI
+  const files = getExtensionSourceFiles('https://juniors-hints.ai.studio');
+  const byPath = new Map(files.map((f) => [f.path, f.content]));
+  for (const file of files) {
+    assert.equal(
+      /auto-learn\s+offline/i.test(file.content),
+      false,
+      `${file.path} should use "Auto-Learn" instead of "Auto-Learn Offline"`
+    );
+  }
+  for (const relPath of [
+    'src/components/CloudSyncPanel.tsx',
+    'src/components/DictionaryView.tsx',
+    'src/components/InstallGuideView.tsx',
+  ]) {
+    const src = fs.readFileSync(path.resolve(relPath), 'utf8');
+    assert.equal(
+      /auto-learn\s+offline/i.test(src),
+      false,
+      `${relPath} should not contain "Auto-Learn Offline"`
+    );
+  }
+
+  // 4. Generated extension background.js & content.js bundle Auto-Learn sync + immediate lesson-complete flush
+  const backgroundJs = byPath.get('background.js') || '';
+  const contentJs = byPath.get('content.js') || '';
+  for (const snippet of [
+    'LOG_SYNC_LEARNED_BATCH_SIZE',
+    'syncedLearnedHashes',
+    'normalizeLearnedPairKeyBg',
+    'buildCompactLearnedForUpload',
+    'computeCompactLearnedSignature',
+    'FLUSH_LOGS_ON_LESSON_COMPLETE',
+    'flushAutoLogSyncImmediately',
+    'logSyncPendingResync',
+  ]) {
+    assert.ok(backgroundJs.includes(snippet), `background.js missing ${snippet}`);
+  }
+  for (const snippet of [
+    'isActiveLessonPath',
+    'isLessonCompleteDomVisible',
+    'flushBackgroundLogSyncNow',
+    'checkLessonCompletionAndFlush',
+    "type: 'FLUSH_LOGS_ON_LESSON_COMPLETE'",
+    "flushBackgroundLogSyncNow('pagehide')",
+    "document.addEventListener('visibilitychange'",
+    "'syncedLearnedHashes'",
+  ]) {
+    assert.ok(contentJs.includes(snippet), `content.js missing ${snippet}`);
+  }
+  const persistStart = contentJs.indexOf('function persistLearnedEntry(');
+  const persistEnd = contentJs.indexOf('function ', persistStart + 30);
+  assert.ok(persistStart > 0 && persistEnd > persistStart);
+  assert.ok(
+    contentJs.slice(persistStart, persistEnd).includes('notifyBackgroundLogSync()'),
+    'persistLearnedEntry must trigger notifyBackgroundLogSync()'
+  );
+
+  // 5. Server, DB schema, syncStore, and dashboard wire auto_learn_entries & pagination
+  const schemaSrc = fs.readFileSync(path.resolve('src/db/schema.ts'), 'utf8');
+  const syncStoreSrc = fs.readFileSync(path.resolve('src/db/syncStore.ts'), 'utf8');
+  const serverSrc = fs.readFileSync(path.resolve('server.ts'), 'utf8');
+  const panelSrc = fs.readFileSync(path.resolve('src/components/CloudSyncPanel.tsx'), 'utf8');
+
+  assert.ok(schemaSrc.includes("pgTable(\n  'auto_learn_entries'") || schemaSrc.includes("'auto_learn_entries'"));
+  assert.ok(syncStoreSrc.includes('acceptedLearned'));
+  assert.ok(syncStoreSrc.includes('syncedLearnedKeys'));
+  assert.ok(syncStoreSrc.includes('autoLearnPagination'));
+  assert.ok(syncStoreSrc.includes('totalAutoLearn'));
+  assert.ok(serverSrc.includes('autoLearnLimit'));
+  assert.ok(serverSrc.includes('autoLearnOffset'));
+  assert.ok(panelSrc.includes('autoLearnEntries'));
+
+  // 6. All generated extension JS files parse cleanly
+  for (const scriptName of ['dictionary.js', 'background.js', 'content.js', 'popup.js', 'options.js']) {
+    const src = byPath.get(scriptName) || '';
+    assert.doesNotThrow(() => new Function(src), `${scriptName} must be valid JavaScript`);
+  }
+});
+
+
 
