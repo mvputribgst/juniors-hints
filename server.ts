@@ -10,6 +10,7 @@ import {
   extractMissingBlankParts,
   fillBlankTemplate,
   formatMultiBlankDisplay,
+  normalizeBlankTemplateEllipses,
   splitMultiBlankAnswerParts,
 } from './src/core/solverEngine.ts';
 import { APP_VERSION } from './src/core/version.ts';
@@ -593,9 +594,11 @@ async function startServer() {
       typeof body?.domSummary === 'string' && body.domSummary.trim()
         ? body.domSummary.trim().slice(0, 320)
         : undefined;
+    const rawBlankTemplate =
+      typeof body?.blankTemplate === 'string' ? body.blankTemplate.trim().slice(0, 400) : '';
     const blankTemplate =
-      typeof body?.blankTemplate === 'string' && /___+/.test(body.blankTemplate)
-        ? body.blankTemplate.trim().slice(0, 400)
+      rawBlankTemplate && countTemplateBlanks(rawBlankTemplate) > 0
+        ? normalizeBlankTemplateEllipses(rawBlankTemplate)
         : undefined;
     const blankCount = countTemplateBlanks(blankTemplate);
     const isMultiBlankIndividualChoices =
@@ -652,7 +655,7 @@ async function startServer() {
         userMessageLines.push(
           `Sentence with ${blankCount} missing blanks ("___") in order: "${blankTemplate}"`,
           `Available word/phrase choices (0-indexed): ${JSON.stringify(choices)}`,
-          `MANDATORY: This is a multi-blank fill-in-the-blank question (often in Duolingo Story Mode) with ${blankCount} separate blanks ("___"). Pick the exact ${blankCount} options from Available word/phrase choices that grammatically and contextually fill blank #1, blank #2${blankCount > 2 ? ', etc.' : ''} in exact left-to-right order! Return all ${blankCount} chosen options verbatim in blankParts (length ${blankCount}), set primaryAnswer to "1. <blank1> · 2. <blank2>" (numbered in order), and set fullSentence to the completed sentence.`
+          `MANDATORY: This is a multi-blank fill-in-the-blank question (often in Duolingo Story Mode) with ${blankCount} separate blanks ("___"). If Available word/phrase choices contains valid options for ALL ${blankCount} blanks, pick the exact ${blankCount} options in left-to-right order, return all ${blankCount} chosen options verbatim in blankParts (length ${blankCount}), set primaryAnswer to "1. <blank1> · 2. <blank2>", and set fullSentence to the completed sentence. HOWEVER, if Available word/phrase choices ONLY contains options for the single currently active blank (none of the choices fit the other blank(s) because Duolingo prompts one blank at a time), choose the single best option verbatim from Available word/phrase choices for that active blank in primaryAnswer, set choiceIndex to its 0-based index, set blankParts to [that single option], and still put the completed sentence in fullSentence.`
         );
       } else if (blankCount >= 2) {
         userMessageLines.push(
@@ -902,7 +905,7 @@ async function startServer() {
           .replace(/\s+/g, ' ');
 
       if (isMultiBlankIndividualChoices && choices?.length && blankTemplate) {
-        let parts =
+        const parts =
           resolvedBlankParts && resolvedBlankParts.length === blankCount
             ? resolvedBlankParts
             : splitMultiBlankAnswerParts(resolvedAnswer, blankCount) ||
@@ -910,6 +913,20 @@ async function startServer() {
                 ? extractMissingBlankParts(resolvedFullSentence, blankTemplate)?.missingParts
                 : undefined) ||
               extractMissingBlankParts(resolvedAnswer, blankTemplate)?.missingParts;
+
+        const singleMatchedByText = choices.findIndex(
+          (c) => normChoice(c) === normChoice(resolvedAnswer)
+        );
+        const singleMatchedByPart =
+          resolvedBlankParts && resolvedBlankParts.length === 1
+            ? choices.findIndex((c) => normChoice(c) === normChoice(resolvedBlankParts![0]))
+            : -1;
+        const singleMatchedByIdx =
+          typeof resolvedChoiceIndex === 'number' &&
+          resolvedChoiceIndex >= 0 &&
+          resolvedChoiceIndex < choices.length
+            ? resolvedChoiceIndex
+            : -1;
 
         if (parts && parts.length === blankCount) {
           const snappedParts = parts.map((part) => {
@@ -919,14 +936,42 @@ async function startServer() {
           const allInChoices = snappedParts.every((p) =>
             choices.some((c) => normChoice(c) === normChoice(p))
           );
-          resolvedBlankParts = snappedParts;
-          resolvedAnswer = formatMultiBlankDisplay(snappedParts);
-          resolvedChoiceIndex = undefined;
-          resolvedFullSentence =
-            resolvedFullSentence || fillBlankTemplate(blankTemplate, snappedParts);
-          if (!allInChoices) {
+          if (allInChoices) {
+            resolvedBlankParts = snappedParts;
+            resolvedAnswer = formatMultiBlankDisplay(snappedParts);
+            resolvedChoiceIndex = undefined;
+            resolvedFullSentence =
+              resolvedFullSentence || fillBlankTemplate(blankTemplate, snappedParts);
+          } else if (singleMatchedByText >= 0 || singleMatchedByPart >= 0 || singleMatchedByIdx >= 0) {
+            const activeIdx =
+              singleMatchedByText >= 0
+                ? singleMatchedByText
+                : singleMatchedByPart >= 0
+                ? singleMatchedByPart
+                : singleMatchedByIdx;
+            resolvedChoiceIndex = activeIdx;
+            resolvedAnswer = choices[activeIdx];
+            resolvedBlankParts = [choices[activeIdx]];
+            resolvedFullSentence =
+              resolvedFullSentence || fillBlankTemplate(blankTemplate, snappedParts);
+          } else {
+            resolvedBlankParts = snappedParts;
+            resolvedAnswer = formatMultiBlankDisplay(snappedParts);
+            resolvedChoiceIndex = undefined;
+            resolvedFullSentence =
+              resolvedFullSentence || fillBlankTemplate(blankTemplate, snappedParts);
             confidenceLevel = 'low';
           }
+        } else if (singleMatchedByText >= 0 || singleMatchedByPart >= 0 || singleMatchedByIdx >= 0) {
+          const activeIdx =
+            singleMatchedByText >= 0
+              ? singleMatchedByText
+              : singleMatchedByPart >= 0
+              ? singleMatchedByPart
+              : singleMatchedByIdx;
+          resolvedChoiceIndex = activeIdx;
+          resolvedAnswer = choices[activeIdx];
+          resolvedBlankParts = [choices[activeIdx]];
         } else {
           resolvedChoiceIndex = undefined;
           confidenceLevel = 'low';

@@ -449,11 +449,46 @@ export function fillBlankTemplate(blankTemplate: string, parts: string[]): strin
     .trim();
 }
 
+export function normalizeBlankTemplateEllipses(template: string | undefined | null): string {
+  if (!template) return '';
+  let str = String(template)
+    .replace(/\u00a0/g, ' ')
+    .replace(/_{2,}/g, '___')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Convert standalone / space-preceded ellipsis blanks ("aaa ... bbb ...", "aaa ___ bbb ...", "aaa word1 bbb ...?")
+  // while ignoring dramatic pause ellipses attached directly to words like "Aspetta..."
+  str = str.replace(
+    /(^|[\s"'«(])(?:\.{3,}|…|\.(?:\s+\.){2,})(?=\s|[.,!?;:"'»)]|$)/g,
+    '$1 ___ '
+  );
+
+  // Fallback for legacy unspaced multi-ellipsis templates only when no underscore blank exists yet
+  if (!/___+/.test(str)) {
+    const ellipsisMatches = str.match(/(?:\.{3,}|…)/g);
+    if (ellipsisMatches && ellipsisMatches.length >= 2) {
+      str = str.replace(/(?:\.{3,}|…)/g, ' ___ ');
+    }
+  }
+
+  return str
+    .replace(/_{2,}/g, '___')
+    .replace(/\s*___\s*/g, ' ___ ')
+    .replace(/\s+([.,!?;:])/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function countTemplateBlanks(template: string | undefined | null): number {
   if (!template) return 0;
   const str = String(template);
-  const underscoreMatches = str.match(/___+/g);
-  if (underscoreMatches && underscoreMatches.length > 0) return underscoreMatches.length;
+  const underscoreMatches = str.match(/___+/g) || [];
+  const spacedEllipsisMatches =
+    str.match(/(?:^|[\s"'«(])(?:\.{3,}|…|\.(?:\s+\.){2,})(?=\s|[.,!?;:"'»)]|$)/g) || [];
+  if (underscoreMatches.length > 0 || spacedEllipsisMatches.length > 0) {
+    return underscoreMatches.length + spacedEllipsisMatches.length;
+  }
   const ellipsisMatches = str.match(/(?:\.{3,}|…)/g);
   if (ellipsisMatches && ellipsisMatches.length >= 2) return ellipsisMatches.length;
   if (ellipsisMatches && ellipsisMatches.length === 1 && /\S\s+(?:\.{3,}|…)\s+\S/.test(str)) {
@@ -540,7 +575,7 @@ export function extractMissingBlankParts(
   blankTemplate: string
 ): BlankExtractionResult | null {
   const cleanFull = String(fullTranslation || '').trim();
-  const cleanTemplate = String(blankTemplate || '').trim();
+  const cleanTemplate = normalizeBlankTemplateEllipses(blankTemplate);
   if (!cleanFull || !cleanTemplate || !/___+/.test(cleanTemplate)) {
     return null;
   }
@@ -667,7 +702,8 @@ export function extractMissingBlankParts(
     }
 
     let foundAt = -1;
-    for (let i = cursor; i <= fullTokens.length - seg.length; i++) {
+    const minStart = s > 0 && segmentTokenLists[s - 1].length > 0 ? cursor + 1 : cursor;
+    for (let i = minStart; i <= fullTokens.length - seg.length; i++) {
       let ok = true;
       for (let j = 0; j < seg.length; j++) {
         if (normTokenKey(fullTokens[i + j]) !== normTokenKey(seg[j])) {

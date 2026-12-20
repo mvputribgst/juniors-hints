@@ -515,11 +515,40 @@ function fillBlankTemplate(blankTemplate, parts) {
     .trim();
 }
 
+function normalizeBlankTemplateEllipses(template) {
+  if (!template) return '';
+  let str = String(template)
+    .replace(/\\u00a0/g, ' ')
+    .replace(/_{2,}/g, '___')
+    .replace(/\\s+/g, ' ')
+    .trim();
+  str = str.replace(
+    /(^|[\\s"'«(])(?:\\.{3,}|…|\\.(?:\\s+\\.){2,})(?=\\s|[.,!?;:"'»)]|$)/g,
+    '$1 ___ '
+  );
+  if (!/___+/.test(str)) {
+    const ellipsisMatches = str.match(/(?:\\.{3,}|…)/g);
+    if (ellipsisMatches && ellipsisMatches.length >= 2) {
+      str = str.replace(/(?:\\.{3,}|…)/g, ' ___ ');
+    }
+  }
+  return str
+    .replace(/_{2,}/g, '___')
+    .replace(/\\s*___\\s*/g, ' ___ ')
+    .replace(/\\s+([.,!?;:])/g, '$1')
+    .replace(/\\s+/g, ' ')
+    .trim();
+}
+
 function countTemplateBlanks(template) {
   if (!template) return 0;
   const str = String(template);
-  const underscoreMatches = str.match(/___+/g);
-  if (underscoreMatches && underscoreMatches.length > 0) return underscoreMatches.length;
+  const underscoreMatches = str.match(/___+/g) || [];
+  const spacedEllipsisMatches =
+    str.match(/(?:^|[\\s"'«(])(?:\\.{3,}|…|\\.(?:\\s+\\.){2,})(?=\\s|[.,!?;:"'»)]|$)/g) || [];
+  if (underscoreMatches.length > 0 || spacedEllipsisMatches.length > 0) {
+    return underscoreMatches.length + spacedEllipsisMatches.length;
+  }
   const ellipsisMatches = str.match(/(?:\\.{3,}|…)/g);
   if (ellipsisMatches && ellipsisMatches.length >= 2) return ellipsisMatches.length;
   if (ellipsisMatches && ellipsisMatches.length === 1 && /\\S\\s+(?:\\.{3,}|…)\\s+\\S/.test(str)) {
@@ -593,7 +622,7 @@ function choicesLookLikePairedBlanks(choices, blankCount) {
 
 function extractMissingBlankParts(fullTranslation, blankTemplate) {
   const cleanFull = String(fullTranslation || '').trim();
-  const cleanTemplate = String(blankTemplate || '').trim();
+  const cleanTemplate = normalizeBlankTemplateEllipses(blankTemplate);
   if (!cleanFull || !cleanTemplate || !/___+/.test(cleanTemplate)) return null;
 
   const segments = cleanTemplate.split(/___+/);
@@ -2014,7 +2043,7 @@ async function queryGeminiServer(endpoint, payload) {
     }
 
     if (isMultiBlankIndividual) {
-      let parts =
+      const parts =
         blankParts && blankParts.length === serverBlankCount
           ? blankParts
           : splitMultiBlankAnswerParts(primaryAnswer, serverBlankCount) ||
@@ -2022,14 +2051,64 @@ async function queryGeminiServer(endpoint, payload) {
               ? (extractMissingBlankParts(fullSentence, blankTemplate) || {}).missingParts
               : undefined) ||
             (extractMissingBlankParts(primaryAnswer, blankTemplate) || {}).missingParts;
+      const singleSnapped = pickBestChoice(
+        [
+          primaryAnswer,
+          ...(blankParts && blankParts.length === 1 ? [blankParts[0]] : []),
+          ...(Array.isArray(json.alternatives) ? json.alternatives : []),
+        ],
+        cleanChoices,
+        cleanRejected
+      );
       if (parts && parts.length === serverBlankCount) {
-        blankParts = parts.map((p) => {
+        const snappedParts = parts.map((p) => {
           const idx = cleanChoices.findIndex((c) => looseEqual(c, p));
           return idx >= 0 ? cleanChoices[idx] : p;
         });
-        primaryAnswer = formatMultiBlankDisplay(blankParts);
-        fullSentence = fullSentence || fillBlankTemplate(blankTemplate, blankParts);
-        choiceIndex = undefined;
+        const allInChoices = snappedParts.every((p) =>
+          cleanChoices.some((c) => looseEqual(c, p))
+        );
+        if (allInChoices) {
+          blankParts = snappedParts;
+          primaryAnswer = formatMultiBlankDisplay(blankParts);
+          fullSentence = fullSentence || fillBlankTemplate(blankTemplate, blankParts);
+          choiceIndex = undefined;
+          choiceMatched = true;
+        } else if (singleSnapped) {
+          choiceIndex = singleSnapped.index;
+          primaryAnswer = singleSnapped.text;
+          blankParts = [singleSnapped.text];
+          fullSentence = fullSentence || fillBlankTemplate(blankTemplate, snappedParts);
+          choiceMatched = true;
+        } else if (
+          typeof choiceIndex === 'number' &&
+          choiceIndex >= 0 &&
+          choiceIndex < cleanChoices.length &&
+          !isRejectedAnswer(cleanChoices[choiceIndex], cleanRejected)
+        ) {
+          primaryAnswer = cleanChoices[choiceIndex];
+          blankParts = [primaryAnswer];
+          choiceMatched = true;
+        } else {
+          blankParts = snappedParts;
+          primaryAnswer = formatMultiBlankDisplay(blankParts);
+          fullSentence = fullSentence || fillBlankTemplate(blankTemplate, blankParts);
+          choiceIndex = undefined;
+          choiceMatched = false;
+        }
+      } else if (singleSnapped) {
+        choiceIndex = singleSnapped.index;
+        primaryAnswer = singleSnapped.text;
+        blankParts = [singleSnapped.text];
+        choiceMatched = true;
+      } else if (
+        typeof choiceIndex === 'number' &&
+        choiceIndex >= 0 &&
+        choiceIndex < cleanChoices.length &&
+        !isRejectedAnswer(cleanChoices[choiceIndex], cleanRejected)
+      ) {
+        primaryAnswer = cleanChoices[choiceIndex];
+        blankParts = [primaryAnswer];
         choiceMatched = true;
       } else {
         choiceIndex = undefined;
@@ -2786,11 +2865,40 @@ window.JuniorsHintsDict = (() => {
       .trim();
   }
 
+  function normalizeBlankTemplateEllipses(template) {
+    if (!template) return '';
+    let str = String(template)
+      .replace(/\\u00a0/g, ' ')
+      .replace(/_{2,}/g, '___')
+      .replace(/\\s+/g, ' ')
+      .trim();
+    str = str.replace(
+      /(^|[\\s"'«(])(?:\\.{3,}|…|\\.(?:\\s+\\.){2,})(?=\\s|[.,!?;:"'»)]|$)/g,
+      '$1 ___ '
+    );
+    if (!/___+/.test(str)) {
+      const ellipsisMatches = str.match(/(?:\\.{3,}|…)/g);
+      if (ellipsisMatches && ellipsisMatches.length >= 2) {
+        str = str.replace(/(?:\\.{3,}|…)/g, ' ___ ');
+      }
+    }
+    return str
+      .replace(/_{2,}/g, '___')
+      .replace(/\\s*___\\s*/g, ' ___ ')
+      .replace(/\\s+([.,!?;:])/g, '$1')
+      .replace(/\\s+/g, ' ')
+      .trim();
+  }
+
   function countTemplateBlanks(template) {
     if (!template) return 0;
     const str = String(template);
-    const underscoreMatches = str.match(/___+/g);
-    if (underscoreMatches && underscoreMatches.length > 0) return underscoreMatches.length;
+    const underscoreMatches = str.match(/___+/g) || [];
+    const spacedEllipsisMatches =
+      str.match(/(?:^|[\\s"'«(])(?:\\.{3,}|…|\\.(?:\\s+\\.){2,})(?=\\s|[.,!?;:"'»)]|$)/g) || [];
+    if (underscoreMatches.length > 0 || spacedEllipsisMatches.length > 0) {
+      return underscoreMatches.length + spacedEllipsisMatches.length;
+    }
     const ellipsisMatches = str.match(/(?:\\.{3,}|…)/g);
     if (ellipsisMatches && ellipsisMatches.length >= 2) return ellipsisMatches.length;
     if (ellipsisMatches && ellipsisMatches.length === 1 && /\\S\\s+(?:\\.{3,}|…)\\s+\\S/.test(str)) {
@@ -2843,7 +2951,7 @@ window.JuniorsHintsDict = (() => {
 
   function extractMissingBlankParts(fullTranslation, blankTemplate) {
     const cleanFull = String(fullTranslation || '').trim();
-    const cleanTemplate = String(blankTemplate || '').trim();
+    const cleanTemplate = normalizeBlankTemplateEllipses(blankTemplate);
     if (!cleanFull || !cleanTemplate || !/___+/.test(cleanTemplate)) return null;
 
     const segments = cleanTemplate.split(/___+/);
@@ -3722,6 +3830,7 @@ window.JuniorsHintsDict = (() => {
     normalize,
     cleanChoiceText,
     extractQuotedPromptFromInstruction,
+    normalizeBlankTemplateEllipses,
     countTemplateBlanks,
     formatMultiBlankDisplay,
     splitMultiBlankAnswerParts,
@@ -4947,7 +5056,12 @@ function buildContentJs(defaultApiEndpoint: string): string {
           if (promptEl && (child === promptEl || child.contains(promptEl))) return;
           if (headerEl && (child === headerEl || child.contains(headerEl))) return;
           if (tag === 'INPUT') {
-            out += ' ___ ';
+            const lockedVal =
+              (child.disabled || child.readOnly || child.getAttribute('aria-disabled') === 'true') &&
+              typeof child.value === 'string'
+                ? child.value.trim()
+                : '';
+            out += lockedVal ? ' ' + lockedVal + ' ' : ' ___ ';
           } else {
             out += buildTemplateFromNode(child);
           }
@@ -5247,44 +5361,127 @@ function buildContentJs(defaultApiEndpoint: string): string {
     return null;
   }
 
-  function isLiveUnderlinedBlankSlot(node) {
-    if (!node || node.nodeType !== 1) return false;
-    const tag = node.tagName;
-    if (tag !== 'SPAN' && tag !== 'DIV' && tag !== 'BUTTON') return false;
-    if (tag === 'BUTTON' && (isAudioOrIconButton(node) || isFooterControlButton(node))) return false;
-    const dt = (node.getAttribute('data-test') || '').toLowerCase();
-    const aria = (node.getAttribute('aria-label') || '').toLowerCase();
-    if (
-      dt.includes('blank') ||
-      dt.includes('gap') ||
-      dt.includes('missing') ||
-      dt.includes('slot') ||
-      aria.includes('blank')
-    ) {
-      return true;
+  function isNodeTextVisiblyHidden(node) {
+    if (!node || node.nodeType !== 1 || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
+      return false;
     }
-    if (node.querySelector && node.querySelector('input, textarea, ul, ol, img, svg')) return false;
-    const rawTxt = (node.textContent || '').replace(/\\u00a0/g, ' ').trim();
-    if (/^[_—–\\-\\.…]{2,}$/.test(rawTxt)) return true;
-    if (rawTxt.length === 0 && typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
-      const rect = node.getBoundingClientRect ? node.getBoundingClientRect() : null;
-      if (rect && rect.width >= 18 && rect.width <= 260 && rect.height >= 1 && rect.height <= 48) {
-        const cs = window.getComputedStyle(node);
-        const bw = parseFloat(cs.borderBottomWidth || '0');
-        if (bw >= 1 && cs.borderBottomStyle && cs.borderBottomStyle !== 'none') {
-          return true;
-        }
-      }
+    const cs = window.getComputedStyle(node);
+    if (!cs) return false;
+    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return true;
+    const opacity = parseFloat(cs.opacity || '1');
+    if (Number.isFinite(opacity) && opacity < 0.05) return true;
+    const fontSize = parseFloat(cs.fontSize || '12');
+    if (Number.isFinite(fontSize) && fontSize <= 0.5) return true;
+    const colorStr = String(cs.color || '').trim().toLowerCase();
+    if (colorStr === 'transparent') return true;
+    const rgbaMatch = colorStr.match(/rgba?\\([^)]*,\\s*([0-9.]+)\\s*\\)/);
+    if (rgbaMatch && parseFloat(rgbaMatch[1]) < 0.05) return true;
+    const slashAlpha = colorStr.match(/\\/\\s*([0-9.]+)(%?)\\s*\\)/);
+    if (slashAlpha) {
+      const a = parseFloat(slashAlpha[1]);
+      if ((slashAlpha[2] === '%' ? a / 100 : a) < 0.05) return true;
     }
     return false;
   }
 
-  function extractStoryBlankTemplateFromElement(el) {
+  function collectVisibleText(node) {
+    if (!node) return '';
+    if (node.nodeType === 3) return String(node.nodeValue || '');
+    if (node.nodeType !== 1) return '';
+    if (isNodeTextVisiblyHidden(node)) return '';
+    let out = '';
+    const kids = node.childNodes;
+    for (let i = 0; i < kids.length; i++) {
+      out += collectVisibleText(kids[i]);
+    }
+    return out;
+  }
+
+  function hasBlankSlotDescendant(node) {
+    if (!node || node.nodeType !== 1 || !node.querySelector) return false;
+    return Boolean(
+      node.querySelector(
+        'input, textarea, [data-test*="blank"], [data-test*="gap"], [data-test*="missing"], [data-test*="slot"], [aria-label*="blank" i]'
+      )
+    );
+  }
+
+  function inspectStoryBlankSlot(node) {
+    if (!node || node.nodeType !== 1) return null;
+    const tag = node.tagName;
+    if (tag !== 'SPAN' && tag !== 'DIV' && tag !== 'BUTTON') return null;
+    if (tag === 'BUTTON' && (isAudioOrIconButton(node) || isFooterControlButton(node))) return null;
+    const dt = (node.getAttribute('data-test') || '').toLowerCase();
+    const aria = (node.getAttribute('aria-label') || '').toLowerCase();
+    const hasExplicitBlankAttr =
+      dt.includes('blank') ||
+      dt.includes('gap') ||
+      dt.includes('missing') ||
+      dt.includes('slot') ||
+      aria.includes('blank');
+
+    if (node.querySelector && node.querySelector('input, textarea, ul, ol, img, svg')) {
+      return null;
+    }
+
+    const visibleTxt = collectVisibleText(node).replace(/\\u00a0/g, ' ').trim();
+    const hasVisibleWord = /[a-zA-ZÀ-ÿ0-9]/.test(visibleTxt);
+    const isPlaceholderOnly = !hasVisibleWord && /^[_—–\\-·•\\.…\\s?]*$/.test(visibleTxt);
+
+    if (hasExplicitBlankAttr) {
+      if (hasVisibleWord) {
+        return { state: 'filled', text: visibleTxt };
+      }
+      return { state: 'unfilled', text: '' };
+    }
+
+    if (visibleTxt.length > 0 && /^[_—–\\-\\.…]{2,}$/.test(visibleTxt)) {
+      return { state: 'unfilled', text: '' };
+    }
+    if (visibleTxt.length > 0 && /^\\.(?:\\s+\\.){2,}$/.test(visibleTxt)) {
+      return { state: 'unfilled', text: '' };
+    }
+
+    if (isPlaceholderOnly && typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      const rect = node.getBoundingClientRect ? node.getBoundingClientRect() : null;
+      if (rect && rect.width >= 16 && rect.width <= 280 && rect.height >= 1 && rect.height <= 52) {
+        const cs = window.getComputedStyle(node);
+        const bw = parseFloat(cs.borderBottomWidth || '0');
+        const hasUnderline = bw >= 1 && cs.borderBottomStyle && cs.borderBottomStyle !== 'none';
+        const borderTopW = parseFloat(cs.borderTopWidth || '0');
+        const hasBoxBorder =
+          borderTopW >= 1 && cs.borderTopStyle && cs.borderTopStyle !== 'none' && hasUnderline;
+        const bg = String(cs.backgroundColor || '').trim().toLowerCase();
+        const hasBgFill = Boolean(bg && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)');
+        if (hasUnderline || hasBoxBorder || (hasBgFill && rect.height >= 14)) {
+          return { state: 'unfilled', text: '' };
+        }
+      }
+    }
+
+    return null;
+  }
+
+  function isLiveUnderlinedBlankSlot(node) {
+    const inspected = inspectStoryBlankSlot(node);
+    return Boolean(inspected && inspected.state === 'unfilled');
+  }
+
+  function extractStoryBlankTemplateFromElement(el, excludeNodes) {
     if (!el) return '';
     let foundBlank = false;
     const parts = [];
+    const excludeList = (Array.isArray(excludeNodes) ? excludeNodes : []).filter(Boolean);
     const skipSelector =
-      'ul, ol, [role="radiogroup"], [role="group"], [data-test="stories-choice"], [data-test*="stories-choice"], [data-test="challenge-choice"], [data-test="word-bank"], script, style, svg, img, audio';
+      'ul, ol, [role="radiogroup"], [role="group"], [data-test="stories-choice"], [data-test*="stories-choice"], [data-test="challenge-choice"], [data-test="word-bank"], button[data-test*="challenge-tap-token"], button[data-test*="stories-phrase-token"], button[data-test*="stories-match-token"], script, style, svg, img, audio';
+
+    function isExcludedNode(node) {
+      for (let i = 0; i < excludeList.length; i++) {
+        const ex = excludeList[i];
+        if (node === ex || (ex.contains && ex.contains(node))) return true;
+      }
+      return false;
+    }
 
     function walk(node) {
       if (!node) return;
@@ -5294,20 +5491,39 @@ function buildContentJs(defaultApiEndpoint: string): string {
         return;
       }
       if (node.nodeType !== 1) return;
+      if (isExcludedNode(node)) return;
       if (node.matches && node.matches(skipSelector)) return;
-      if (node.getAttribute && node.getAttribute('aria-hidden') === 'true') {
-        if (!isLiveUnderlinedBlankSlot(node)) return;
-      }
       if (node.tagName === 'BUTTON' && (isAudioOrIconButton(node) || isFooterControlButton(node))) {
         return;
       }
-      if (
-        node.tagName === 'INPUT' ||
-        node.tagName === 'TEXTAREA' ||
-        isLiveUnderlinedBlankSlot(node)
-      ) {
-        foundBlank = true;
-        parts.push(' ___ ');
+      if (node.tagName === 'INPUT' || node.tagName === 'TEXTAREA') {
+        const lockedVal =
+          (node.disabled || node.readOnly || node.getAttribute('aria-disabled') === 'true') &&
+          typeof node.value === 'string'
+            ? node.value.trim()
+            : '';
+        if (lockedVal) {
+          parts.push(' ' + lockedVal + ' ');
+        } else {
+          foundBlank = true;
+          parts.push(' ___ ');
+        }
+        return;
+      }
+      const slotInfo = inspectStoryBlankSlot(node);
+      if (slotInfo) {
+        if (slotInfo.state === 'unfilled') {
+          foundBlank = true;
+          parts.push(' ___ ');
+        } else if (slotInfo.text) {
+          parts.push(' ' + slotInfo.text + ' ');
+        }
+        return;
+      }
+      if (node.getAttribute && node.getAttribute('aria-hidden') === 'true') {
+        if (!hasBlankSlotDescendant(node)) return;
+      }
+      if (isNodeTextVisiblyHidden(node) && !hasBlankSlotDescendant(node)) {
         return;
       }
       const children = node.childNodes;
@@ -5324,14 +5540,21 @@ function buildContentJs(defaultApiEndpoint: string): string {
       .replace(/\\s+/g, ' ')
       .trim();
 
-    // Deteksi pola isian ganda eksplisit berbentuk "aaa ... bbb ... ccc" atau "aaa … bbb … ccc"
-    const ellipsisMatches = text.match(/(?:\\.{3,}|…)/g) || [];
-    if (!foundBlank && ellipsisMatches.length >= 2) {
-      text = text.replace(/(?:\\.{3,}|…)/g, ' ___ ');
+    // Konversi pola isian elipsis ("aaa ... bbb ...", "aaa ___ bbb ...", "aaa word1 bbb ...?")
+    // tetap berjalan meskipun slot pertama sudah terdeteksi sebagai ___ (kasus campuran slot + ...)
+    const spacedEllipsisRe = /(^|[\\s"'«(])(?:\\.{3,}|…|\\.(?:\\s+\\.){2,})(?=\\s|[.,!?;:"'»)]|$)/g;
+    if (spacedEllipsisRe.test(text)) {
+      text = text.replace(spacedEllipsisRe, '$1 ___ ');
       foundBlank = true;
-    } else if (!foundBlank && ellipsisMatches.length === 1 && /\\S\\s+(?:\\.{3,}|…)\\s+\\S/.test(text)) {
-      text = text.replace(/(?:\\.{3,}|…)/g, ' ___ ');
-      foundBlank = true;
+    } else if (!foundBlank) {
+      const ellipsisMatches = text.match(/(?:\\.{3,}|…)/g) || [];
+      if (ellipsisMatches.length >= 2) {
+        text = text.replace(/(?:\\.{3,}|…)/g, ' ___ ');
+        foundBlank = true;
+      } else if (ellipsisMatches.length === 1 && /\\S\\s+(?:\\.{3,}|…)\\s+\\S/.test(text)) {
+        text = text.replace(/(?:\\.{3,}|…)/g, ' ___ ');
+        foundBlank = true;
+      }
     }
 
     text = text
@@ -5355,7 +5578,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
     const choiceTextSet = new Set(
       choiceRows.map((r) => window.JuniorsHintsDict.normalize(r.text)).filter(Boolean)
     );
-    const wrapperBlank = extractStoryBlankTemplateFromElement(wrapper);
+    const wrapperBlank = extractStoryBlankTemplateFromElement(wrapper, [groupContainer]);
     if (wrapperBlank && !choiceTextSet.has(window.JuniorsHintsDict.normalize(wrapperBlank))) {
       return { questionText: wrapperBlank, blankTemplate: wrapperBlank, questionEl: wrapper };
     }
@@ -5375,23 +5598,24 @@ function buildContentJs(defaultApiEndpoint: string): string {
       return { questionText: qText, blankTemplate: /___+/.test(qText) ? qText : '', questionEl: wrapper };
     }
 
-    // 2. Cek hingga 2 elemen saudara sebelumnya — TERMASUK gelembung dialog dengan tombol audio jika memuat slot rumpang (___)!
+    // 2. Cek hingga 4 elemen saudara sebelumnya — TERMASUK gelembung dialog dengan tombol audio jika memuat slot rumpang (___)
+    //    (di Mode Story 2 isian bertahap, grup pilihan isian #1 yang selesai bisa berada di antara dialog dan pilihan isian #2!)
     let target = groupContainer;
     let fallbackTextCandidate = null;
     for (let depth = 0; depth < 4 && target && target !== root; depth++) {
       let prev = target.previousElementSibling;
       let checked = 0;
-      while (prev && checked < 2) {
-        if (!isElementVisible(prev)) {
+      while (prev && checked < 4) {
+        if (!isElementVisible(prev) || prev === groupContainer || (prev.contains && prev.contains(groupContainer))) {
           prev = prev.previousElementSibling;
           continue;
         }
         checked += 1;
-        const prevBlank = extractStoryBlankTemplateFromElement(prev);
+        const prevBlank = extractStoryBlankTemplateFromElement(prev, [groupContainer]);
         if (prevBlank && !choiceTextSet.has(window.JuniorsHintsDict.normalize(prevBlank))) {
           return { questionText: prevBlank, blankTemplate: prevBlank, questionEl: prev };
         }
-        if (!fallbackTextCandidate) {
+        if (!fallbackTextCandidate && checked <= 2) {
           const hasAudioBtn = Boolean(
             prev.querySelector('[data-test*="audio"], [data-test*="speaker"]') ||
             Array.from(prev.querySelectorAll('button')).some((b) => {
@@ -5541,7 +5765,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
         }
         if (!isElementVisible(el)) return false;
         const kids = Array.from(el.children).filter(isElementVisible);
-        if (kids.length < 2 || kids.length > 5) return false;
+        if (kids.length < 2 || kids.length > 8) return false;
         return kids.every((k) => {
           const btn = k.tagName === 'BUTTON' ? k : k.children.length === 1 && k.firstElementChild.tagName === 'BUTTON' ? k.firstElementChild : null;
           if (!btn || isButtonDisabled(btn) || isAudioOrIconButton(btn) || isFooterControlButton(btn)) {
@@ -5711,7 +5935,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
     for (const btn of raw) {
       if (seen.has(btn)) continue;
       seen.add(btn);
-      if (btn.closest('[data-test="challenge-choice"], [data-test*="stories-choice"]')) continue;
+      if (btn.closest('[data-test="challenge-choice"], [data-test*="stories-choice"], [data-test*="blank"], [data-test*="stories-blank"]')) continue;
       if (!isElementVisible(btn) || isButtonDisabled(btn) || isFooterControlButton(btn)) continue;
       const parentBtn = btn.parentElement && btn.parentElement.closest('button[data-test*="challenge-tap-token"]');
       if (parentBtn) continue;
@@ -5890,12 +6114,27 @@ function buildContentJs(defaultApiEndpoint: string): string {
         [container, questionEl],
         questionText
       );
+      let recentStoryBlank = '';
+      if (!blankTemplate && !/___+/.test(questionText) && storyElements.length >= 1) {
+        let inspected = 0;
+        for (let idx = storyElements.length - 1; idx >= 0 && inspected < 3; idx--) {
+          const candEl = storyElements[idx];
+          if (typeof Node !== 'undefined' && container && candEl !== container && !candEl.contains(container)) {
+            const pos = container.compareDocumentPosition(candEl);
+            if ((pos & Node.DOCUMENT_POSITION_FOLLOWING) !== 0) continue;
+          }
+          inspected += 1;
+          const found = extractStoryBlankTemplateFromElement(candEl, [container]);
+          if (found) {
+            recentStoryBlank = found;
+            break;
+          }
+        }
+      }
       const effectiveBlank =
         blankTemplate ||
         (/___+/.test(questionText) ? questionText : '') ||
-        (storyElements.length >= 2
-          ? extractStoryBlankTemplateFromElement(storyElements[storyElements.length - 2])
-          : '');
+        recentStoryBlank;
       const quoted = window.JuniorsHintsDict.extractQuotedPromptFromInstruction(questionText);
       const contextSample = storyContext.slice(-4).join(' ');
       const resolvedDirection = resolveEffectiveDirection({
@@ -5997,9 +6236,30 @@ function buildContentJs(defaultApiEndpoint: string): string {
         activeTapTokens.length >= 2
           ? activeEl
           : allRootTapTokens[0].el.closest('[data-test="stories-element"]') || activeEl;
+      const tokenExcludeNodes = allRootTapTokens.map((b) => b.el);
       const questionText = extractStoryQuestionText(tokenContainer);
-      const blankTemplate = extractStoryBlankTemplateFromElement(tokenContainer);
-      const storyContext = extractStoryContextLines(root, tokenContainer, [tokenContainer], questionText);
+      let blankTemplate = extractStoryBlankTemplateFromElement(tokenContainer, tokenExcludeNodes);
+      let blankSourceEl = blankTemplate ? tokenContainer : null;
+      if (!blankTemplate && storyElements.length >= 2) {
+        const tokenElIdx = storyElements.indexOf(tokenContainer);
+        const startIdx = tokenElIdx > 0 ? tokenElIdx - 1 : storyElements.length - 2;
+        for (let idx = startIdx; idx >= Math.max(0, startIdx - 2); idx--) {
+          const prevStoryEl = storyElements[idx];
+          if (!prevStoryEl || prevStoryEl === tokenContainer) continue;
+          const foundPrevBlank = extractStoryBlankTemplateFromElement(prevStoryEl, tokenExcludeNodes);
+          if (foundPrevBlank) {
+            blankTemplate = foundPrevBlank;
+            blankSourceEl = prevStoryEl;
+            break;
+          }
+        }
+      }
+      const storyContext = extractStoryContextLines(
+        root,
+        blankSourceEl || tokenContainer,
+        [tokenContainer, blankSourceEl],
+        questionText
+      );
       const quoted = window.JuniorsHintsDict.extractQuotedPromptFromInstruction(questionText);
       const isTapWordPrompt =
         Boolean(quoted) && /\\b(tap|select|means|word|phrase|pilih|arti)\\b/i.test(questionText);
@@ -7433,6 +7693,10 @@ function buildContentJs(defaultApiEndpoint: string): string {
           border-radius: 14px;
           box-shadow: 0 14px 36px rgba(2, 106, 167, 0.16);
           padding: 14px 15px;
+          --jh-scroll-track: transparent;
+          --jh-scroll-thumb: rgba(56, 137, 178, 0.34);
+          --jh-scroll-thumb-hover: rgba(3, 105, 161, 0.58);
+          --jh-scroll-thumb-active: rgba(3, 105, 161, 0.8);
           transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease;
         }
         .card-body {
@@ -7444,7 +7708,41 @@ function buildContentJs(defaultApiEndpoint: string): string {
           overflow-x: hidden;
           overflow-wrap: anywhere;
           word-break: break-word;
-          padding-right: 2px;
+          padding-right: 4px;
+        }
+        .card-body::-webkit-scrollbar {
+          width: 8px;
+          height: 8px;
+        }
+        .card-body::-webkit-scrollbar-track {
+          background: rgba(148, 163, 184, 0.14);
+          border-radius: 9999px;
+        }
+        .card-body::-webkit-scrollbar-thumb {
+          background-color: rgba(14, 116, 144, 0.36);
+          border-radius: 9999px;
+          border: 2px solid transparent;
+          background-clip: content-box;
+        }
+        .card-body::-webkit-scrollbar-thumb:hover {
+          background-color: rgba(3, 105, 161, 0.62);
+        }
+        .card-body::-webkit-scrollbar-thumb:active {
+          background-color: rgba(3, 105, 161, 0.82);
+        }
+        .card-body::-webkit-scrollbar-button {
+          display: none;
+          width: 0;
+          height: 0;
+        }
+        .card-body::-webkit-scrollbar-corner {
+          background: transparent;
+        }
+        @supports not selector(::-webkit-scrollbar) {
+          .card-body {
+            scrollbar-width: thin;
+            scrollbar-color: var(--jh-scroll-thumb) var(--jh-scroll-track);
+          }
         }
         .head {
           flex-shrink: 0;
@@ -7680,6 +7978,22 @@ function buildContentJs(defaultApiEndpoint: string): string {
           color: #f1f5f9;
           border-color: #2f4858;
           box-shadow: 0 18px 42px rgba(0, 0, 0, 0.48);
+          --jh-scroll-track: rgba(15, 23, 42, 0.34);
+          --jh-scroll-thumb: rgba(125, 211, 252, 0.32);
+          --jh-scroll-thumb-hover: rgba(56, 189, 248, 0.58);
+          --jh-scroll-thumb-active: rgba(56, 189, 248, 0.82);
+        }
+        .card[data-theme="dark"] .card-body::-webkit-scrollbar-track {
+          background: rgba(15, 23, 42, 0.34);
+        }
+        .card[data-theme="dark"] .card-body::-webkit-scrollbar-thumb {
+          background-color: rgba(125, 211, 252, 0.32);
+        }
+        .card[data-theme="dark"] .card-body::-webkit-scrollbar-thumb:hover {
+          background-color: rgba(56, 189, 248, 0.58);
+        }
+        .card[data-theme="dark"] .card-body::-webkit-scrollbar-thumb:active {
+          background-color: rgba(56, 189, 248, 0.82);
         }
         .card[data-theme="dark"] .drag-dots { color: #64748b; }
         .card[data-theme="dark"] .brand { color: #38bdf8; }
@@ -8711,7 +9025,19 @@ function buildContentJs(defaultApiEndpoint: string): string {
       subtree: true,
       attributes: true,
       characterData: true,
-      attributeFilter: ['class', 'style', 'disabled', 'aria-hidden', 'aria-disabled', 'hidden', 'data-test'],
+      attributeFilter: [
+        'class',
+        'style',
+        'disabled',
+        'readonly',
+        'aria-hidden',
+        'aria-disabled',
+        'aria-checked',
+        'aria-pressed',
+        'aria-selected',
+        'hidden',
+        'data-test',
+      ],
     });
     if (document.documentElement) {
       themeObserver.observe(document.documentElement, {
@@ -9048,7 +9374,60 @@ function buildPopupHtml(): string {
 }
 
 function buildPopupCss(): string {
-  return `* { box-sizing: border-box; }
+  return `:root {
+  --jh-scroll-track: #f8fafc;
+  --jh-scroll-thumb: rgba(14, 116, 144, 0.36);
+  --jh-scroll-thumb-hover: rgba(3, 105, 161, 0.62);
+  --jh-scroll-thumb-active: rgba(3, 105, 161, 0.82);
+}
+* { box-sizing: border-box; }
+html::-webkit-scrollbar,
+body::-webkit-scrollbar,
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+html::-webkit-scrollbar-track,
+body::-webkit-scrollbar-track,
+*::-webkit-scrollbar-track {
+  background: #f8fafc;
+}
+html::-webkit-scrollbar-thumb,
+body::-webkit-scrollbar-thumb,
+*::-webkit-scrollbar-thumb {
+  background-color: rgba(14, 116, 144, 0.36);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+html::-webkit-scrollbar-thumb:hover,
+body::-webkit-scrollbar-thumb:hover,
+*::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(3, 105, 161, 0.62);
+}
+html::-webkit-scrollbar-thumb:active,
+body::-webkit-scrollbar-thumb:active,
+*::-webkit-scrollbar-thumb:active {
+  background-color: rgba(3, 105, 161, 0.82);
+}
+html::-webkit-scrollbar-button,
+body::-webkit-scrollbar-button,
+*::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+html::-webkit-scrollbar-corner,
+body::-webkit-scrollbar-corner,
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+@supports not selector(::-webkit-scrollbar) {
+  html, body {
+    scrollbar-width: thin;
+    scrollbar-color: var(--jh-scroll-thumb) var(--jh-scroll-track);
+  }
+}
 html, body {
   margin: 0;
   padding: 0;
@@ -9201,7 +9580,29 @@ input[type="text"], input[type="url"], input[type="password"], select {
 .hidden { display: none; }
 
 /* Dark Mode for Extension Action Popup (manual 'dark' or OS prefers-color-scheme when 'auto') */
-html[data-theme="dark"] { color-scheme: dark; }
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --jh-scroll-track: #131f24;
+  --jh-scroll-thumb: rgba(125, 211, 252, 0.32);
+  --jh-scroll-thumb-hover: rgba(56, 189, 248, 0.58);
+  --jh-scroll-thumb-active: rgba(56, 189, 248, 0.82);
+}
+html[data-theme="dark"]::-webkit-scrollbar-track,
+html[data-theme="dark"] ::-webkit-scrollbar-track {
+  background: #131f24;
+}
+html[data-theme="dark"]::-webkit-scrollbar-thumb,
+html[data-theme="dark"] ::-webkit-scrollbar-thumb {
+  background-color: rgba(125, 211, 252, 0.32);
+}
+html[data-theme="dark"]::-webkit-scrollbar-thumb:hover,
+html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(56, 189, 248, 0.58);
+}
+html[data-theme="dark"]::-webkit-scrollbar-thumb:active,
+html[data-theme="dark"] ::-webkit-scrollbar-thumb:active {
+  background-color: rgba(56, 189, 248, 0.82);
+}
 html[data-theme="dark"] body { background: #131f24; color: #f1f5f9; }
 html[data-theme="dark"] .header h1 { color: #38bdf8; }
 html[data-theme="dark"] .settings-link { background: #20333e; color: #7dd3fc; border: 1px solid #365364; }
@@ -9233,7 +9634,29 @@ html[data-theme="dark"] .btn-secondary:hover { background: #432815; }
 html[data-theme="dark"] .link-btn { color: #fdba74; }
 
 @media (prefers-color-scheme: dark) {
-  html:not([data-theme="light"]) { color-scheme: dark; }
+  html:not([data-theme="light"]) {
+    color-scheme: dark;
+    --jh-scroll-track: #131f24;
+    --jh-scroll-thumb: rgba(125, 211, 252, 0.32);
+    --jh-scroll-thumb-hover: rgba(56, 189, 248, 0.58);
+    --jh-scroll-thumb-active: rgba(56, 189, 248, 0.82);
+  }
+  html:not([data-theme="light"])::-webkit-scrollbar-track,
+  html:not([data-theme="light"]) ::-webkit-scrollbar-track {
+    background: #131f24;
+  }
+  html:not([data-theme="light"])::-webkit-scrollbar-thumb,
+  html:not([data-theme="light"]) ::-webkit-scrollbar-thumb {
+    background-color: rgba(125, 211, 252, 0.32);
+  }
+  html:not([data-theme="light"])::-webkit-scrollbar-thumb:hover,
+  html:not([data-theme="light"]) ::-webkit-scrollbar-thumb:hover {
+    background-color: rgba(56, 189, 248, 0.58);
+  }
+  html:not([data-theme="light"])::-webkit-scrollbar-thumb:active,
+  html:not([data-theme="light"]) ::-webkit-scrollbar-thumb:active {
+    background-color: rgba(56, 189, 248, 0.82);
+  }
   html:not([data-theme="light"]) body { background: #131f24; color: #f1f5f9; }
   html:not([data-theme="light"]) .header h1 { color: #38bdf8; }
   html:not([data-theme="light"]) .settings-link { background: #20333e; color: #7dd3fc; border: 1px solid #365364; }
@@ -10433,8 +10856,85 @@ input[type="text"], input[type="url"], input[type="password"], select {
 .status-info { color: #0369a1; }
 .status-muted { color: #475569; }
 
+/* Custom scrollbar matching popup & options themes */
+:root {
+  --jh-scroll-track: #f8fafc;
+  --jh-scroll-thumb: rgba(14, 116, 144, 0.36);
+  --jh-scroll-thumb-hover: rgba(3, 105, 161, 0.62);
+  --jh-scroll-thumb-active: rgba(3, 105, 161, 0.82);
+}
+html::-webkit-scrollbar,
+body::-webkit-scrollbar,
+*::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+html::-webkit-scrollbar-track,
+body::-webkit-scrollbar-track,
+*::-webkit-scrollbar-track {
+  background: #f8fafc;
+}
+html::-webkit-scrollbar-thumb,
+body::-webkit-scrollbar-thumb,
+*::-webkit-scrollbar-thumb {
+  background-color: rgba(14, 116, 144, 0.36);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+html::-webkit-scrollbar-thumb:hover,
+body::-webkit-scrollbar-thumb:hover,
+*::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(3, 105, 161, 0.62);
+}
+html::-webkit-scrollbar-thumb:active,
+body::-webkit-scrollbar-thumb:active,
+*::-webkit-scrollbar-thumb:active {
+  background-color: rgba(3, 105, 161, 0.82);
+}
+html::-webkit-scrollbar-button,
+body::-webkit-scrollbar-button,
+*::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+html::-webkit-scrollbar-corner,
+body::-webkit-scrollbar-corner,
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+@supports not selector(::-webkit-scrollbar) {
+  html, body {
+    scrollbar-width: thin;
+    scrollbar-color: var(--jh-scroll-thumb) var(--jh-scroll-track);
+  }
+}
+
 /* Dark Mode for Extension Options Page (manual 'dark' or OS prefers-color-scheme when 'auto') */
-html[data-theme="dark"] { color-scheme: dark; }
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --jh-scroll-track: #131f24;
+  --jh-scroll-thumb: rgba(125, 211, 252, 0.32);
+  --jh-scroll-thumb-hover: rgba(56, 189, 248, 0.58);
+  --jh-scroll-thumb-active: rgba(56, 189, 248, 0.82);
+}
+html[data-theme="dark"]::-webkit-scrollbar-track,
+html[data-theme="dark"] ::-webkit-scrollbar-track {
+  background: #131f24;
+}
+html[data-theme="dark"]::-webkit-scrollbar-thumb,
+html[data-theme="dark"] ::-webkit-scrollbar-thumb {
+  background-color: rgba(125, 211, 252, 0.32);
+}
+html[data-theme="dark"]::-webkit-scrollbar-thumb:hover,
+html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(56, 189, 248, 0.58);
+}
+html[data-theme="dark"]::-webkit-scrollbar-thumb:active,
+html[data-theme="dark"] ::-webkit-scrollbar-thumb:active {
+  background-color: rgba(56, 189, 248, 0.82);
+}
 html[data-theme="dark"] body { background: #131f24; color: #f1f5f9; }
 html[data-theme="dark"] .hero { border-bottom-color: #293e4a; }
 html[data-theme="dark"] .hero h1 { color: #38bdf8; }
@@ -10488,7 +10988,29 @@ html[data-theme="dark"] .status-info { color: #7dd3fc; }
 html[data-theme="dark"] .status-muted { color: #94a3b8; }
 
 @media (prefers-color-scheme: dark) {
-  html:not([data-theme="light"]) { color-scheme: dark; }
+  html:not([data-theme="light"]) {
+    color-scheme: dark;
+    --jh-scroll-track: #131f24;
+    --jh-scroll-thumb: rgba(125, 211, 252, 0.32);
+    --jh-scroll-thumb-hover: rgba(56, 189, 248, 0.58);
+    --jh-scroll-thumb-active: rgba(56, 189, 248, 0.82);
+  }
+  html:not([data-theme="light"])::-webkit-scrollbar-track,
+  html:not([data-theme="light"]) ::-webkit-scrollbar-track {
+    background: #131f24;
+  }
+  html:not([data-theme="light"])::-webkit-scrollbar-thumb,
+  html:not([data-theme="light"]) ::-webkit-scrollbar-thumb {
+    background-color: rgba(125, 211, 252, 0.32);
+  }
+  html:not([data-theme="light"])::-webkit-scrollbar-thumb:hover,
+  html:not([data-theme="light"]) ::-webkit-scrollbar-thumb:hover {
+    background-color: rgba(56, 189, 248, 0.58);
+  }
+  html:not([data-theme="light"])::-webkit-scrollbar-thumb:active,
+  html:not([data-theme="light"]) ::-webkit-scrollbar-thumb:active {
+    background-color: rgba(56, 189, 248, 0.82);
+  }
   html:not([data-theme="light"]) body { background: #131f24; color: #f1f5f9; }
   html:not([data-theme="light"]) .hero { border-bottom-color: #293e4a; }
   html:not([data-theme="light"]) .hero h1 { color: #38bdf8; }

@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.6] - 2026-12-19
+
+### Changed
+- Hardened custom popup scrollbar styling with explicit light and dark `::-webkit-scrollbar` track/thumb rules across `content.js`, `popup.css`, `options.css`, and `src/index.css` for consistent rendering across Chromium desktop browsers.
+
+## [2.6.5] - 2026-12-19
+
+### Changed
+- Added custom slim, rounded, theme-matched scrollbars (light & dark mode, arrow-free in Chromium with Firefox fallback) across the floating Duolingo overlay popup (`content.js`), extension action popup (`popup.css`), extension options page (`options.css`), and web preview popup (`AutoSuggestPopup.tsx`).
+
+## [2.6.4] - 2026-12-19
+
+### Fixed
+- Fixed Story Mode multi-blank (`aaa ... bbb ...`) regression where the second blank failed to resolve and suggestions kept repeating the first blank: added `inspectStoryBlankSlot` and visible-text inspection (`collectVisibleText`/`isNodeTextVisiblyHidden`) in `content.js` so already-filled Story blank slots and locked inputs preserve their filled word instead of being reset to `___`, while hidden-width placeholder slots remain recognized as unfilled blanks.
+- Fixed mixed and trailing ellipsis template handling (`aaa ... bbb ...`, `aaa ___ bbb ...`, `aaa word1 bbb ...?`) across `solverEngine.ts`, `server.ts`, `dictionary.js`, `background.js`, and `content.js` while keeping dramatic pause ellipses (e.g. `Aspetta...`) untouched.
+- Improved Story Mode blank/choice pairing: excluded tap-token and choice button text from `extractStoryBlankTemplateFromElement`, widened preceding-element blank lookup for progressive 2-blank flows, expanded `MutationObserver` attribute filters (`aria-checked`, `aria-pressed`, `aria-selected`, `readonly`), and updated `/api/solve` + `background.js` guardrails to handle both all-blank word trays and single-active-blank progressive choices cleanly.
+
 ## [2.6.3] - 2026-12-18
 
 ### Fixed

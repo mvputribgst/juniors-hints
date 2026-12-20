@@ -581,7 +581,9 @@ export function AutoSuggestPopup({
       {!collapsed && (
         <div
           ref={bodyRef}
-          className={`${compactMode ? 'p-3.5' : 'p-4'} flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden`}
+          className={`${compactMode ? 'p-3.5' : 'p-4'} flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden jh-popup-scroll ${
+            isDark ? 'jh-popup-scroll-dark' : ''
+          }`}
         >
           {gaveUp ? (
             <div

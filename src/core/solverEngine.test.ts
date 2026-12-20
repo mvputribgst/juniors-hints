@@ -59,6 +59,7 @@ import {
   extractMissingBlankParts,
   formatMultiBlankDisplay,
   matchPairsBipartite,
+  normalizeBlankTemplateEllipses,
   pickBestChoiceByReverseTranslations,
   pickBestChoiceFromCandidates,
   scoreStoryChoiceAgainstContext,
@@ -2025,3 +2026,133 @@ test('dark mode regression checks: color(srgb), light dark colorScheme, Shadow D
   assert.equal(optionsJs.includes("optSyncStatus.style.color = '#"), false);
   assert.equal(optionsJs.includes("optEndpointStatus.style.color = '#"), false);
 });
+
+test('Story Mode multi-blank (aaa ... bbb ...) fixes: mixed slots, trailing ellipsis, filled-slot preservation, and progressive blank #2', () => {
+  // 1. countTemplateBlanks & normalizeBlankTemplateEllipses handle trailing & mixed ellipses without false positives
+  assert.equal(countTemplateBlanks('aaa ... bbb ...'), 2);
+  assert.equal(countTemplateBlanks('aaa ___ bbb ...'), 2);
+  assert.equal(countTemplateBlanks('aaa ___ bbb ...?'), 2);
+  assert.equal(countTemplateBlanks('aaa word1 bbb ...'), 1);
+  assert.equal(countTemplateBlanks('aaa word1 bbb ...?'), 1);
+  assert.equal(countTemplateBlanks('... bbb ...'), 2);
+  assert.equal(countTemplateBlanks('aaa . . . bbb . . .'), 2);
+  // Dramatic pause ellipses attached directly to a word must NOT be treated as blanks
+  assert.equal(countTemplateBlanks('Aspetta...'), 0);
+  assert.equal(countTemplateBlanks('Aspetta... non lo so.'), 0);
+  assert.equal(countTemplateBlanks('Aspetta... io ___ qui'), 1);
+
+  assert.equal(normalizeBlankTemplateEllipses('aaa ... bbb ...'), 'aaa ___ bbb ___');
+  assert.equal(normalizeBlankTemplateEllipses('aaa ___ bbb ...'), 'aaa ___ bbb ___');
+  assert.equal(normalizeBlankTemplateEllipses('aaa word1 bbb ...?'), 'aaa word1 bbb ___?');
+  assert.equal(normalizeBlankTemplateEllipses('Aspetta... io ___ qui'), 'Aspetta... io ___ qui');
+
+  // 2. extractMissingBlankParts solves trailing 2nd blank AND progressive post-fill blank #2
+  const trailingTwo = extractMissingBlankParts(
+    'Io bevo acqua e mangio pane',
+    'Io ... acqua e mangio ...'
+  );
+  assert.ok(trailingTwo);
+  assert.deepEqual(trailingTwo.missingParts, ['bevo', 'pane']);
+  assert.equal(trailingTwo.copyText, '1. bevo · 2. pane');
+  assert.equal(trailingTwo.filledSentence, 'Io bevo acqua e mangio pane');
+
+  const mixedTwo = extractMissingBlankParts(
+    'Io bevo acqua e mangio pane',
+    'Io ___ acqua e mangio ...'
+  );
+  assert.ok(mixedTwo);
+  assert.deepEqual(mixedTwo.missingParts, ['bevo', 'pane']);
+
+  const progressiveSecond = extractMissingBlankParts(
+    'Io bevo acqua e mangio pane',
+    'Io bevo acqua e mangio ...'
+  );
+  assert.ok(progressiveSecond);
+  assert.deepEqual(progressiveSecond.missingParts, ['pane']);
+  assert.equal(progressiveSecond.copyText, 'pane');
+
+  // Repeated token guard: blank #1 between non-empty segments must never collapse to 0 tokens
+  const repeatedWord = extractMissingBlankParts(
+    'Io voglio voglio pane e mangio pane',
+    'Io ___ voglio pane e ___ pane'
+  );
+  assert.ok(repeatedWord);
+  assert.deepEqual(repeatedWord.missingParts, ['voglio', 'mangio']);
+
+  // 3. Generated extension bundle (dictionary.js, background.js, content.js) includes all Story Mode multi-blank fixes
+  const files = getExtensionSourceFiles('https://juniors-hints.ai.studio');
+  const byPath = new Map(files.map((f) => [f.path, f.content]));
+  const dictJs = byPath.get('dictionary.js') || '';
+  const bgJs = byPath.get('background.js') || '';
+  const contentJs = byPath.get('content.js') || '';
+
+  // Execute dictionary.js in sandbox to confirm runtime parity
+  const sandbox: { JuniorsHintsDict?: Record<string, (...args: unknown[]) => unknown> } = {};
+  new Function('window', dictJs)(sandbox);
+  assert.ok(sandbox.JuniorsHintsDict);
+  assert.equal(sandbox.JuniorsHintsDict.countTemplateBlanks('aaa ... bbb ...'), 2);
+  assert.equal(sandbox.JuniorsHintsDict.countTemplateBlanks('aaa ___ bbb ...'), 2);
+  assert.equal(sandbox.JuniorsHintsDict.countTemplateBlanks('aaa word1 bbb ...'), 1);
+  assert.equal(sandbox.JuniorsHintsDict.countTemplateBlanks('Aspetta...'), 0);
+  assert.equal(
+    sandbox.JuniorsHintsDict.normalizeBlankTemplateEllipses('aaa word1 bbb ...?'),
+    'aaa word1 bbb ___?'
+  );
+  const extSecond = sandbox.JuniorsHintsDict.extractMissingBlankParts(
+    'Io bevo acqua e mangio pane',
+    'Io bevo acqua e mangio ...'
+  ) as { missingParts: string[]; copyText: string } | null;
+  assert.ok(extSecond);
+  assert.deepEqual(extSecond.missingParts, ['pane']);
+
+  // Verify content.js Story Mode slot inspection, filled-slot preservation, tap-token exclusion, and observer filters
+  assert.ok(contentJs.includes('function inspectStoryBlankSlot(node)'));
+  assert.ok(contentJs.includes("return { state: 'filled', text: visibleTxt };"));
+  assert.ok(contentJs.includes('function isNodeTextVisiblyHidden(node)'));
+  assert.ok(contentJs.includes('function collectVisibleText(node)'));
+  assert.ok(contentJs.includes('function extractStoryBlankTemplateFromElement(el, excludeNodes)'));
+  assert.ok(contentJs.includes('button[data-test*="challenge-tap-token"]'));
+  assert.ok(contentJs.includes("'aria-checked'"));
+  assert.ok(contentJs.includes("'aria-pressed'"));
+  assert.ok(contentJs.includes("'aria-selected'"));
+
+  // Verify background.js supports single-active-blank fallback inside multi-blank individual choice handling
+  assert.ok(bgJs.includes('function normalizeBlankTemplateEllipses(template)'));
+  assert.ok(bgJs.includes('const singleSnapped = pickBestChoice('));
+
+  // Verify syntax validity of all modified extension scripts
+  for (const scriptName of ['dictionary.js', 'background.js', 'content.js']) {
+    const src = byPath.get(scriptName) || '';
+    assert.doesNotThrow(() => new Function(src), `${scriptName} must be valid JavaScript`);
+  }
+});
+
+test('custom themed scrollbars are applied consistently across floating popup, extension action popup, and options page', () => {
+  const files = getExtensionSourceFiles('https://juniors-hints.ai.studio');
+  const byPath = new Map(files.map((f) => [f.path, f.content]));
+  const contentJs = byPath.get('content.js') || '';
+  const popupCss = byPath.get('popup.css') || '';
+  const optionsCss = byPath.get('options.css') || '';
+
+  for (const [label, css] of [
+    ['content.js', contentJs],
+    ['popup.css', popupCss],
+    ['options.css', optionsCss],
+  ] as const) {
+    assert.ok(css.includes('--jh-scroll-thumb:'), `${label} should define --jh-scroll-thumb`);
+    assert.ok(css.includes('--jh-scroll-thumb-hover:'), `${label} should define --jh-scroll-thumb-hover`);
+    assert.ok(css.includes('::-webkit-scrollbar'), `${label} should style ::-webkit-scrollbar`);
+    assert.ok(css.includes('::-webkit-scrollbar-thumb'), `${label} should style ::-webkit-scrollbar-thumb`);
+    assert.ok(css.includes('::-webkit-scrollbar-button'), `${label} should hide native scrollbar arrows`);
+    assert.ok(
+      css.includes('@supports not selector(::-webkit-scrollbar)'),
+      `${label} must gate scrollbar-width/scrollbar-color for Firefox so Chromium keeps custom ::-webkit-scrollbar`
+    );
+  }
+
+  // Ensure popup.css still preserves 360px fixed action popup width alongside custom scrollbars
+  assert.ok(popupCss.includes('width: 360px;'));
+  assert.ok(popupCss.includes('min-width: 360px;'));
+});
+
+
