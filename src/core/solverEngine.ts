@@ -1021,6 +1021,36 @@ function preprocessWordBankCandidate(
     working = working.replace(/^\s*did\s+(i|you|we|they)\b/i, 'Have $1');
   }
 
+  // 4. "non penso" / "non credo" -> "penso di no" when "non" tile is absent and "penso"+"di"+"no" tiles exist
+  if (
+    /\bnon\s+(?:penso|credo)\b/i.test(working) &&
+    !tileKeys.has('non') &&
+    tileKeys.has('penso') &&
+    tileKeys.has('di') &&
+    tileKeys.has('no')
+  ) {
+    working = working.replace(/\bnon\s+(?:penso|credo)\b/gi, 'penso di no');
+  }
+
+  // 5. "so much" -> "a lot" when "much" tile is absent and "a"+"lot" tiles exist
+  if (
+    /\bso\s+much\b/i.test(working) &&
+    !tileKeys.has('much') &&
+    tileKeys.has('a') &&
+    tileKeys.has('lot')
+  ) {
+    working = working.replace(/\bso\s+much\b/gi, 'a lot');
+  }
+
+  // 6. "As to ... to ..." -> "As for ... to ..." when "for" tile exists and "to" occurs fewer times in tiles than in sentence
+  if (/\bas\s+to\b/i.test(working) && tileKeys.has('for')) {
+    const toTileCount = cleanTiles.filter((t) => normTokenKey(t) === 'to').length;
+    const toInSentence = (working.match(/\bto\b/gi) || []).length;
+    if (toInSentence > toTileCount) {
+      working = working.replace(/\bas\s+to\b/i, (m) => (m[0] === 'A' ? 'As for' : 'as for'));
+    }
+  }
+
   return working;
 }
 

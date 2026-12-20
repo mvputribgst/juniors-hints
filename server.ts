@@ -740,10 +740,16 @@ async function startServer() {
         'MANDATORY: You MUST choose the single best answer exclusively from the Choices array above (even if another synonym exists). Copy the chosen option verbatim into primaryAnswer and set choiceIndex to its exact 0-based index.'
       );
     }
-    if (wordBank?.length) {
+    if (wordBank?.length && blankTemplate && !choices?.length) {
+      userMessageLines.push(
+        `Sentence with ${blankCount} missing blank(s) ("___") in order: "${blankTemplate}"`,
+        `Available word tiles: ${JSON.stringify(wordBank)}`,
+        `MANDATORY: This is a Duolingo tap-to-complete cloze exercise (challenge-tapComplete). Do NOT translate the sentence into the other language — instead, pick the exact ${blankCount} tile(s) from Available word tiles that grammatically and contextually fill the "___" blank(s) in left-to-right order (a tile string may be used multiple times if it appears multiple times in Available word tiles). Return those exact tile string(s) in blankParts (length ${blankCount}) and wordOrder (same array), set primaryAnswer to ${blankCount >= 2 ? '"1. <blank1> · 2. <blank2>"' : 'that single tile verbatim'}, and set fullSentence to the completed sentence with all blanks filled.`
+      );
+    } else if (wordBank?.length) {
       userMessageLines.push(
         `Available word tiles: ${JSON.stringify(wordBank)}`,
-        'MANDATORY: Construct wordOrder and primaryAnswer using ONLY tiles present in Available word tiles (respecting exact tile strings like "Un\'idea" or multi-word phrasing like "bank employee" for "bancario"). Never invent a word not in the tile list.'
+        'MANDATORY: Construct wordOrder and primaryAnswer using ONLY tiles present in Available word tiles, respecting exact tile strings and exact tile counts (if a word like "to" only appears once in Available word tiles, do NOT use it twice — choose another available tile like "for" in "As for where to put"). Prefer natural Duolingo idioms that match the actual tiles (for example "penso di no" instead of "non penso" when "di" and "no" are present, or "a lot" instead of "so much" when "much" is absent). Never invent a word not in the tile list and never drop required words to leave an incomplete sentence.'
       );
     }
     if (leftColumn?.length && rightColumn?.length) {
@@ -758,7 +764,7 @@ async function startServer() {
         `MANDATORY: This is a Duolingo Audio Match exercise where the other column is spoken audio in ${targetLang}. Translate every item in leftColumn accurately into natural Duolingo ${targetLang} (single word or short phrase). Return matchedPairs with exact left strings from leftColumn and their ${targetLang} translations in right.`
       );
     }
-    if (blankTemplate && !choices?.length) {
+    if (blankTemplate && !choices?.length && !wordBank?.length) {
       if (blankCount >= 2) {
         userMessageLines.push(
           `Blank template with ${blankCount} separate blanks ("___") in order: "${blankTemplate}"`,
@@ -927,16 +933,93 @@ async function startServer() {
       ].slice(0, 4);
       let confidenceLevel: 'high' | 'medium' | 'low' = 'high';
 
-      // Server-side guardrail: strictly verify word_bank tiles exist in wordBank without hallucinated words
-      if (wordBank?.length) {
-        const candidateSentence = resolvedWordOrder?.length
-          ? resolvedWordOrder.join(' ')
-          : resolvedAnswer;
-        const aligned = alignWordBankToTiles(candidateSentence, wordBank, prompt);
-        if (aligned.wordOrder.length > 0) {
-          resolvedWordOrder = aligned.wordOrder;
-          resolvedAnswer = aligned.wordOrder.join(' ');
-          if (!aligned.fullyMatched) {
+      // Server-side guardrail: handle tapComplete (blankTemplate + wordBank) vs standard word_bank
+      if (wordBank?.length && blankTemplate && !choices?.length) {
+        const normTile = (s: string) =>
+          s
+            .trim()
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/[.,!?;:"()]/g, '')
+            .replace(/\s+/g, ' ');
+        const rawParts =
+          resolvedBlankParts && resolvedBlankParts.length === blankCount
+            ? resolvedBlankParts
+            : resolvedWordOrder && resolvedWordOrder.length === blankCount
+            ? resolvedWordOrder
+            : splitMultiBlankAnswerParts(resolvedAnswer, blankCount) ||
+              (resolvedFullSentence
+                ? extractMissingBlankParts(resolvedFullSentence, blankTemplate)?.missingParts
+                : undefined) ||
+              extractMissingBlankParts(resolvedAnswer, blankTemplate)?.missingParts ||
+              (blankCount === 1 ? [resolvedAnswer] : []);
+        const usedTileIndices = new Set<number>();
+        const snappedParts: string[] = [];
+        let allSnapped = rawParts.length === blankCount;
+        for (const p of rawParts.slice(0, blankCount)) {
+          const np = normTile(p);
+          let matchIdx = wordBank.findIndex(
+            (tile, idx) => !usedTileIndices.has(idx) && tile.trim().toLowerCase() === p.trim().toLowerCase()
+          );
+          if (matchIdx === -1) {
+            matchIdx = wordBank.findIndex(
+              (tile, idx) => !usedTileIndices.has(idx) && normTile(tile) === np
+            );
+          }
+          if (matchIdx !== -1) {
+            usedTileIndices.add(matchIdx);
+            snappedParts.push(wordBank[matchIdx]);
+          } else {
+            allSnapped = false;
+            snappedParts.push(p);
+          }
+        }
+        if (snappedParts.length > 0) {
+          resolvedBlankParts = snappedParts;
+          resolvedWordOrder = snappedParts;
+          resolvedAnswer =
+            blankCount >= 2 ? formatMultiBlankDisplay(snappedParts) : snappedParts[0];
+          resolvedFullSentence = fillBlankTemplate(blankTemplate, snappedParts);
+          if (!allSnapped || snappedParts.length < blankCount) {
+            confidenceLevel = 'low';
+          }
+        } else {
+          confidenceLevel = 'low';
+        }
+      } else if (wordBank?.length) {
+        const wbCandidates = Array.from(
+          new Set(
+            [
+              resolvedWordOrder?.length ? resolvedWordOrder.join(' ') : '',
+              resolvedAnswer,
+              ...rawCandidates,
+            ].filter(Boolean)
+          )
+        );
+        let bestAligned: { wordOrder: string[]; fullyMatched: boolean } | null = null;
+        let bestScore = -1;
+        for (const cand of wbCandidates) {
+          const aligned = alignWordBankToTiles(cand, wordBank, prompt);
+          if (aligned.wordOrder.length === 0) continue;
+          const score = (aligned.fullyMatched ? 1000 : 0) + aligned.wordOrder.length * 10;
+          if (score > bestScore) {
+            bestScore = score;
+            bestAligned = aligned;
+          }
+        }
+        if (bestAligned && bestAligned.wordOrder.length > 0) {
+          resolvedWordOrder = bestAligned.wordOrder;
+          resolvedAnswer = bestAligned.wordOrder.join(' ');
+          // Guard against truncated outputs (e.g. primaryAnswer had more words that weren't in wordBank, or dangling "so")
+          const primaryWordCount = resolvedAnswer.split(/\s+/).filter(Boolean).length;
+          const rawPrimaryWordCount = parsed.primaryAnswer.trim().split(/\s+/).filter(Boolean).length;
+          const endsWithDanglingIntensifier = /\b(so|very|too)$/i.test(resolvedAnswer.trim());
+          if (
+            !bestAligned.fullyMatched ||
+            endsWithDanglingIntensifier ||
+            (rawPrimaryWordCount >= 4 && primaryWordCount + 1 < rawPrimaryWordCount)
+          ) {
             confidenceLevel = 'low';
           }
         } else {

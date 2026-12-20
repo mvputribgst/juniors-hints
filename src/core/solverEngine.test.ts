@@ -2571,10 +2571,10 @@ test('live-log root-cause fixes: fill_blank mirror stripping & word-only typing,
     assert.ok(contentJs.includes(snippet), `content.js missing ${snippet}`);
   }
 
-  // match_pairs fast-path, gapFill fallback guard, and 20s AI timeout
+  // match_pairs fast-path, gapFill/tapComplete fallback guard, and 20s AI timeout
   assert.ok(backgroundJs.includes("fastPairs.data.aiStatus = 'fast_online'"));
-  assert.ok(backgroundJs.includes('setTimeout(() => controller.abort(), 20000)'));
-  assert.ok(backgroundJs.includes('if (blankTemplate && cleanChoices.length > 0)'));
+  assert.ok(backgroundJs.includes('runGeminiAttempt(20000)'));
+  assert.ok(backgroundJs.includes('if (blankTemplate && clozeOptions.length > 0)'));
 
   // Nama Perangkat (deviceLabel) UI completely removed from popup, options, and upload payload
   assert.equal(popupHtml.includes('sync-device-label'), false);
@@ -2591,6 +2591,83 @@ test('live-log root-cause fixes: fill_blank mirror stripping & word-only typing,
     assert.doesNotThrow(() => new Function(src), `${scriptName} must be valid JavaScript`);
   }
 });
+
+test('v2.6.14 fixes Dislike non-blocking UX, tapComplete, gapFill single-blank, fill_blank/Another-correct-solution shadow eval, word-bank idioms, and promoted vocabulary', () => {
+  // 1. Word-bank idiom alignment rewrites handle real v2.6.13 misses
+  const wbThinkSo = alignWordBankToTiles(
+    'Beh, non penso',
+    ['Beh', 'penso', 'di', 'no', 'mai', 'bene'],
+    "Well, I don't think so."
+  );
+  assert.equal(wbThinkSo.fullyMatched, true);
+  assert.deepEqual(wbThinkSo.wordOrder, ['Beh', 'penso', 'di', 'no']);
+
+  const wbRelax = alignWordBankToTiles(
+    'The habit of reading relaxes me so much',
+    ['The', 'habit', 'of', 'reading', 'relaxes', 'me', 'a', 'lot', 'So', 'very'],
+    "L'abitudine di leggere mi rilassa tanto."
+  );
+  assert.equal(wbRelax.fullyMatched, true);
+  assert.deepEqual(wbRelax.wordOrder, ['The', 'habit', 'of', 'reading', 'relaxes', 'me', 'a', 'lot']);
+
+  const wbCouch = alignWordBankToTiles(
+    'As to where to put the couch, what do you prefer?',
+    ['As', 'for', 'where', 'to', 'put', 'the', 'couch', 'what', 'do', 'you', 'prefer'],
+    'Riguardo a dove mettere il divano, cosa preferisci?'
+  );
+  assert.equal(wbCouch.fullyMatched, true);
+  assert.deepEqual(wbCouch.wordOrder, [
+    'As', 'for', 'where', 'to', 'put', 'the', 'couch', 'what', 'do', 'you', 'prefer',
+  ]);
+
+  // 2. Promoted v2.6.13 verified phrases & glossary words resolve directly offline
+  assert.equal(WORD_GLOSSARY_EN_TO_IT.habit, 'abitudine');
+  assert.equal(WORD_GLOSSARY_EN_TO_IT.plot, 'trama');
+  assert.equal(WORD_GLOSSARY_EN_TO_IT.confusion, 'confusione');
+  assert.equal(WORD_GLOSSARY_EN_TO_IT.couch, 'divano');
+  assert.equal(WORD_GLOSSARY_EN_TO_IT.laundry, 'bucato');
+
+  for (const [en, it] of [
+    ["Well, I don't think so.", 'Beh, penso di no.'],
+    ['As for where to put the couch, what do you prefer?', 'Riguardo a dove mettere il divano, cosa preferisci?'],
+    ['The habit of reading relaxes me a lot.', "L'abitudine di leggere mi rilassa tanto."],
+    ['Moving homes can change many habits.', 'Cambiare casa può cambiare molte abitudini.'],
+    ['daily habits', 'le abitudini quotidiane'],
+    ['They say that the music is very beautiful.', 'Dicono che la musica è bellissima.'],
+    ['This is the ninth company that I am contacting.', 'Questa è la nona impresa che contatto.'],
+    ['So much confusion makes it difficult to find the keys.', 'Tanta confusione rende difficile trovare le chiavi.'],
+  ]) {
+    const hit = BILINGUAL_LEXICON.find(
+      (e) => e.en.toLowerCase() === en.toLowerCase() && e.it.toLowerCase() === it.toLowerCase()
+    );
+    assert.ok(hit, `Expected promoted v2.6.14 lexicon entry: ${en} -> ${it}`);
+  }
+
+  // 3. Extension source checks for Dislike UX, tapComplete, gapFill, shadow eval, and 5xx retry
+  const files = getExtensionSourceFiles('https://juniors-hints.ai.studio');
+  const byPath = new Map(files.map((f) => [f.path, f.content]));
+  const backgroundJs = byPath.get('background.js') || '';
+  const contentJs = byPath.get('content.js') || '';
+
+  for (const snippet of [
+    'function attachScreenshotLater(',
+    'correctionDraft',
+    'correctionEpoch',
+    'shouldShowFeedbackBar',
+    'function extractTapCompleteBlankTemplate(',
+    'tapCompleteSnapshot',
+    'hasAnyEditableInput',
+    'matchesAnySuggestedForm',
+    'checkBannerVisible',
+    'isTapCompleteChallenge',
+    'emptyBoxCandidates.length === 1',
+  ]) {
+    assert.ok(contentJs.includes(snippet), `content.js missing v2.6.14 snippet: ${snippet}`);
+  }
+  assert.ok(backgroundJs.includes('attempt.retryable'));
+  assert.ok(backgroundJs.includes('runGeminiAttempt(16000)'));
+});
+
 
 
 

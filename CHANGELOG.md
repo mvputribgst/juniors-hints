@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.15] - 2026-12-20
+
+### Fixed
+- Preserved single-space word separators across empty horizontal layout spacer spans in `extractGapFillBlankTemplate` (`"We clean ___ day."`) and allowed `detectChallenge` to fall back to extracted `tapComplete`/`gapFill` templates when Duolingo omits `dir="ltr"` on the prompt container.
+
+## [2.6.14] - 2026-12-20
+
+### Fixed
+- **Dislike UX (instant & non-blocking)**: Clicking **Dislike** no longer waits for tab screenshot capture or hides **Like**, **Dislike**, **Isi Benar**, **Masukkan Jawaban**, or **Salin Jawaban**. The manual correction box now opens immediately (0ms), captures screenshots asynchronously in the background, preserves typed drafts across re-renders, and discards stale AI retry responses if the user submits a manual correction or clicks **Like** first.
+- **False `eval_mismatch` on `fill_blank` and "Another correct solution" banners**: Kept `blankTemplate` intact when Duolingo disables inputs post-Check, paused post-Check DOM re-detection while the Check banner is visible, and updated `evaluatePassiveShadowOutcome` so `verdict === 'correct'` with a matching user submission always evaluates as `eval_match` even when Duolingo displays *"Another correct solution"* or *"Meaning:"*.
+- **`challenge-tapComplete` ("Riempi gli spazi vuoti" with word-bank tokens)**: Added dedicated detection and blank-template extraction (`extractTapCompleteBlankTemplate`) that strips hidden sizing spans (`did didn'tnot`), supports **Masukkan Jawaban** tapping tiles in order, aligns tap-complete blanks on `/api/solve`, and prevents Auto-Learn pollution.
+- **`challenge-gapFill` triple fake blanks**: Removed overly broad empty-element matching in `extractGapFillBlankTemplate` so layout spacer nodes no longer produce fake `___` slots (fixing `"We ___ clean ___ day ___."` -> `"We clean ___ day."`).
+- **`word_bank` tile coverage & transient AI retry**: Added idiomatic tile rewrites (`penso di no`, `a lot`, `As for`), multi-candidate server-side tile alignment, dangling-word confidence guards, and 1 fast retry on transient 5xx/network errors in `queryGeminiServer`.
+
+### Added
+- Promoted 37 clean verified bilingual phrase pairs and 29 vocabulary words (including `habit` → `abitudine`) from live v2.6.13 sessions into the bundled `BILINGUAL_LEXICON` and `WORD_GLOSSARY_EN_TO_IT`.
+
 ## [2.6.13] - 2026-12-20
 
 ### Fixed

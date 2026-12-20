@@ -992,6 +992,33 @@ function preprocessWordBankCandidate(candidateSentence, cleanTiles, sourcePrompt
     working = working.replace(/^\\s*did\\s+(i|you|we|they)\\b/i, 'Have $1');
   }
 
+  if (
+    /\\bnon\\s+(?:penso|credo)\\b/i.test(working) &&
+    !tileKeys.has('non') &&
+    tileKeys.has('penso') &&
+    tileKeys.has('di') &&
+    tileKeys.has('no')
+  ) {
+    working = working.replace(/\\bnon\\s+(?:penso|credo)\\b/gi, 'penso di no');
+  }
+
+  if (
+    /\\bso\\s+much\\b/i.test(working) &&
+    !tileKeys.has('much') &&
+    tileKeys.has('a') &&
+    tileKeys.has('lot')
+  ) {
+    working = working.replace(/\\bso\\s+much\\b/gi, 'a lot');
+  }
+
+  if (/\\bas\\s+to\\b/i.test(working) && tileKeys.has('for')) {
+    const toTileCount = cleanTiles.filter((t) => normTokenKey(t) === 'to').length;
+    const toInSentence = (working.match(/\\bto\\b/gi) || []).length;
+    if (toInSentence > toTileCount) {
+      working = working.replace(/\\bas\\s+to\\b/i, (m) => (m[0] === 'A' ? 'As for' : 'as for'));
+    }
+  }
+
   return working;
 }
 
@@ -1734,24 +1761,25 @@ async function queryPublicTranslationFallback(payload) {
       };
     }
 
-    // 1b. Soal Cloze / Gap-Fill pilihan ganda (kalimat berlubang ___ + opsi dalam bahasa yang sama):
+    // 1b. Soal Cloze / Gap-Fill pilihan ganda atau Tap-Complete (kalimat berlubang ___ + opsi/blok dalam bahasa yang sama):
     // Jangan pernah menerjemahkan kalimat berlubang lalu mengembalikan teks mentah sebagai jawaban!
-    if (blankTemplate && cleanChoices.length > 0) {
-      const sentenceTr = await fetchGoogleTranslateCandidates(
+    const clozeOptions = cleanChoices.length > 0 ? cleanChoices : cleanWordBank;
+    if (blankTemplate && clozeOptions.length > 0) {
+      const sentenceTr = await fetchOnlineCandidates(
         blankTemplate.replace(/___+/g, '...'),
         direction,
         controller.signal
       );
-      const choiceTrs = await Promise.all(
-        cleanChoices.slice(0, 6).map((ch) =>
-          fetchGoogleTranslateCandidates(ch, direction, controller.signal).then((r) => r[0] || '')
+      const optionTrs = await Promise.all(
+        clozeOptions.slice(0, 6).map((opt) =>
+          fetchOnlineCandidates(opt, direction, controller.signal).then((r) => r[0] || '')
         )
       );
       const lines = ['Lengkapi: ' + blankTemplate];
       if (sentenceTr[0]) lines.push('Arti kalimat: ' + sentenceTr[0]);
-      cleanChoices.slice(0, 6).forEach((ch, idx) => {
-        const tr = choiceTrs[idx] || '';
-        lines.push((idx + 1) + '. ' + ch + (tr && !looseEqual(tr, ch) ? ' (' + tr + ')' : ''));
+      clozeOptions.slice(0, 6).forEach((opt, idx) => {
+        const tr = optionTrs[idx] || '';
+        lines.push((idx + 1) + '. ' + opt + (tr && !looseEqual(tr, opt) ? ' (' + tr + ')' : ''));
       });
       return {
         ok: true,
@@ -1763,7 +1791,7 @@ async function queryPublicTranslationFallback(payload) {
           confidenceLevel: 'low',
           storyHintSummary: lines.join('\\n'),
           grammarNote:
-            'Soal Lengkapi Kalimat pilihan membutuhkan analisis konteks Gemini AI (server AI sedang timeout/tidak terjangkau). Arti kalimat & tiap opsi ditampilkan di atas.',
+            'Soal Lengkapi Kalimat ini membutuhkan analisis konteks Gemini AI (server AI sedang tidak terjangkau). Arti kalimat & tiap opsi ditampilkan di atas.',
           source: 'Terjemahan Daring',
         },
       };
@@ -2006,47 +2034,75 @@ async function queryGeminiServer(endpoint, payload) {
       ? payload.blankTemplate.trim()
       : undefined;
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 20000);
+  const requestBody = JSON.stringify({
+    prompt: payload.prompt,
+    direction: payload.direction,
+    challengeType: payload.challengeType || 'translate_text',
+    choices: cleanChoices.length > 0 ? cleanChoices : undefined,
+    wordBank: cleanWordBank.length > 0 ? cleanWordBank : undefined,
+    blankTemplate,
+    leftColumn: cleanLeft.length > 0 ? cleanLeft : undefined,
+    rightColumn: cleanRight.length > 0 ? cleanRight : undefined,
+    storyContext: cleanStoryContext.length > 0 ? cleanStoryContext : undefined,
+    rejectedAnswers: cleanRejected.length > 0 ? cleanRejected : undefined,
+    retryAttempt: retryAttempt > 0 ? retryAttempt : undefined,
+    domSummary,
+  });
+
+  async function runGeminiAttempt(timeoutMs) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        redirect: 'manual',
+        signal: controller.signal,
+        body: requestBody,
+      });
+
+      // Hindari error CORS saat URL preview AI Studio mengarahkan ke halaman login (302)
+      if (resp.type === 'opaqueredirect' || (resp.status >= 300 && resp.status < 400)) {
+        return { ok: false, aiStatus: 'auth_redirect', httpStatus: resp.status || 302, retryable: false };
+      }
+
+      const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+      if (!resp.ok || !contentType.includes('application/json')) {
+        const statusLabel = resp.status === 429 ? 'quota_exceeded' : 'http_error';
+        const isTransient = resp.status === 0 || resp.status >= 500 || (resp.ok && !contentType.includes('application/json'));
+        return { ok: false, aiStatus: statusLabel, httpStatus: resp.status || 500, retryable: isTransient };
+      }
+
+      const json = await resp.json();
+      if (!json || typeof json.primaryAnswer !== 'string' || !json.primaryAnswer.trim()) {
+        return { ok: false, aiStatus: 'http_error', httpStatus: resp.status || 502, retryable: true };
+      }
+      return { ok: true, json };
+    } catch (err) {
+      const isAbort = err && err.name === 'AbortError';
+      return {
+        ok: false,
+        aiStatus: isAbort ? 'timeout' : 'network_error',
+        httpStatus: 0,
+        retryable: !isAbort,
+      };
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  }
+
+  let attempt = await runGeminiAttempt(20000);
+  if (!attempt.ok && attempt.retryable) {
+    await new Promise((r) => setTimeout(r, 450));
+    attempt = await runGeminiAttempt(16000);
+  }
+  if (!attempt.ok) {
+    return { result: null, aiStatus: attempt.aiStatus, httpStatus: attempt.httpStatus };
+  }
 
   try {
-    const resp = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      redirect: 'manual',
-      signal: controller.signal,
-      body: JSON.stringify({
-        prompt: payload.prompt,
-        direction: payload.direction,
-        challengeType: payload.challengeType || 'translate_text',
-        choices: cleanChoices.length > 0 ? cleanChoices : undefined,
-        wordBank: cleanWordBank.length > 0 ? cleanWordBank : undefined,
-        blankTemplate,
-        leftColumn: cleanLeft.length > 0 ? cleanLeft : undefined,
-        rightColumn: cleanRight.length > 0 ? cleanRight : undefined,
-        storyContext: cleanStoryContext.length > 0 ? cleanStoryContext : undefined,
-        rejectedAnswers: cleanRejected.length > 0 ? cleanRejected : undefined,
-        retryAttempt: retryAttempt > 0 ? retryAttempt : undefined,
-        domSummary,
-      }),
-    });
-
-    // Hindari error CORS saat URL preview AI Studio mengarahkan ke halaman login (302)
-    if (resp.type === 'opaqueredirect' || (resp.status >= 300 && resp.status < 400)) {
-      return { result: null, aiStatus: 'auth_redirect', httpStatus: resp.status || 302 };
-    }
-
-    const contentType = (resp.headers.get('content-type') || '').toLowerCase();
-    if (!resp.ok || !contentType.includes('application/json')) {
-      const statusLabel = resp.status === 429 ? 'quota_exceeded' : 'http_error';
-      return { result: null, aiStatus: statusLabel, httpStatus: resp.status || 500 };
-    }
-
-    const json = await resp.json();
-    if (!json || typeof json.primaryAnswer !== 'string' || !json.primaryAnswer.trim()) {
-      return { result: null, aiStatus: 'http_error', httpStatus: resp.status || 502 };
-    }
+    const json = attempt.json;
 
     let primaryAnswer = json.primaryAnswer.trim();
     let choiceIndex = typeof json.choiceIndex === 'number' ? json.choiceIndex : undefined;
@@ -2064,6 +2120,9 @@ async function queryGeminiServer(endpoint, payload) {
     if (blankTemplate && cleanChoices.length === 0) {
       if (serverBlankCount >= 2 && blankParts && blankParts.length === serverBlankCount) {
         primaryAnswer = formatMultiBlankDisplay(blankParts);
+        fullSentence = fullSentence || fillBlankTemplate(blankTemplate, blankParts);
+      } else if (serverBlankCount === 1 && blankParts && blankParts.length === 1) {
+        primaryAnswer = blankParts[0];
         fullSentence = fullSentence || fillBlankTemplate(blankTemplate, blankParts);
       } else if (!blankParts || blankParts.length === 0) {
         const extracted =
@@ -2222,8 +2281,6 @@ async function queryGeminiServer(endpoint, payload) {
   } catch (err) {
     const isAbort = err && err.name === 'AbortError';
     return { result: null, aiStatus: isAbort ? 'timeout' : 'network_error', httpStatus: 0 };
-  } finally {
-    clearTimeout(timeoutId);
   }
 }
 
@@ -4121,6 +4178,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
     isResizing: false,
     wordBankSnapshot: { key: '', tiles: [] },
     gapFillSnapshot: { key: '', template: '' },
+    tapCompleteSnapshot: { key: '', template: '' },
     challengeSession: {
       key: '',
       dislikeCount: 0,
@@ -4129,6 +4187,8 @@ function buildContentJs(defaultApiEndpoint: string): string {
       gaveUp: false,
       reevaluating: false,
       userCorrectAnswer: '',
+      correctionDraft: '',
+      correctionEpoch: 0,
       lastUserAnswer: '',
       duolingoOfficialAnswer: '',
       duolingoVerdict: '',
@@ -4193,6 +4253,8 @@ function buildContentJs(defaultApiEndpoint: string): string {
         gaveUp: false,
         reevaluating: false,
         userCorrectAnswer: '',
+        correctionDraft: '',
+        correctionEpoch: 0,
         lastUserAnswer: '',
         duolingoOfficialAnswer: '',
         duolingoVerdict: '',
@@ -4684,6 +4746,45 @@ function buildContentJs(defaultApiEndpoint: string): string {
           }
           return inputs.join(' ').slice(0, 360);
         }
+        // Soal challenge-tapComplete (blok kata di dalam kalimat berlubang)
+        const wordBankBox = root.querySelector('[data-test="word-bank"]');
+        const placedTokens = Array.from(
+          root.querySelectorAll('[data-test$="-challenge-tap-token"], [data-test="challenge-tap-token"]')
+        ).filter((btn) => {
+          if (btn.closest('#' + HOST_ID)) return false;
+          if (wordBankBox && wordBankBox.contains(btn)) return false;
+          if (btn.getAttribute('aria-disabled') === 'true') return false;
+          const r = btn.getBoundingClientRect ? btn.getBoundingClientRect() : null;
+          return r && r.width > 0 && r.height > 0;
+        });
+        if (placedTokens.length > 0) {
+          const orderedParts = placedTokens
+            .map((btn) => {
+              const r = btn.getBoundingClientRect();
+              const textNode = btn.querySelector('[data-test="challenge-tap-token-text"]');
+              const raw = textNode ? textNode.textContent : btn.textContent;
+              return {
+                text: window.JuniorsHintsDict.cleanChoiceText(raw || ''),
+                top: Math.round(r.top / 16),
+                left: r.left,
+              };
+            })
+            .filter((item) => Boolean(item.text))
+            .sort((a, b) => a.top - b.top || a.left - b.left)
+            .map((item) => item.text);
+          if (orderedParts.length > 0) {
+            if (detected.blankTemplate) {
+              const bCount = window.JuniorsHintsDict.countTemplateBlanks(detected.blankTemplate);
+              if (orderedParts.length === bCount) {
+                return window.JuniorsHintsDict.fillBlankTemplate(
+                  detected.blankTemplate,
+                  orderedParts
+                ).slice(0, 360);
+              }
+            }
+            return orderedParts.join(' · ').slice(0, 360);
+          }
+        }
       }
 
       if (detected.type === 'word_bank') {
@@ -4802,24 +4903,83 @@ function buildContentJs(defaultApiEndpoint: string): string {
     return '';
   }
 
-  function evaluatePassiveShadowOutcome(activeData, verifiedAnswer) {
-    const normVerified = window.JuniorsHintsDict.normalize(verifiedAnswer || '');
-    const normSuggested = window.JuniorsHintsDict.normalize(
-      (activeData && (activeData.answer || activeData.storyHintSummary)) || ''
-    );
-    const normFull = window.JuniorsHintsDict.normalize(
-      (activeData && activeData.fullSentence) || ''
-    );
-    if (!normSuggested && !normFull) {
+  function evaluatePassiveShadowOutcome(activeData, verifiedAnswer, evalCtx) {
+    const ctx = evalCtx || {};
+    const dict = window.JuniorsHintsDict;
+    const normVerified = dict.normalize(verifiedAnswer || '');
+    const rawSuggested = String(
+      (activeData && (activeData.answer || activeData.storyHintSummary)) ||
+        ctx.fallbackSuggested ||
+        ''
+    ).trim();
+    const normSuggested = dict.normalize(rawSuggested);
+    const normFull = dict.normalize((activeData && activeData.fullSentence) || '');
+    const blankTpl = String(
+      (activeData && activeData.blankTemplate) || ctx.fallbackBlankTemplate || ''
+    ).trim();
+    const blankParts = Array.isArray(activeData && activeData.blankParts)
+      ? activeData.blankParts.filter(Boolean)
+      : [];
+
+    if (!normSuggested && !normFull && blankParts.length === 0) {
       return 'eval_missed';
     }
+
+    // Kumpulkan semua representasi setara dari saran ekstensi (kata isian tunggal, multi-isian, maupun kalimat lengkap)
+    const suggestedForms = new Set();
+    if (normSuggested) suggestedForms.add(normSuggested);
+    if (normFull) suggestedForms.add(normFull);
+    if (blankParts.length > 0) {
+      suggestedForms.add(dict.normalize(blankParts.join(' ')));
+      suggestedForms.add(dict.normalize(dict.formatMultiBlankDisplay(blankParts)));
+      if (blankTpl) {
+        suggestedForms.add(dict.normalize(dict.fillBlankTemplate(blankTpl, blankParts)));
+      }
+    }
+    if (blankTpl && rawSuggested) {
+      const bCount = dict.countTemplateBlanks(blankTpl);
+      if (bCount === 1) {
+        suggestedForms.add(dict.normalize(dict.fillBlankTemplate(blankTpl, [rawSuggested])));
+      }
+      const extFromSugg = dict.extractMissingBlankParts(rawSuggested, blankTpl);
+      if (extFromSugg && extFromSugg.copyText) {
+        suggestedForms.add(dict.normalize(extFromSugg.copyText));
+        suggestedForms.add(dict.normalize(extFromSugg.filledSentence));
+      }
+    }
+
+    function matchesAnySuggestedForm(candidateText) {
+      const normCand = dict.normalize(candidateText || '');
+      if (!normCand) return false;
+      if (suggestedForms.has(normCand)) return true;
+      if (blankTpl) {
+        const bCount = dict.countTemplateBlanks(blankTpl);
+        if (bCount === 1) {
+          const filledCand = dict.normalize(dict.fillBlankTemplate(blankTpl, [candidateText]));
+          if (filledCand && suggestedForms.has(filledCand)) return true;
+        }
+        const extCand = dict.extractMissingBlankParts(candidateText, blankTpl);
+        if (extCand) {
+          if (extCand.copyText && suggestedForms.has(dict.normalize(extCand.copyText))) return true;
+          if (extCand.filledSentence && suggestedForms.has(dict.normalize(extCand.filledSentence))) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    // Aturan utama: jika Duolingo menyatakan BENAR (verdict === 'correct') dan jawaban yang dikirim pengguna
+    // cocok dengan saran ekstensi, maka saran ekstensi TERBUKTI DITERIMA Duolingo — meskipun banner hijau
+    // menampilkan "Another correct solution" atau "Meaning: <terjemahan>"!
+    if (ctx.verdict === 'correct' && ctx.userSubmittedAnswer && matchesAnySuggestedForm(ctx.userSubmittedAnswer)) {
+      return 'eval_match';
+    }
+
     if (!normVerified) {
       return 'learned_only';
     }
-    if (
-      (normSuggested && normSuggested === normVerified) ||
-      (normFull && normFull === normVerified)
-    ) {
+    if (matchesAnySuggestedForm(verifiedAnswer)) {
       return 'eval_match';
     }
     return 'eval_mismatch';
@@ -4860,11 +5020,27 @@ function buildContentJs(defaultApiEndpoint: string): string {
       session.duolingoOfficialAnswer = verifiedAnswer;
     }
 
+    const matchIdx = state.feedbackLogs.findIndex((rec) => {
+      const recKey = makeFeedbackKey({
+        type: rec.challengeType,
+        promptText: rec.promptText,
+        leftColumn: rec.leftColumn,
+      });
+      return recKey === fbKey;
+    });
+    const existingLog = matchIdx !== -1 ? state.feedbackLogs[matchIdx] : null;
+
     const isCollapsedOrHidden = Boolean(state.popupCollapsed || !state.enabled);
     const captureMode = isCollapsedOrHidden ? 'passive_collapsed' : 'passive_expanded';
-    const passiveOutcome = verifiedAnswer
-      ? evaluatePassiveShadowOutcome(activeData, verifiedAnswer)
-      : '';
+    const passiveOutcome =
+      verifiedAnswer || (verdict === 'correct' && userSubmittedAnswer)
+        ? evaluatePassiveShadowOutcome(activeData, verifiedAnswer, {
+            verdict,
+            userSubmittedAnswer,
+            fallbackSuggested: existingLog ? existingLog.suggestedAnswer : '',
+            fallbackBlankTemplate: existingLog ? existingLog.blankTemplate : '',
+          })
+        : '';
     const suggestedAnswer = String(
       activeData.answer || activeData.storyHintSummary || ''
     ).trim();
@@ -4890,34 +5066,39 @@ function buildContentJs(defaultApiEndpoint: string): string {
     }
 
     // 2. Pelajari jawaban benar terverifikasi dari Duolingo (termasuk saat popup terlipat/collapsed!)
-    // Pastikan soal fill_blank selalu menyimpan KALIMAT LENGKAP (bukan 1 kata isian saja) dan gapFill tidak mencemari Auto-Learn.
+    // Pastikan soal fill_blank selalu menyimpan KALIMAT LENGKAP (bukan 1 kata isian saja) dan gapFill / tapComplete tidak mencemari Auto-Learn.
     let learnedToDictionary = false;
     const isGapFillChallenge =
       activeData.type === 'multiple_choice' && Boolean(activeData.blankTemplate);
+    const isTapCompleteChallenge =
+      Boolean(activeData.isTapComplete) ||
+      (activeData.type === 'fill_blank' && !activeData.isTextInput && Boolean(activeData.blankTemplate));
     const canLearnType =
       activeData.type !== 'match_pairs' &&
       activeData.type !== 'listen_match' &&
       activeData.type !== 'story_mode' &&
       activeData.type !== 'story_line' &&
       activeData.type !== 'speaking_hint' &&
-      !isGapFillChallenge;
+      !isGapFillChallenge &&
+      !isTapCompleteChallenge;
     let learnAnswerCandidate = verifiedAnswer;
+    const effectiveTpl = activeData.blankTemplate || (existingLog && existingLog.blankTemplate) || '';
     if (
       activeData.type === 'fill_blank' &&
-      activeData.blankTemplate &&
+      effectiveTpl &&
       verifiedAnswer &&
-      !/^_[^_\\s]+_/.test(activeData.blankTemplate)
+      !/^_[^_\\s]+_/.test(effectiveTpl)
     ) {
-      const cleanBlankCount = window.JuniorsHintsDict.countTemplateBlanks(activeData.blankTemplate);
+      const cleanBlankCount = window.JuniorsHintsDict.countTemplateBlanks(effectiveTpl);
       const verWords = String(verifiedAnswer).trim().split(/\\s+/).filter(Boolean).length;
-      const tplFixedWords = String(activeData.blankTemplate)
+      const tplFixedWords = String(effectiveTpl)
         .replace(/___+/g, '')
         .trim()
         .split(/\\s+/)
         .filter(Boolean).length;
       if (cleanBlankCount === 1 && tplFixedWords >= 1 && verWords <= Math.max(2, tplFixedWords)) {
         learnAnswerCandidate = window.JuniorsHintsDict.fillBlankTemplate(
-          activeData.blankTemplate,
+          effectiveTpl,
           [verifiedAnswer]
         );
       }
@@ -4945,19 +5126,12 @@ function buildContentJs(defaultApiEndpoint: string): string {
     }
 
     // 3. Simpan pelajaran & hasil evaluasi mandiri ke log analisis (termasuk saat collapsed atau lokal belum tahu)
-    if (verifiedAnswer) {
-      const matchIdx = state.feedbackLogs.findIndex((rec) => {
-        const recKey = makeFeedbackKey({
-          type: rec.challengeType,
-          promptText: rec.promptText,
-          leftColumn: rec.leftColumn,
-        });
-        return recKey === fbKey;
-      });
+    if (verifiedAnswer || (verdict === 'correct' && userSubmittedAnswer)) {
+      const recordedOfficial = verifiedAnswer || userSubmittedAnswer;
       if (matchIdx !== -1) {
         const updated = Object.assign({}, state.feedbackLogs[matchIdx], {
           duolingoVerdict: verdict,
-          duolingoOfficialAnswer: verifiedAnswer,
+          duolingoOfficialAnswer: recordedOfficial,
           ...(userSubmittedAnswer ? { userSubmittedAnswer } : {}),
           ...(passiveOutcome ? { passiveOutcome } : {}),
           learnedToDictionary: Boolean(
@@ -4985,7 +5159,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
           passiveOutcome: passiveOutcome || 'learned_only',
           learnedToDictionary,
           duolingoVerdict: verdict,
-          duolingoOfficialAnswer: verifiedAnswer,
+          duolingoOfficialAnswer: recordedOfficial,
           userSubmittedAnswer,
           aiStatus: passiveAiStatus,
         });
@@ -5099,6 +5273,9 @@ function buildContentJs(defaultApiEndpoint: string): string {
     }
 
     session.userCorrectAnswer = cleanCorrect;
+    session.correctionDraft = '';
+    session.correctionEpoch = (session.correctionEpoch || 0) + 1;
+    session.reevaluating = false;
     session.showCorrectionBox = false;
 
     renderPopup(data, {
@@ -5416,6 +5593,10 @@ function buildContentJs(defaultApiEndpoint: string): string {
     });
     if (inputs.length === 0) return '';
 
+    const hasAnyEditableInput = inputs.some(
+      (inp) => !inp.disabled && !inp.readOnly && inp.getAttribute('aria-disabled') !== 'true'
+    );
+
     function buildTemplateFromNode(node) {
       let out = '';
       node.childNodes.forEach((child) => {
@@ -5429,11 +5610,13 @@ function buildContentJs(defaultApiEndpoint: string): string {
           if (promptEl && (child === promptEl || child.contains(promptEl))) return;
           if (headerEl && (child === headerEl || child.contains(headerEl))) return;
           if (tag === 'INPUT') {
+            // Hanya anggap input disabled sebagai teks terkunci jika masih ada input aktif lain (mis. Story multi-tahap).
+            // Saat seluruh input terkunci setelah klik Check Duolingo, tetap pertahankan '___' agar template tidak hilang!
+            const isLocked =
+              hasAnyEditableInput &&
+              (child.disabled || child.readOnly || child.getAttribute('aria-disabled') === 'true');
             const lockedVal =
-              (child.disabled || child.readOnly || child.getAttribute('aria-disabled') === 'true') &&
-              typeof child.value === 'string'
-                ? child.value.trim()
-                : '';
+              isLocked && typeof child.value === 'string' ? child.value.trim() : '';
             out += lockedVal ? ' ' + lockedVal + ' ' : ' ___ ';
             return;
           }
@@ -5474,6 +5657,25 @@ function buildContentJs(defaultApiEndpoint: string): string {
     return '';
   }
 
+  function hasHiddenOptionSizingSpans(node, optionNormSet) {
+    if (!node || !node.querySelectorAll || !optionNormSet || optionNormSet.size === 0) return false;
+    const spans = node.querySelectorAll('span, div');
+    let hiddenMatches = 0;
+    for (let i = 0; i < spans.length; i++) {
+      const sp = spans[i];
+      if (sp.children.length > 0) continue;
+      const txt = String(sp.textContent || '').trim();
+      if (!txt) continue;
+      if (
+        (sp.getAttribute('aria-hidden') === 'true' || isNodeTextVisiblyHidden(sp)) &&
+        optionNormSet.has(window.JuniorsHintsDict.normalize(txt))
+      ) {
+        hiddenMatches += 1;
+      }
+    }
+    return hiddenMatches >= 1;
+  }
+
   function extractGapFillBlankTemplate(root, promptEl, choices) {
     if (!root || !promptEl) return '';
     const normChoices = new Set(
@@ -5483,7 +5685,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
     );
     const choiceSig = (Array.isArray(choices) ? choices : []).join('|');
 
-    function walkGapNode(node) {
+    function walkGapNode(node, singleFallbackSlotEl) {
       let out = '';
       node.childNodes.forEach((child) => {
         if (child.nodeType === 3) {
@@ -5499,7 +5701,6 @@ function buildContentJs(defaultApiEndpoint: string): string {
           const dt = (child.getAttribute('data-test') || '').toLowerCase();
           const aria = (child.getAttribute('aria-label') || '').toLowerCase();
           const visTxt = collectVisibleText(child).trim();
-          const rawTxt = String(child.textContent || '').trim();
           const cs =
             typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
               ? window.getComputedStyle(child)
@@ -5508,37 +5709,73 @@ function buildContentJs(defaultApiEndpoint: string): string {
           const hasUnderlineBorder =
             borderBottomWidth >= 1.5 && cs && cs.borderBottomStyle !== 'none';
           const rect = child.getBoundingClientRect ? child.getBoundingClientRect() : null;
-          const looksEmptySlot =
-            (dt.includes('blank') ||
-              dt.includes('gap') ||
-              aria.includes('blank') ||
-              (hasUnderlineBorder && !rawTxt && rect && rect.width >= 18) ||
-              (!rawTxt && rect && rect.width >= 24 && rect.height >= 10 && child.children.length <= 2));
+          const hasHiddenChoiceMirrors = !visTxt && hasHiddenOptionSizingSpans(child, normChoices);
+          const looksExplicitEmptySlot =
+            dt.includes('blank') ||
+            dt.includes('gap') ||
+            aria.includes('blank') ||
+            hasHiddenChoiceMirrors ||
+            (hasUnderlineBorder && !visTxt && (!rect || rect.width >= 18)) ||
+            Boolean(singleFallbackSlotEl && child === singleFallbackSlotEl);
           const looksFilledChoiceSlot =
             Boolean(visTxt) &&
             normChoices.has(window.JuniorsHintsDict.normalize(visTxt)) &&
             (dt.includes('blank') ||
               dt.includes('gap') ||
               hasUnderlineBorder ||
+              hasHiddenOptionSizingSpans(child, normChoices) ||
               child.querySelector('[data-test*="challenge-tap-token"]'));
-          if (looksEmptySlot || looksFilledChoiceSlot) {
+          if (looksExplicitEmptySlot || looksFilledChoiceSlot) {
             out += ' ___ ';
             return;
           }
+          if (!visTxt && child.children.length === 0) {
+            if (rect && rect.width >= 2) out += ' ';
+            return;
+          }
           if (isNodeTextVisiblyHidden(child)) return;
-          out += walkGapNode(child);
+          out += walkGapNode(child, singleFallbackSlotEl);
         }
       });
       return out;
     }
 
-    let tpl = walkGapNode(promptEl)
+    let tpl = walkGapNode(promptEl, null)
       .replace(/\\s+([.,!?;:])/g, '$1')
       .replace(/\\s{2,}/g, ' ')
       .trim();
 
+    // Fallback aman: hanya pakai kotak kosong tanpa garis bawah jika di dalam promptEl ada TEPAT 1 kotak kandidat
+    // (mencegah spacer layout menghasilkan 3 lubang palsu seperti "We ___ clean ___ day ___.")
     if (!/___+/.test(tpl)) {
-      const rawBubble = String(promptEl.textContent || '');
+      const emptyBoxCandidates = [];
+      const walkEmptyBoxes = (node) => {
+        node.childNodes.forEach((child) => {
+          if (child.nodeType !== 1) return;
+          const tag = child.tagName ? child.tagName.toUpperCase() : '';
+          if (tag === 'STYLE' || tag === 'SCRIPT' || tag === 'SVG' || tag === 'AUDIO' || tag === 'IMG' || tag === 'BUTTON') {
+            return;
+          }
+          const visTxt = collectVisibleText(child).trim();
+          const rect = child.getBoundingClientRect ? child.getBoundingClientRect() : null;
+          if (!visTxt && rect && rect.width >= 28 && rect.height >= 12 && rect.height <= 56 && child.children.length <= 2) {
+            emptyBoxCandidates.push(child);
+            return;
+          }
+          walkEmptyBoxes(child);
+        });
+      };
+      walkEmptyBoxes(promptEl);
+      if (emptyBoxCandidates.length === 1) {
+        tpl = walkGapNode(promptEl, emptyBoxCandidates[0])
+          .replace(/\\s+([.,!?;:])/g, '$1')
+          .replace(/\\s{2,}/g, ' ')
+          .trim();
+      }
+    }
+
+    if (!/___+/.test(tpl)) {
+      const rawBubble = collectVisibleText(promptEl);
       if (/\\s{2,}/.test(rawBubble)) {
         tpl = rawBubble
           .replace(/\\s{2,}/g, ' ___ ')
@@ -5565,7 +5802,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
       state.gapFillSnapshot.key === choiceSig &&
       state.gapFillSnapshot.template
     ) {
-      const normCurrent = window.JuniorsHintsDict.normalize(promptEl.textContent || '');
+      const normCurrent = window.JuniorsHintsDict.normalize(collectVisibleText(promptEl) || promptEl.textContent || '');
       const skeletonWords = window.JuniorsHintsDict.normalize(
         state.gapFillSnapshot.template.replace(/___+/g, '')
       )
@@ -5575,6 +5812,111 @@ function buildContentJs(defaultApiEndpoint: string): string {
       if (skeletonWords.length > 0 && hits >= Math.ceil(skeletonWords.length * 0.6)) {
         return state.gapFillSnapshot.template;
       }
+    }
+    return '';
+  }
+
+  function extractTapCompleteBlankTemplate(root, promptEl, headerEl, wordBank) {
+    if (!root) return '';
+    const wordBankBox = root.querySelector('[data-test="word-bank"]');
+    const normTiles = new Set(
+      (Array.isArray(wordBank) ? wordBank : [])
+        .map((w) => window.JuniorsHintsDict.normalize(w))
+        .filter(Boolean)
+    );
+    const tileSig = (Array.isArray(wordBank) ? [...wordBank].sort() : []).join('|');
+
+    const candidateRoot =
+      promptEl ||
+      root.querySelector('[data-test="challenge-tapComplete"] [dir], [data-test="hint-sentence"]') ||
+      root;
+
+    function isTapCompleteSlot(el) {
+      if (!el || el.nodeType !== 1) return false;
+      const dt = (el.getAttribute('data-test') || '').toLowerCase();
+      const aria = (el.getAttribute('aria-label') || '').toLowerCase();
+      if (dt.includes('word-bank')) return false;
+      if (dt.includes('challenge-tap-token')) {
+        return !(wordBankBox && wordBankBox.contains(el));
+      }
+      if (dt.includes('blank') || dt.includes('gap') || aria.includes('blank')) return true;
+      const visTxt = collectVisibleText(el).trim();
+      if (!visTxt && hasHiddenOptionSizingSpans(el, normTiles)) return true;
+      // Cek elemen pembungkus kecil yang hanya berisi token tersembunyi (seperti "did" + "didn't" + "not" bertumpuk untuk lebar slot)
+      const directLeafTexts = Array.from(el.querySelectorAll('span, button, div'))
+        .filter((n) => n.children.length === 0)
+        .map((n) => String(n.textContent || '').trim())
+        .filter(Boolean);
+      if (
+        directLeafTexts.length >= 2 &&
+        directLeafTexts.length <= 6 &&
+        directLeafTexts.every((t) => normTiles.has(window.JuniorsHintsDict.normalize(t)))
+      ) {
+        return true;
+      }
+      const cs =
+        typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
+          ? window.getComputedStyle(el)
+          : null;
+      const borderBottomWidth = cs ? parseFloat(cs.borderBottomWidth || '0') : 0;
+      const hasUnderline = borderBottomWidth >= 1.5 && cs && cs.borderBottomStyle !== 'none';
+      const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+      if (hasUnderline && !visTxt && (!rect || rect.width >= 18)) return true;
+      return false;
+    }
+
+    function walkTapNode(node) {
+      let out = '';
+      node.childNodes.forEach((child) => {
+        if (child.nodeType === 3) {
+          out += child.textContent || '';
+        } else if (child.nodeType === 1) {
+          if (child.closest && child.closest('#' + HOST_ID)) return;
+          if (wordBankBox && (child === wordBankBox || wordBankBox.contains(child))) return;
+          if (headerEl && (child === headerEl || child.contains(headerEl))) return;
+          const tag = child.tagName ? child.tagName.toUpperCase() : '';
+          if (tag === 'STYLE' || tag === 'SCRIPT' || tag === 'SVG' || tag === 'AUDIO' || tag === 'IMG') {
+            return;
+          }
+          if (tag === 'BUTTON') {
+            const dtBtn = (child.getAttribute('data-test') || '').toLowerCase();
+            if (isAudioOrIconButton(child) || isFooterControlButton(child)) return;
+            if (dtBtn.includes('tap-token')) {
+              out += ' ___ ';
+              return;
+            }
+          }
+          if (isTapCompleteSlot(child)) {
+            out += ' ___ ';
+            return;
+          }
+          if (child.getAttribute('aria-hidden') === 'true' || isNodeTextVisiblyHidden(child)) {
+            return;
+          }
+          out += walkTapNode(child);
+        }
+      });
+      return out;
+    }
+
+    let tpl = walkTapNode(candidateRoot)
+      .replace(/\\s+([.,!?;:])/g, '$1')
+      .replace(/(?:___\\s*){2,}/g, '___ ')
+      .replace(/\\s{2,}/g, ' ')
+      .trim();
+
+    const withoutBlanks = tpl.replace(/___+/g, '').replace(/[.,!?;:()\\s]/g, '').trim();
+    if (/___+/.test(tpl) && withoutBlanks.length >= 2) {
+      state.tapCompleteSnapshot = { key: tileSig, template: tpl };
+      return tpl;
+    }
+
+    if (
+      state.tapCompleteSnapshot &&
+      state.tapCompleteSnapshot.key === tileSig &&
+      state.tapCompleteSnapshot.template
+    ) {
+      return state.tapCompleteSnapshot.template;
     }
     return '';
   }
@@ -6934,7 +7276,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
     const promptEl = findIsolatedPromptElement(root);
     const quotedFromHeader = window.JuniorsHintsDict.extractQuotedPromptFromInstruction(instructionText);
     const rawBubblePrompt = promptEl ? promptEl.textContent.trim() : '';
-    const promptText = rawBubblePrompt || quotedFromHeader || '';
+    let promptText = rawBubblePrompt || quotedFromHeader || '';
     const promptLangNode =
       promptEl && rawBubblePrompt ? promptEl.closest('[lang]') : null;
     const promptLangAttr =
@@ -6952,6 +7294,15 @@ function buildContentJs(defaultApiEndpoint: string): string {
     const wordBankLangAttr = findLangInElements(outerTapButtons.map((b) => b.el));
 
     const inputBlankTemplate = extractBlankTemplate(root, promptEl, headerEl);
+    const isTapComplete =
+      testAttr.includes('tapcomplete') ||
+      (!isTextInput &&
+        choices.length === 0 &&
+        rawWordBank.length >= 2 &&
+        /fill in the blank|riempi gli spazi|riempi lo spazio|lengkapi kalimat/i.test(instructionText));
+    const tapCompleteTemplate = isTapComplete
+      ? extractTapCompleteBlankTemplate(root, promptEl, headerEl, rawWordBank)
+      : '';
     const isGapFillChoice =
       choices.length >= 2 &&
       (testAttr.includes('gapfill') ||
@@ -6959,7 +7310,10 @@ function buildContentJs(defaultApiEndpoint: string): string {
     const gapFillTemplate = isGapFillChoice
       ? extractGapFillBlankTemplate(root, promptEl, choices)
       : '';
-    const blankTemplate = inputBlankTemplate || gapFillTemplate;
+    const blankTemplate = inputBlankTemplate || tapCompleteTemplate || gapFillTemplate;
+    if (!promptText && (tapCompleteTemplate || gapFillTemplate)) {
+      promptText = tapCompleteTemplate || gapFillTemplate;
+    }
 
     const isListenMatch =
       testAttr.includes('listenmatch') ||
@@ -6993,6 +7347,9 @@ function buildContentJs(defaultApiEndpoint: string): string {
     ) {
       type = 'multiple_choice';
       typeLabel = isGapFillChoice ? 'Lengkapi Kalimat · Pilihan' : 'Pilihan Ganda';
+    } else if (isTapComplete) {
+      type = 'fill_blank';
+      typeLabel = 'Lengkapi Kalimat · Blok Kata';
     } else if (
       blankTemplate ||
       testAttr.includes('complete') ||
@@ -7222,7 +7579,30 @@ function buildContentJs(defaultApiEndpoint: string): string {
       };
     }
 
-    // 3. Lengkapi Kalimat (fill_blank): tampilkan & salin HANYA kata yang hilang
+    // 3. Lengkapi Kalimat (fill_blank): tangani challenge-tapComplete (blok kata) & isian ketik terpisah
+    if (type === 'fill_blank' && isTapComplete) {
+      const cleanTapPrompt = tapCompleteTemplate || blankTemplate || promptText;
+      const stableTapBank = resolveStableWordBank(
+        'tc|' + resolvedDirection + '|' + cleanTapPrompt,
+        wordBank
+      );
+      return {
+        type,
+        typeLabel,
+        promptText: cleanTapPrompt,
+        blankTemplate: tapCompleteTemplate || blankTemplate || undefined,
+        resolvedDirection,
+        isTextInput: false,
+        isTapComplete: true,
+        answer: '',
+        note: 'Menganalisis kalimat berlubang & memilih blok kata yang tepat secara tata bahasa...',
+        exact: false,
+        source: 'Lengkapi Kalimat · Blok Kata',
+        choices,
+        wordBank: stableTapBank,
+      };
+    }
+
     if (type === 'fill_blank' && blankTemplate) {
       const solvedBlank = window.JuniorsHintsDict.lookupAll(
         promptText,
@@ -8125,6 +8505,15 @@ function buildContentJs(defaultApiEndpoint: string): string {
     }
     if (data.isTextInput && data.answer) return true;
     if (
+      data.type === 'fill_blank' &&
+      !data.isTextInput &&
+      ((Array.isArray(data.blankParts) && data.blankParts.length > 0) ||
+        (Array.isArray(data.wordOrder) && data.wordOrder.length > 0) ||
+        Boolean(data.answer))
+    ) {
+      return true;
+    }
+    if (
       data.type === 'word_bank' &&
       ((Array.isArray(data.wordOrder) && data.wordOrder.length > 0) || Boolean(data.answer))
     ) {
@@ -8223,10 +8612,12 @@ function buildContentJs(defaultApiEndpoint: string): string {
         : { ok: false, message: 'Gagal mengetik otomatis — gunakan Salin.' };
     }
 
-    // 2. Soal Susun Blok Kata (Word Bank & Story tap tokens)
-    if (data.type === 'word_bank') {
+    // 2. Soal Susun Blok Kata (Word Bank, Story tap tokens, & challenge-tapComplete)
+    if (data.type === 'word_bank' || (data.type === 'fill_blank' && !data.isTextInput)) {
       const rawTargets =
-        Array.isArray(data.wordOrder) && data.wordOrder.length > 0
+        data.type === 'fill_blank' && Array.isArray(blankParts) && blankParts.length > 0
+          ? blankParts
+          : Array.isArray(data.wordOrder) && data.wordOrder.length > 0
           ? data.wordOrder
           : String(data.answer || '')
               .split(/\\s+/)
@@ -8489,7 +8880,11 @@ function buildContentJs(defaultApiEndpoint: string): string {
     if (!data) return;
     const fbKey = makeFeedbackKey(data);
     const session = ensureChallengeSession(fbKey);
-    if (session.gaveUp || session.reevaluating) return;
+    if (session.gaveUp) return;
+    if (session.reevaluating) {
+      session.reevaluating = false;
+      session.correctionEpoch = (session.correctionEpoch || 0) + 1;
+    }
     session.vote = 'like';
 
     // Auto-Learn Verified-Only: saat pengguna klik Like, simpan jawaban terverifikasi ke Auto-Learn
@@ -8541,12 +8936,6 @@ function buildContentJs(defaultApiEndpoint: string): string {
     session.vote = 'dislike';
     session.showCorrectionBox = true;
 
-    // Ambil screenshot situasi layar saat ini sebelum popup berubah ke mode loading
-    const shot = await captureDownscaledScreenshot();
-    const shotExtra = shot
-      ? { screenshotDataUrl: shot.dataUrl, screenshotMeta: shot.meta }
-      : {};
-
     // Hapus jawaban salah dari Auto-Learn agar tidak pernah terulang otomatis
     if (wrongAnswer) {
       removeLearnedEntry(data.promptText, wrongAnswer, data.resolvedDirection);
@@ -8556,47 +8945,85 @@ function buildContentJs(defaultApiEndpoint: string): string {
     aiCache.delete(makeCacheKey(data));
     state.wordBankSnapshot = { key: '', tiles: [] };
 
-    // 3x Dislike -> berhenti total dan akui keterbatasan secara jujur
+    // Jangan pernah memblokir UI menunggu screenshot! Ambil screenshot di latar belakang dan tempelkan ke log setelah selesai.
+    function attachScreenshotLater(logId) {
+      if (!logId || !state.captureScreenshotOnDislike) return;
+      captureDownscaledScreenshot().then((shot) => {
+        if (!shot) return;
+        const idx = state.feedbackLogs.findIndex((r) => r && r.id === logId);
+        if (idx === -1) return;
+        const patched = Object.assign({}, state.feedbackLogs[idx], {
+          screenshotDataUrl: shot.dataUrl,
+          screenshotMeta: shot.meta,
+        });
+        const nextLogs = pruneOldScreenshotsInLogs([
+          ...state.feedbackLogs.slice(0, idx),
+          patched,
+          ...state.feedbackLogs.slice(idx + 1),
+        ]);
+        state.feedbackLogs = nextLogs;
+        if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+          chrome.storage.local.set({ feedbackLogs: state.feedbackLogs });
+        }
+      });
+    }
+
+    // 3x Dislike -> berhenti total secara instan & tampilkan kotak koreksi manual
     if (session.dislikeCount >= MAX_DISLIKES) {
       session.gaveUp = true;
       session.reevaluating = false;
-      persistFeedbackData(data, 'dislike', MAX_DISLIKES, true, session.rejectedAnswers, shotExtra);
+      const savedGiveUp = persistFeedbackData(
+        data,
+        'dislike',
+        MAX_DISLIKES,
+        true,
+        session.rejectedAnswers
+      );
+      attachScreenshotLater(savedGiveUp && savedGiveUp.id);
       renderPopup(data, {
         gaveUp: true,
         dislikeCount: session.dislikeCount,
-        screenshotCaptured: Boolean(shot),
+        screenshotCaptured: Boolean(state.captureScreenshotOnDislike),
       });
       return;
     }
 
-    // Dislike ke-1 atau ke-2 -> simpan log diagnostik (+ screenshot) & evaluasi ulang halaman
+    // Dislike ke-1 atau ke-2 -> langsung buka kotak koreksi manual + tampilkan semua tombol tanpa delay (0ms),
+    // lalu jalankan evaluasi ulang AI & pengambilan screenshot secara paralel di latar belakang.
     const saved = persistFeedbackData(
       data,
       'dislike',
       session.dislikeCount,
       false,
-      session.rejectedAnswers,
-      shotExtra
+      session.rejectedAnswers
     );
+    attachScreenshotLater(saved && saved.id);
     session.reevaluating = true;
-    session.vote = null;
 
     const freshDetected = detectChallenge() || data;
     const mergedTarget = {
       ...freshDetected,
+      answer: data.answer || freshDetected.answer,
+      fullSentence: data.fullSentence || freshDetected.fullSentence,
+      blankParts: data.blankParts || freshDetected.blankParts,
+      wordOrder: data.wordOrder || freshDetected.wordOrder,
+      choiceIndex:
+        typeof data.choiceIndex === 'number' ? data.choiceIndex : freshDetected.choiceIndex,
       resolvedDirection:
         freshDetected.resolvedDirection || data.resolvedDirection || 'en-it',
     };
     const domSummary = buildDomSummaryText(saved.domSnapshot);
     const activeSig = state.lastSignature;
 
-    await triggerAiSolve(mergedTarget, activeSig, true, {
-      rejectedAnswers: [...session.rejectedAnswers],
-      retryAttempt: session.dislikeCount,
-      domSummary,
-      screenshotCaptured: Boolean(shot),
-    });
-    session.reevaluating = false;
+    try {
+      await triggerAiSolve(mergedTarget, activeSig, true, {
+        rejectedAnswers: [...session.rejectedAnswers],
+        retryAttempt: session.dislikeCount,
+        domSummary,
+      });
+    } finally {
+      session.reevaluating = false;
+    }
   }
 
   function renderPopup(data, options) {
@@ -9466,6 +9893,14 @@ function buildContentJs(defaultApiEndpoint: string): string {
     const correctionSlot = shadow.getElementById('pd-correction-slot');
     const actions = shadow.getElementById('pd-actions');
 
+    const prevCorrectInput = shadow.getElementById('pd-correct-input');
+    const wasCorrectInputFocused = Boolean(
+      prevCorrectInput && shadow.activeElement === prevCorrectInput
+    );
+    if (prevCorrectInput && typeof prevCorrectInput.value === 'string') {
+      session.correctionDraft = prevCorrectInput.value;
+    }
+
     function mountCorrectionUi(forceOpen) {
       if (!correctionSlot) return;
       correctionSlot.textContent = '';
@@ -9508,6 +9943,12 @@ function buildContentJs(defaultApiEndpoint: string): string {
       input.id = 'pd-correct-input';
       input.className = 'correct-input';
       input.placeholder = 'Ketik jawaban benar dari Duolingo...';
+      if (session.correctionDraft) {
+        input.value = session.correctionDraft;
+      }
+      input.addEventListener('input', () => {
+        session.correctionDraft = input.value;
+      });
       input.addEventListener('keydown', (ev) => {
         ev.stopPropagation();
         if (ev.key === 'Enter' && input.value.trim()) {
@@ -9528,6 +9969,15 @@ function buildContentJs(defaultApiEndpoint: string): string {
       row.appendChild(saveBtn);
       box.appendChild(row);
       correctionSlot.appendChild(box);
+      if (wasCorrectInputFocused) {
+        window.requestAnimationFrame(() => {
+          if (input.isConnected) {
+            input.focus();
+            const len = input.value.length;
+            try { input.setSelectionRange(len, len); } catch {}
+          }
+        });
+      }
     }
 
     if (isGaveUp) {
@@ -9678,13 +10128,18 @@ function buildContentJs(defaultApiEndpoint: string): string {
     }
 
     const hasDisplayedSuggestion = Boolean(data.answer || data.storyHintSummary);
-    if (!opts.loadingAi && hasDisplayedSuggestion && feedbackEl) {
+    const shouldShowFeedbackBar =
+      Boolean(feedbackEl) &&
+      (hasDisplayedSuggestion || session.showCorrectionBox || retryAttempt > 0 || Boolean(session.userCorrectAnswer));
+    if (shouldShowFeedbackBar) {
       feedbackEl.style.display = 'flex';
       const labelSpan = document.createElement('span');
       labelSpan.className = activeVote === 'like' ? 'feedback-label ok' : 'feedback-label';
       labelSpan.textContent =
         opts.feedbackMsg ||
-        (activeVote === 'like'
+        (opts.loadingAi && retryAttempt > 0
+          ? 'Mencari saran baru… (bisa isi koreksi di bawah)'
+          : activeVote === 'like'
           ? 'Ditandai benar · Tersimpan'
           : 'Jawaban tepat?');
 
@@ -9710,6 +10165,9 @@ function buildContentJs(defaultApiEndpoint: string): string {
         'Tidak suka — jawaban salah, evaluasi ulang'
       );
       dislikeBtn.setAttribute('aria-pressed', activeVote === 'dislike' ? 'true' : 'false');
+      if (session.reevaluating) {
+        dislikeBtn.style.opacity = '0.65';
+      }
       dislikeBtn.innerHTML =
         '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 14V2"/><path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"/></svg><span>Dislike</span>';
       dislikeBtn.addEventListener('click', () => handleDislikeFeedback(data));
@@ -9737,7 +10195,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
       mountCorrectionUi(false);
     }
 
-    if (!opts.loadingAi && canInsertAnswerForData(data)) {
+    if (canInsertAnswerForData(data)) {
       const fillBtn = document.createElement('button');
       fillBtn.type = 'button';
       fillBtn.id = 'pd-insert-answer';
@@ -9875,6 +10333,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
       return;
     }
 
+    const startCorrectionEpoch = session.correctionEpoch || 0;
     const rejectedAnswers =
       Array.isArray(opts.rejectedAnswers) && opts.rejectedAnswers.length > 0
         ? opts.rejectedAnswers
@@ -9897,6 +10356,14 @@ function buildContentJs(defaultApiEndpoint: string): string {
       retryAttempt,
       domSummary: opts.domSummary,
     });
+
+    // Jika pengguna sudah menyimpan koreksi manual selama AI sedang berpikir, abaikan respons AI yang terlambat!
+    if (
+      (session.correctionEpoch || 0) !== startCorrectionEpoch ||
+      (retryAttempt > 0 && Boolean(session.userCorrectAnswer))
+    ) {
+      return;
+    }
 
     // Pada Dislike ke-2 dalam mode Otomatis, jika masih gagal atau mengulang jawaban ditolak,
     // coba evaluasi ulang dengan arah bahasa alternatif sebagai langkah pemulihan.
@@ -9938,7 +10405,14 @@ function buildContentJs(defaultApiEndpoint: string): string {
       }
     }
 
-    if (state.lastSignature !== sig || session.gaveUp) return;
+    if (
+      state.lastSignature !== sig ||
+      session.gaveUp ||
+      (session.correctionEpoch || 0) !== startCorrectionEpoch ||
+      (retryAttempt > 0 && Boolean(session.userCorrectAnswer))
+    ) {
+      return;
+    }
 
     if (resp && resp.ok && resp.data) {
       const hasChoices =
@@ -9958,10 +10432,14 @@ function buildContentJs(defaultApiEndpoint: string): string {
       // banner Check Duolingo, tombol Like, atau koreksi pengguna agar tidak meracuni kamus.
       const isVerifiedAiHit =
         resp.data.source === 'Fallback AI' && resp.data.confidenceLevel !== 'low';
+      const isTapCompleteDetected =
+        Boolean(detected.isTapComplete) ||
+        (detected.type === 'fill_blank' && !detected.isTextInput && Boolean(detected.blankTemplate));
       if (
         state.autoLearn &&
         isVerifiedAiHit &&
         !isRejectedFinal &&
+        !isTapCompleteDetected &&
         detected.type !== 'speaking_hint' &&
         detected.type !== 'story_mode'
       ) {
@@ -10032,6 +10510,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
       const resolved = {
         answer: resp.data.primaryAnswer,
         choiceIndex: matchedChoiceIndex,
+        wordOrder: Array.isArray(resp.data.wordOrder) ? resp.data.wordOrder : undefined,
         blankParts: Array.isArray(resp.data.blankParts) ? resp.data.blankParts : undefined,
         fullSentence: typeof resp.data.fullSentence === 'string' ? resp.data.fullSentence : undefined,
         matchedPairs: Array.isArray(resp.data.matchedPairs) ? resp.data.matchedPairs : undefined,
@@ -10072,6 +10551,11 @@ function buildContentJs(defaultApiEndpoint: string): string {
   }
 
   async function scanAndRender() {
+    const checkBannerVisible = Boolean(
+      document.querySelector(
+        '[data-test="blame blame-correct"], [data-test*="blame-correct"], [data-test="blame blame-incorrect"], [data-test*="blame-incorrect"]'
+      )
+    );
     if (!state.enabled) {
       removeOverlay();
       if (state.autoLearn) {
@@ -10080,7 +10564,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
         scanDuolingoCheckBanner();
         const passiveDetected = detectChallenge();
         checkLessonCompletionAndFlush(passiveDetected);
-        if (passiveDetected) {
+        if (passiveDetected && !checkBannerVisible) {
           state.lastRenderedData = passiveDetected;
           captureCurrentUserAnswerSnapshot(passiveDetected);
         }
@@ -10091,6 +10575,10 @@ function buildContentJs(defaultApiEndpoint: string): string {
     }
     captureCurrentUserAnswerSnapshot();
     scanDuolingoCheckBanner();
+    // Saat banner hasil Check Duolingo masih tampil di layar, jangan timpa state soal aktif dengan pembacaan ulang DOM pasca-Check
+    if (checkBannerVisible && state.lastRenderedData) {
+      return;
+    }
     const detected = detectChallenge();
     checkLessonCompletionAndFlush(detected);
     if (detected) {

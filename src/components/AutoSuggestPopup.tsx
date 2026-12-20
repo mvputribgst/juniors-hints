@@ -1041,7 +1041,12 @@ export function AutoSuggestPopup({
                     {onDislike && (
                       <button
                         type="button"
-                        onClick={onDislike}
+                        onClick={() => {
+                          if (onSubmitCorrectAnswer && !userCorrectAnswer) {
+                            setShowCorrectionForm(true);
+                          }
+                          onDislike();
+                        }}
                         disabled={isBusy || !suggestion.primaryAnswer}
                         aria-label="Dislike — jawaban salah"
                         aria-pressed={feedbackVote === 'dislike'}
@@ -1068,8 +1073,7 @@ export function AutoSuggestPopup({
                         type="button"
                         data-testid="open-correction-btn"
                         onClick={() => setShowCorrectionForm(true)}
-                        disabled={isBusy}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
                           isDark
                             ? 'bg-[#131f24] border-[#314c5b] text-sky-200 hover:border-sky-400'
                             : 'bg-white border-sky-200 text-sky-800 hover:border-sky-400 hover:bg-sky-50'

@@ -1,12 +1,12 @@
 // Sumber kebenaran tunggal untuk Semantic Versioning (SemVer 2.0.0) & Keep a Changelog 1.1.0.
 // Diperbarui otomatis oleh scripts/bump-version.ts setiap kali kode inti berubah sebelum build.
 
-export const APP_VERSION = '2.6.13';
+export const APP_VERSION = '2.6.15';
 export const EXTENSION_VERSION = APP_VERSION;
 export const EXTENSION_ZIP_FILENAME = `juniors-hints-extension-v${APP_VERSION}.zip`;
 
 // Sidik jari SHA-256 berkas inti untuk mendeteksi perubahan & menaikkan versi patch secara otomatis.
-export const SOURCE_FINGERPRINT = '8522c57326aaa443';
+export const SOURCE_FINGERPRINT = 'cbfcb19a9b443f93';
 
 export type VersionBumpLevel = 'patch' | 'minor' | 'major';
 
