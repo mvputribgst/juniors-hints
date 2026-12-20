@@ -3,7 +3,7 @@ import { Download } from 'lucide-react';
 export type AppView = 'simulator' | 'dictionary' | 'code' | 'install';
 
 interface TopBarProps {
-  activeView: AppView;
+  activeView: AppView | null;
   onSelectView: (view: AppView) => void;
   onDownloadExtension: () => void;
 }
@@ -24,8 +24,9 @@ export function TopBar({
     <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200">
       <div className="max-w-[1320px] mx-auto px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-8">
         <a
-          href="#simulator"
+          href="/"
           onClick={(e) => {
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
             e.preventDefault();
             onSelectView('simulator');
           }}

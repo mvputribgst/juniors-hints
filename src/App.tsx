@@ -49,6 +49,13 @@ import {
   sanitizePopupPosition,
   sanitizeThemeMode,
 } from './core/popupLayout';
+import {
+  ANALYTICS_PATH,
+  HOME_PATH,
+  PageRoute,
+  getDocumentTitleForRoute,
+  resolveRouteFromPathname,
+} from './core/routes';
 import { AppView, TopBar } from './components/TopBar';
 import { copyTextToClipboard } from './components/AutoSuggestPopup';
 import {
@@ -60,10 +67,16 @@ import {
   ExtensionToolbarPopup,
 } from './components/ExtensionToolbarPopup';
 import { DictionaryView } from './components/DictionaryView';
+import { AnalyticsView } from './components/AnalyticsView';
 import { ExtensionCodeView } from './components/ExtensionCodeView';
 import { InstallGuideView } from './components/InstallGuideView';
 
 export default function App() {
+  const [pageRoute, setPageRoute] = useState<PageRoute>(() =>
+    typeof window !== 'undefined'
+      ? resolveRouteFromPathname(window.location.pathname)
+      : 'home'
+  );
   const [activeView, setActiveView] = useState<AppView>('simulator');
   const [activeLessonIndex, setActiveLessonIndex] = useState(0);
   const [customEntries, setCustomEntries] = useState<LexiconEntry[]>(() =>
@@ -300,7 +313,7 @@ export default function App() {
         showToast('Terima kasih! Jawaban ditandai benar (Like) & disimpan.');
       } else if (event.gaveUp) {
         showToast(
-          '3× Dislike tercatat — laporan diagnostik disimpan di tab Kamus.'
+          '3× Dislike tercatat — laporan diagnostik tersedia di halaman Analytics.'
         );
       }
     },
@@ -498,15 +511,55 @@ export default function App() {
     showToast('Laporan umpan balik Like/Dislike telah dibersihkan.');
   }, [showToast]);
 
-  const handleOpenFeedbackReport = useCallback(() => {
-    setActiveView('dictionary');
-    window.setTimeout(() => {
-      const el = document.getElementById('feedback-analytics-panel');
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
-    }, 60);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPopState = () => {
+      setPageRoute(resolveRouteFromPathname(window.location.pathname));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
   }, []);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.title = getDocumentTitleForRoute(pageRoute, activeView);
+  }, [pageRoute, activeView]);
+
+  const handleSelectPublicView = useCallback((view: AppView) => {
+    setActiveView(view);
+    setPageRoute((prev) => {
+      if (prev !== 'home' && typeof window !== 'undefined') {
+        if (window.location.pathname !== HOME_PATH) {
+          window.history.pushState({ route: 'home' }, '', HOME_PATH);
+        }
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+      return 'home';
+    });
+  }, []);
+
+  const handleOpenAnalytics = useCallback((scrollToFeedback = false) => {
+    setPageRoute('analytics');
+    if (typeof window !== 'undefined') {
+      if (resolveRouteFromPathname(window.location.pathname) !== 'analytics') {
+        window.history.pushState({ route: 'analytics' }, '', ANALYTICS_PATH);
+      }
+      if (scrollToFeedback) {
+        window.setTimeout(() => {
+          const el = document.getElementById('feedback-analytics-panel');
+          if (el) {
+            el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+        }, 60);
+      } else {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    }
+  }, []);
+
+  const handleOpenFeedbackReport = useCallback(() => {
+    handleOpenAnalytics(true);
+  }, [handleOpenAnalytics]);
 
   const handleExportBackup = useCallback(() => {
     const payload = buildBackupPayload({
@@ -634,126 +687,151 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
       <TopBar
-        activeView={activeView}
-        onSelectView={setActiveView}
+        activeView={pageRoute === 'home' ? activeView : null}
+        onSelectView={handleSelectPublicView}
         onDownloadExtension={handleDownloadExtension}
       />
 
       <main className="flex-1 max-w-[1320px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-5">
-        {activeView === 'simulator' && (
-          <div className="space-y-4">
-            {/* Concise Workbench Header */}
-            <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3">
-              <div>
-                <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
-                  Junior's Hints — Study Helper for Duolingo
-                </h1>
-                <p className="text-sm text-slate-600 mt-1 max-w-3xl">
-                  <span className="font-semibold text-orange-600">Don't tell Duo.</span>{' '}
-                  Ekstensi Chrome & Brave untuk Duolingo Inggris ↔ Italia—dengan deteksi bahasa otomatis per soal, Kamus Kustom, Fallback AI + Auto-Learn, dan tombol salin instan.
-                </p>
-              </div>
-              <p className="text-xs text-slate-500 whitespace-nowrap shrink-0">
-                8 skenario lesson · Mode Story · Manifest V3
-              </p>
-            </div>
-
-            {/* Two-Zone Educational Sandbox Layout */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-              <div className="lg:col-span-8">
-                <DuolingoSimulator
-                  settings={settings}
-                  customEntries={customEntries}
-                  learnedEntries={learnedEntries}
-                  dislikedAnswers={dislikedAnswers}
-                  activeLessonIndex={activeLessonIndex}
-                  onSelectLessonIndex={setActiveLessonIndex}
-                  onAddCustomEntry={handleAddCustomEntry}
-                  onAutoLearnEntry={handleAutoLearnEntry}
-                  onRemoveLearnedPair={handleRemoveLearnedPair}
-                  onRecordFeedback={handleRecordFeedback}
-                  onDuolingoVerdict={handleDuolingoVerdict}
-                  onSubmitUserCorrection={handleSubmitUserCorrection}
-                  onOpenFeedbackReport={handleOpenFeedbackReport}
-                  onOpenSettings={handleScrollToSettingsPanel}
-                  onUpdateSettings={handleUpdateSettings}
-                  onCopied={(text) => showToast(`Tersalin: "${text}"`)}
-                />
-              </div>
-
-              <div className="lg:col-span-4 lg:sticky lg:top-20">
-                <ExtensionToolbarPopup
-                  settings={settings}
-                  activeChallenge={activeChallenge}
-                  customEntries={customEntries}
-                  learnedEntries={learnedEntries}
-                  onUpdateSettings={handleUpdateSettings}
-                  onAddCustomEntry={handleAddCustomEntry}
-                  onAutoLearnEntry={handleAutoLearnEntry}
-                  onClearLearnedEntries={handleClearLearnedEntries}
-                  onExportBackup={handleExportBackup}
-                  onImportBackupFile={handleImportBackupFile}
-                  onOpenSettingsPage={() => setActiveView('dictionary')}
-                  onCopied={(text) => showToast(`Tersalin: "${text}"`)}
-                />
-              </div>
-            </div>
-          </div>
-        )}
-
-        {activeView === 'dictionary' && (
-          <DictionaryView
-            customEntries={customEntries}
-            learnedEntries={learnedEntries}
+        {pageRoute === 'analytics' ? (
+          <AnalyticsView
             feedbackLogs={feedbackLogs}
             dislikedAnswers={dislikedAnswers}
-            onAddCustomEntry={handleAddCustomEntry}
-            onRemoveCustomEntry={handleRemoveCustomEntry}
-            onRemoveLearnedEntry={handleRemoveLearnedEntry}
-            onClearLearnedEntries={handleClearLearnedEntries}
             onExportCompactFeedbackReport={handleExportCompactFeedbackReport}
             onExportFeedbackReport={handleExportFeedbackReport}
             onCopyFeedbackReport={handleCopyFeedbackReport}
             onClearFeedbackLogs={handleClearFeedbackLogs}
-            onExportBackup={handleExportBackup}
-            onImportBackupFile={handleImportBackupFile}
+            onBackHome={() => handleSelectPublicView('simulator')}
             onCopied={(text) => showToast(`Tersalin: "${text}"`)}
           />
-        )}
+        ) : (
+          <>
+            {activeView === 'simulator' && (
+              <div className="space-y-4">
+                {/* Concise Workbench Header */}
+                <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3">
+                  <div>
+                    <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
+                      Junior's Hints — Study Helper for Duolingo
+                    </h1>
+                    <p className="text-sm text-slate-600 mt-1 max-w-3xl">
+                      <span className="font-semibold text-orange-600">Don't tell Duo.</span>{' '}
+                      Ekstensi Chrome & Brave untuk Duolingo Inggris ↔ Italia—dengan deteksi bahasa otomatis per soal, Kamus Kustom, Fallback AI + Auto-Learn, dan tombol salin instan.
+                    </p>
+                  </div>
+                  <p className="text-xs text-slate-500 whitespace-nowrap shrink-0">
+                    8 skenario lesson · Mode Story · Manifest V3
+                  </p>
+                </div>
 
-        {activeView === 'code' && (
-          <ExtensionCodeView
-            onDownloadExtension={handleDownloadExtension}
-            onCopied={(text) => showToast(`Kode ${text} tersalin ke papan klip.`)}
-          />
-        )}
+                {/* Two-Zone Educational Sandbox Layout */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                  <div className="lg:col-span-8">
+                    <DuolingoSimulator
+                      settings={settings}
+                      customEntries={customEntries}
+                      learnedEntries={learnedEntries}
+                      dislikedAnswers={dislikedAnswers}
+                      activeLessonIndex={activeLessonIndex}
+                      onSelectLessonIndex={setActiveLessonIndex}
+                      onAddCustomEntry={handleAddCustomEntry}
+                      onAutoLearnEntry={handleAutoLearnEntry}
+                      onRemoveLearnedPair={handleRemoveLearnedPair}
+                      onRecordFeedback={handleRecordFeedback}
+                      onDuolingoVerdict={handleDuolingoVerdict}
+                      onSubmitUserCorrection={handleSubmitUserCorrection}
+                      onOpenFeedbackReport={handleOpenFeedbackReport}
+                      onOpenSettings={handleScrollToSettingsPanel}
+                      onUpdateSettings={handleUpdateSettings}
+                      onCopied={(text) => showToast(`Tersalin: "${text}"`)}
+                    />
+                  </div>
 
-        {activeView === 'install' && (
-          <InstallGuideView
-            onDownloadExtension={handleDownloadExtension}
-            onCopied={(text) => showToast(`Alamat ${text} tersalin.`)}
-          />
+                  <div className="lg:col-span-4 lg:sticky lg:top-20">
+                    <ExtensionToolbarPopup
+                      settings={settings}
+                      activeChallenge={activeChallenge}
+                      customEntries={customEntries}
+                      learnedEntries={learnedEntries}
+                      onUpdateSettings={handleUpdateSettings}
+                      onAddCustomEntry={handleAddCustomEntry}
+                      onAutoLearnEntry={handleAutoLearnEntry}
+                      onClearLearnedEntries={handleClearLearnedEntries}
+                      onExportBackup={handleExportBackup}
+                      onImportBackupFile={handleImportBackupFile}
+                      onOpenSettingsPage={() => handleSelectPublicView('dictionary')}
+                      onCopied={(text) => showToast(`Tersalin: "${text}"`)}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {activeView === 'dictionary' && (
+              <DictionaryView
+                customEntries={customEntries}
+                learnedEntries={learnedEntries}
+                onAddCustomEntry={handleAddCustomEntry}
+                onRemoveCustomEntry={handleRemoveCustomEntry}
+                onRemoveLearnedEntry={handleRemoveLearnedEntry}
+                onClearLearnedEntries={handleClearLearnedEntries}
+                onExportBackup={handleExportBackup}
+                onImportBackupFile={handleImportBackupFile}
+                onCopied={(text) => showToast(`Tersalin: "${text}"`)}
+              />
+            )}
+
+            {activeView === 'code' && (
+              <ExtensionCodeView
+                onDownloadExtension={handleDownloadExtension}
+                onCopied={(text) => showToast(`Kode ${text} tersalin ke papan klip.`)}
+              />
+            )}
+
+            {activeView === 'install' && (
+              <InstallGuideView
+                onDownloadExtension={handleDownloadExtension}
+                onCopied={(text) => showToast(`Alamat ${text} tersalin.`)}
+              />
+            )}
+          </>
         )}
       </main>
 
       <footer className="border-t border-slate-200 bg-white mt-12">
         <div className="max-w-[1320px] mx-auto px-4 sm:px-6 lg:px-8 py-5 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
           <p>Junior's Hints — Don't tell Duo · Ekstensi belajar bahasa Inggris ↔ Italia untuk Duolingo di Chrome & Brave.</p>
-          <div className="flex items-center gap-5">
+          <div className="flex flex-wrap items-center gap-5">
             <button
               type="button"
-              onClick={() => setActiveView('code')}
+              onClick={() => handleSelectPublicView('code')}
               className="hover:text-slate-900 transition-colors cursor-pointer"
             >
               Inspeksi Kode
             </button>
             <button
               type="button"
-              onClick={() => setActiveView('install')}
+              onClick={() => handleSelectPublicView('install')}
               className="hover:text-slate-900 transition-colors cursor-pointer"
             >
               Panduan Pemasangan
             </button>
+            <a
+              href={ANALYTICS_PATH}
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                e.preventDefault();
+                handleOpenAnalytics(false);
+              }}
+              aria-current={pageRoute === 'analytics' ? 'page' : undefined}
+              className={`transition-colors ${
+                pageRoute === 'analytics'
+                  ? 'text-slate-900 font-medium underline underline-offset-4'
+                  : 'text-slate-400 hover:text-slate-700'
+              }`}
+            >
+              Analytics
+            </a>
             <button
               type="button"
               onClick={handleDownloadExtension}
