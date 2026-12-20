@@ -3915,6 +3915,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
     aiFallback: true,
     autoLearn: true,
     autoUploadLogs: true,
+    enableAnswerInsert: true,
     captureScreenshotOnDislike: true,
     popupCollapsed: false,
     studyModeAutoCollapse: false,
@@ -4828,6 +4829,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
           aiFallback: true,
           autoLearn: true,
           autoUploadLogs: true,
+          enableAnswerInsert: true,
           captureScreenshotOnDislike: true,
           popupCollapsed: false,
           studyModeAutoCollapse: false,
@@ -4849,6 +4851,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
           state.aiFallback = Boolean(res.aiFallback);
           state.autoLearn = res.autoLearn !== false;
           state.autoUploadLogs = res.autoUploadLogs !== false;
+          state.enableAnswerInsert = res.enableAnswerInsert !== false;
           state.captureScreenshotOnDislike = res.captureScreenshotOnDislike !== false;
           state.studyModeAutoCollapse = Boolean(res.studyModeAutoCollapse);
           state.popupCollapsed = Boolean(res.popupCollapsed || res.studyModeAutoCollapse);
@@ -7326,7 +7329,556 @@ function buildContentJs(defaultApiEndpoint: string): string {
     return host.shadowRoot;
   }
 
+  let activeFillRunId = 0;
+  let isFillingAnswer = false;
+
+  function cancelActiveFill() {
+    activeFillRunId += 1;
+    isFillingAnswer = false;
+  }
+
+  function sleepMs(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function randomJitterMs(minMs, maxMs) {
+    return Math.round(minMs + Math.random() * Math.max(0, maxMs - minMs));
+  }
+
+  function isFillCancelled(runId) {
+    return runId !== activeFillRunId;
+  }
+
+  function blurExtensionHost() {
+    try {
+      const active = document.activeElement;
+      if (active && (active.id === HOST_ID || (active.closest && active.closest('#' + HOST_ID)))) {
+        if (typeof active.blur === 'function') active.blur();
+      }
+    } catch {}
+  }
+
+  function extractShortcutDigit(el) {
+    if (!el || !el.querySelectorAll) return null;
+    const explicit = el.querySelector('[data-test="challenge-choice-number"], kbd');
+    if (explicit) {
+      const t = (explicit.textContent || '').trim();
+      if (/^[0-9]$/.test(t)) return t;
+    }
+    const leaves = el.querySelectorAll('span, div');
+    for (let i = 0; i < leaves.length; i++) {
+      const node = leaves[i];
+      if (!node || node.children.length > 0) continue;
+      if (node.closest && node.closest('[data-test="challenge-tap-token-text"]')) continue;
+      const t = (node.textContent || '').trim();
+      if (/^[0-9]$/.test(t)) return t;
+    }
+    return null;
+  }
+
+  function getCleanInteractiveLabel(el) {
+    if (!el) return '';
+    const tokenText = el.querySelector && el.querySelector('[data-test="challenge-tap-token-text"]');
+    if (tokenText && tokenText.textContent && tokenText.textContent.trim()) {
+      return tokenText.textContent.trim();
+    }
+    const clone = el.cloneNode(true);
+    stripNonTextUiControls(clone);
+    return extractReadableText(clone);
+  }
+
+  function pressKeyboardDigit(digit) {
+    if (!/^[0-9]$/.test(String(digit || ''))) return false;
+    blurExtensionHost();
+    const d = String(digit);
+    const code = 'Digit' + d;
+    const keyCode = d.charCodeAt(0);
+    const target =
+      (document.activeElement &&
+      document.activeElement !== document.body &&
+      document.activeElement.id !== HOST_ID
+        ? document.activeElement
+        : document.body) || document.documentElement;
+    const evInit = {
+      key: d,
+      code,
+      keyCode,
+      which: keyCode,
+      charCode: keyCode,
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+    };
+    try {
+      target.dispatchEvent(new KeyboardEvent('keydown', evInit));
+      target.dispatchEvent(new KeyboardEvent('keypress', evInit));
+      target.dispatchEvent(new KeyboardEvent('keyup', evInit));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function isChoiceMarkedSelected(el) {
+    if (!el) return false;
+    if (
+      el.getAttribute('aria-checked') === 'true' ||
+      el.getAttribute('aria-pressed') === 'true' ||
+      el.getAttribute('aria-selected') === 'true'
+    ) {
+      return true;
+    }
+    const nested = el.querySelector && el.querySelector('input[type="radio"], input[type="checkbox"]');
+    if (nested && nested.checked) return true;
+    return false;
+  }
+
+  // Mengetik karakter demi karakter ke kolom isian secara alami lewat mesin input browser
+  // (tanpa memodifikasi properti internal React / kode halaman Duolingo)
+  async function typeTextNaturallyIntoField(field, text, runId) {
+    if (!field || !field.isConnected || field.disabled || field.readOnly) {
+      return false;
+    }
+    const cleanText = String(text || '').trim();
+    if (!cleanText) return false;
+
+    blurExtensionHost();
+    field.focus();
+    await sleepMs(randomJitterMs(45, 90));
+    if (isFillCancelled(runId) || !field.isConnected) return false;
+
+    // Bersihkan teks lama secara alami jika kolom belum kosong
+    if (typeof field.value === 'string' && field.value.length > 0) {
+      try {
+        if (typeof field.select === 'function') {
+          field.select();
+        } else {
+          document.execCommand('selectAll', false);
+        }
+        document.execCommand('delete', false);
+      } catch {}
+      await sleepMs(randomJitterMs(35, 70));
+    }
+
+    const chars = Array.from(cleanText);
+    let insertedAny = false;
+    for (let i = 0; i < chars.length; i++) {
+      if (isFillCancelled(runId) || !field.isConnected || field.disabled || field.readOnly) {
+        return false;
+      }
+      const ch = chars[i];
+      if (document.activeElement !== field) {
+        field.focus();
+      }
+      const keyCode = ch.charCodeAt(0);
+      try {
+        field.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: ch,
+            keyCode,
+            which: keyCode,
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+      } catch {}
+
+      let okExec = false;
+      try {
+        okExec = document.execCommand('insertText', false, ch);
+      } catch {
+        okExec = false;
+      }
+      if (okExec) {
+        insertedAny = true;
+      }
+
+      try {
+        field.dispatchEvent(
+          new KeyboardEvent('keyup', {
+            key: ch,
+            keyCode,
+            which: keyCode,
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+      } catch {}
+
+      const isPauseChar = ch === ' ' || /[.,!?;:'"]/.test(ch);
+      const delay = isPauseChar ? randomJitterMs(55, 115) : randomJitterMs(26, 66);
+      await sleepMs(delay);
+    }
+
+    const finalVal = typeof field.value === 'string' ? field.value.trim() : '';
+    return insertedAny && finalVal.length > 0;
+  }
+
+  function findActiveChallengeRootForFill() {
+    return (
+      document.querySelector('[data-test*="challenge"]') ||
+      document.querySelector('[data-test="stories-player"]') ||
+      document.querySelector('main') ||
+      document.body
+    );
+  }
+
+  function findEditableTextFields(root) {
+    if (!root || !root.querySelectorAll) return [];
+    const selector =
+      'textarea[data-test="challenge-translate-input"], textarea, input[type="text"], input:not([type])';
+    return Array.from(root.querySelectorAll(selector)).filter((el) => {
+      if (!el || !el.isConnected) return false;
+      if (el.closest && el.closest('#' + HOST_ID)) return false;
+      if (el.disabled || el.readOnly || el.getAttribute('aria-disabled') === 'true') return false;
+      return isElementVisible(el);
+    });
+  }
+
+  function collectActiveChoiceButtons(root) {
+    if (!root || !root.querySelectorAll) return [];
+    const nodes = Array.from(
+      root.querySelectorAll(
+        '[data-test="challenge-choice"], [data-test="stories-choice"], [data-test*="stories-choice"], [role="radio"]'
+      )
+    ).filter((el) => {
+      if (!el || !el.isConnected) return false;
+      if (el.closest && el.closest('#' + HOST_ID)) return false;
+      if (isButtonDisabled(el)) return false;
+      return isElementVisible(el);
+    });
+    // Hindari duplikat pembungkus & anak (mis. [role="radio"] di dalam [data-test="challenge-choice"])
+    return nodes.filter(
+      (el) => !nodes.some((other) => other !== el && other.contains && other.contains(el))
+    );
+  }
+
+  function getWordBankTokenButtonsForFill(root) {
+    const wordBankBox = root.querySelector('[data-test="word-bank"]');
+    const scope = wordBankBox || root;
+    const raw = Array.from(
+      scope.querySelectorAll(
+        'button[data-test$="-challenge-tap-token"], button[data-test="challenge-tap-token"], [data-test="word-bank"] button, button[data-test*="stories-phrase-token"]'
+      )
+    ).filter((btn) => {
+      if (!btn || !btn.isConnected) return false;
+      if (btn.closest && btn.closest('#' + HOST_ID)) return false;
+      if (isAudioOrIconButton(btn) || isFooterControlButton(btn)) return false;
+      return isElementVisible(btn);
+    });
+    return { wordBankBox, buttons: raw };
+  }
+
+  function getSelectedAnswerTrayTokens(root, wordBankBox) {
+    if (!wordBankBox) return [];
+    const trayBtns = Array.from(
+      root.querySelectorAll(
+        'button[data-test$="-challenge-tap-token"], button[data-test="challenge-tap-token"]'
+      )
+    ).filter((btn) => {
+      if (!btn || !btn.isConnected) return false;
+      if (btn.closest && btn.closest('#' + HOST_ID)) return false;
+      if (wordBankBox.contains(btn)) return false;
+      if (isButtonDisabled(btn)) return false;
+      return isElementVisible(btn);
+    });
+    return trayBtns
+      .map((btn) => ({
+        rect: btn.getBoundingClientRect(),
+        text: getCleanInteractiveLabel(btn),
+      }))
+      .sort((a, b) =>
+        Math.abs(a.rect.top - b.rect.top) > 14 ? a.rect.top - b.rect.top : a.rect.left - b.rect.left
+      )
+      .map((x) => x.text)
+      .filter(Boolean);
+  }
+
+  function normalizeMatchWord(w) {
+    return window.JuniorsHintsDict.normalize(String(w || ''));
+  }
+
+  function canInsertAnswerForData(data) {
+    if (!state.enableAnswerInsert || !data) return false;
+    if (data.type === 'speaking' || data.type === 'listen_match' || data.type === 'story_line') {
+      return false;
+    }
+    if (data.isTextInput && data.answer) return true;
+    if (
+      data.type === 'word_bank' &&
+      ((Array.isArray(data.wordOrder) && data.wordOrder.length > 0) || Boolean(data.answer))
+    ) {
+      return true;
+    }
+    if (
+      (data.type === 'multiple_choice' || data.type === 'story_mode') &&
+      (typeof data.choiceIndex === 'number' || Boolean(data.answer))
+    ) {
+      return true;
+    }
+    if (data.type === 'match_pairs' && Array.isArray(data.pairs) && data.pairs.length > 0) {
+      return true;
+    }
+    return false;
+  }
+
+  async function insertAnswerIntoDuolingo(data, blankParts, runId) {
+    const root = findActiveChallengeRootForFill();
+    if (!root) return { ok: false, message: 'Area soal tidak ditemukan.' };
+
+    // 1. Soal isian teks (terjemahan ketik, listening ketik, lengkapi kalimat tunggal/ganda)
+    if (data.isTextInput && data.answer) {
+      const fields = findEditableTextFields(root);
+      if (fields.length === 0) {
+        return { ok: false, message: 'Kolom ketik tidak ditemukan di layar.' };
+      }
+      const parts =
+        data.type === 'fill_blank' && Array.isArray(blankParts) && blankParts.length > 0
+          ? blankParts
+          : [data.answer];
+
+      if (fields.length >= 2 && parts.length >= 2) {
+        let filledCount = 0;
+        const limit = Math.min(fields.length, parts.length);
+        for (let i = 0; i < limit; i++) {
+          if (isFillCancelled(runId)) return { ok: false, cancelled: true, message: 'Dibatalkan' };
+          const ok = await typeTextNaturallyIntoField(fields[i], parts[i], runId);
+          if (ok) filledCount += 1;
+          if (i < limit - 1) await sleepMs(randomJitterMs(160, 250));
+        }
+        if (filledCount === 0) {
+          return { ok: false, message: 'Gagal mengetik otomatis — gunakan Salin.' };
+        }
+        return { ok: true, message: 'Terketik (' + filledCount + ' isian)!' };
+      }
+
+      const targetText =
+        data.type === 'fill_blank' && parts.length === 1 ? parts[0] : data.answer;
+      const typedOk = await typeTextNaturallyIntoField(fields[0], targetText, runId);
+      if (isFillCancelled(runId)) return { ok: false, cancelled: true, message: 'Dibatalkan' };
+      return typedOk
+        ? { ok: true, message: 'Terketik!' }
+        : { ok: false, message: 'Gagal mengetik otomatis — gunakan Salin.' };
+    }
+
+    // 2. Soal Susun Blok Kata (Word Bank & Story tap tokens)
+    if (data.type === 'word_bank') {
+      const rawTargets =
+        Array.isArray(data.wordOrder) && data.wordOrder.length > 0
+          ? data.wordOrder
+          : String(data.answer || '')
+              .split(/\\s+/)
+              .map((w) => w.trim())
+              .filter(Boolean);
+      if (rawTargets.length === 0) {
+        return { ok: false, message: 'Urutan kata belum tersedia.' };
+      }
+
+      const initialBank = getWordBankTokenButtonsForFill(root);
+      const alreadyPicked = getSelectedAnswerTrayTokens(root, initialBank.wordBankBox);
+      let startIdx = 0;
+      if (alreadyPicked.length > 0 && alreadyPicked.length <= rawTargets.length) {
+        let matchesPrefix = true;
+        for (let i = 0; i < alreadyPicked.length; i++) {
+          if (normalizeMatchWord(alreadyPicked[i]) !== normalizeMatchWord(rawTargets[i])) {
+            matchesPrefix = false;
+            break;
+          }
+        }
+        if (matchesPrefix) startIdx = alreadyPicked.length;
+      }
+
+      if (startIdx >= rawTargets.length) {
+        return { ok: true, message: 'Sudah tersusun!' };
+      }
+
+      const usedButtons = new Set();
+      let placedCount = 0;
+      let usedKeyboardCount = 0;
+
+      for (let i = startIdx; i < rawTargets.length; i++) {
+        if (isFillCancelled(runId)) return { ok: false, cancelled: true, message: 'Dibatalkan' };
+        const targetWord = rawTargets[i];
+        const targetNorm = normalizeMatchWord(targetWord);
+        const targetExact = String(targetWord || '').trim().toLowerCase();
+
+        const currentBank = getWordBankTokenButtonsForFill(root);
+        const candidates = currentBank.buttons.filter(
+          (btn) => !usedButtons.has(btn) && !isButtonDisabled(btn)
+        );
+        let matchBtn = candidates.find(
+          (btn) => getCleanInteractiveLabel(btn).trim().toLowerCase() === targetExact
+        );
+        if (!matchBtn) {
+          matchBtn = candidates.find(
+            (btn) => normalizeMatchWord(getCleanInteractiveLabel(btn)) === targetNorm
+          );
+        }
+        if (!matchBtn) continue;
+
+        let consumed = false;
+        const digit = extractShortcutDigit(matchBtn);
+        if (digit) {
+          pressKeyboardDigit(digit);
+          await sleepMs(115);
+          if (isFillCancelled(runId)) return { ok: false, cancelled: true, message: 'Dibatalkan' };
+          consumed =
+            !matchBtn.isConnected ||
+            isButtonDisabled(matchBtn) ||
+            (currentBank.wordBankBox && !currentBank.wordBankBox.contains(matchBtn));
+          if (consumed) usedKeyboardCount += 1;
+        }
+        if (!consumed) {
+          blurExtensionHost();
+          matchBtn.click();
+          consumed = true;
+        }
+        usedButtons.add(matchBtn);
+        placedCount += 1;
+        if (i < rawTargets.length - 1) {
+          await sleepMs(randomJitterMs(105, 185));
+        }
+      }
+
+      if (placedCount === 0) {
+        return { ok: false, message: 'Kepingan kata tidak cocok di layar.' };
+      }
+      return {
+        ok: true,
+        message: usedKeyboardCount > 0 ? 'Tersusun (Keyboard)!' : 'Tersusun!',
+      };
+    }
+
+    // 3. Soal Pilihan Ganda & Pilihan Mode Story (prioritaskan shortcut angka keyboard!)
+    if (data.type === 'multiple_choice' || data.type === 'story_mode') {
+      const choiceButtons = collectActiveChoiceButtons(root);
+      if (choiceButtons.length === 0) {
+        // Beberapa soal Mode Story memakai kepingan kata (tap tokens) alih-alih radio choices
+        const bank = getWordBankTokenButtonsForFill(root);
+        if (bank.buttons.length > 0 && data.answer) {
+          const singleParts =
+            Array.isArray(blankParts) && blankParts.length > 0 ? blankParts : [data.answer];
+          return insertAnswerIntoDuolingo(
+            Object.assign({}, data, { type: 'word_bank', wordOrder: singleParts }),
+            singleParts,
+            runId
+          );
+        }
+        return { ok: false, message: 'Opsi pilihan tidak ditemukan.' };
+      }
+
+      let targetIdx = -1;
+      const ansNorm = normalizeMatchWord(data.answer);
+      if (
+        typeof data.choiceIndex === 'number' &&
+        data.choiceIndex >= 0 &&
+        data.choiceIndex < choiceButtons.length
+      ) {
+        const idxLabelNorm = normalizeMatchWord(getCleanInteractiveLabel(choiceButtons[data.choiceIndex]));
+        if (!ansNorm || !idxLabelNorm || idxLabelNorm === ansNorm || idxLabelNorm.includes(ansNorm) || ansNorm.includes(idxLabelNorm)) {
+          targetIdx = data.choiceIndex;
+        }
+      }
+      if (targetIdx < 0 && ansNorm) {
+        targetIdx = choiceButtons.findIndex(
+          (el) => normalizeMatchWord(getCleanInteractiveLabel(el)) === ansNorm
+        );
+      }
+      if (targetIdx < 0 && ansNorm) {
+        targetIdx = choiceButtons.findIndex((el) => {
+          const n = normalizeMatchWord(getCleanInteractiveLabel(el));
+          return n && (n.includes(ansNorm) || ansNorm.includes(n));
+        });
+      }
+      if (targetIdx < 0) {
+        return { ok: false, message: 'Pilihan jawaban tidak ditemukan.' };
+      }
+
+      const targetBtn = choiceButtons[targetIdx];
+      const explicitDigit = extractShortcutDigit(targetBtn);
+      const digitToTry = explicitDigit || (targetIdx < 9 ? String(targetIdx + 1) : null);
+      if (digitToTry) {
+        pressKeyboardDigit(digitToTry);
+        await sleepMs(120);
+        if (isFillCancelled(runId)) return { ok: false, cancelled: true, message: 'Dibatalkan' };
+        if (isChoiceMarkedSelected(targetBtn)) {
+          return { ok: true, message: 'Terpilih (Tombol ' + digitToTry + ')!' };
+        }
+      }
+      blurExtensionHost();
+      targetBtn.click();
+      return { ok: true, message: 'Terpilih!' };
+    }
+
+    // 4. Soal Pasangkan Kata (Match Pairs — coba tombol angka 1–5 / 6–0 bila ada, lalu fallback klik berjeda)
+    if (data.type === 'match_pairs' && Array.isArray(data.pairs) && data.pairs.length > 0) {
+      let matchedPairsCount = 0;
+      for (let p = 0; p < data.pairs.length; p++) {
+        if (isFillCancelled(runId)) return { ok: false, cancelled: true, message: 'Dibatalkan' };
+        const pair = data.pairs[p];
+        if (!pair || !pair.left || !pair.right) continue;
+
+        const allBtns = Array.from(
+          root.querySelectorAll(
+            'button[data-test$="-challenge-tap-token"], button[data-test="challenge-tap-token"], button[data-test*="stories-match-token"]'
+          )
+        ).filter((btn) => {
+          if (!btn || !btn.isConnected) return false;
+          if (btn.closest && btn.closest('#' + HOST_ID)) return false;
+          if (isButtonDisabled(btn) || isAudioOrIconButton(btn) || isFooterControlButton(btn)) {
+            return false;
+          }
+          return isElementVisible(btn);
+        });
+
+        const leftNorm = normalizeMatchWord(pair.left);
+        const rightNorm = normalizeMatchWord(pair.right);
+        const leftBtn = allBtns.find((b) => normalizeMatchWord(getCleanInteractiveLabel(b)) === leftNorm);
+        const rightBtn = allBtns.find(
+          (b) => b !== leftBtn && normalizeMatchWord(getCleanInteractiveLabel(b)) === rightNorm
+        );
+        if (!leftBtn || !rightBtn) continue;
+
+        const leftDigit = extractShortcutDigit(leftBtn);
+        let leftDone = false;
+        if (leftDigit) {
+          pressKeyboardDigit(leftDigit);
+          await sleepMs(110);
+          leftDone = isChoiceMarkedSelected(leftBtn) || isButtonDisabled(leftBtn);
+        }
+        if (!leftDone) {
+          blurExtensionHost();
+          leftBtn.click();
+        }
+        await sleepMs(randomJitterMs(135, 215));
+        if (isFillCancelled(runId)) return { ok: false, cancelled: true, message: 'Dibatalkan' };
+
+        const rightDigit = extractShortcutDigit(rightBtn);
+        let rightDone = false;
+        if (rightDigit) {
+          pressKeyboardDigit(rightDigit);
+          await sleepMs(110);
+          rightDone = isChoiceMarkedSelected(rightBtn) || isButtonDisabled(rightBtn);
+        }
+        if (!rightDone) {
+          blurExtensionHost();
+          rightBtn.click();
+        }
+        matchedPairsCount += 1;
+        if (p < data.pairs.length - 1) {
+          await sleepMs(randomJitterMs(220, 320));
+        }
+      }
+      return matchedPairsCount > 0
+        ? { ok: true, message: matchedPairsCount + ' pasangan dipilih!' }
+        : { ok: false, message: 'Kepingan pasangan tidak ditemukan.' };
+    }
+
+    return { ok: false, message: 'Tipe soal ini tidak mendukung isi otomatis.' };
+  }
+
   function removeOverlay() {
+    cancelActiveFill();
     const host = document.getElementById(HOST_ID);
     if (host) host.remove();
   }
@@ -7967,6 +8519,10 @@ function buildContentJs(defaultApiEndpoint: string): string {
         }
         .btn-copy { background: #0369a1; color: #ffffff; }
         .btn-copy:hover { background: #075985; }
+        .btn-fill { background: #059669; color: #ffffff; }
+        .btn-fill:hover { background: #047857; }
+        .btn-fill-busy { background: #d97706; color: #ffffff; }
+        .btn-fill-busy:hover { background: #b45309; }
         .btn-ai { background: #fff7ed; color: #c2410c; border: 1px solid #fed7aa; }
         .btn-ai:hover { background: #ffedd5; }
         .actions > .btn-close { flex: 0 0 auto; background: #f1f5f9; color: #334155; }
@@ -8072,6 +8628,10 @@ function buildContentJs(defaultApiEndpoint: string): string {
         }
         .card[data-theme="dark"] .btn-copy { background: #0284c7; color: #ffffff; }
         .card[data-theme="dark"] .btn-copy:hover { background: #0369a1; }
+        .card[data-theme="dark"] .btn-fill { background: #059669; color: #ecfdf5; }
+        .card[data-theme="dark"] .btn-fill:hover { background: #047857; }
+        .card[data-theme="dark"] .btn-fill-busy { background: #d97706; color: #fffbeb; }
+        .card[data-theme="dark"] .btn-fill-busy:hover { background: #b45309; }
         .card[data-theme="dark"] .btn-ai {
           background: #332012;
           color: #fdba74;
@@ -8612,6 +9172,53 @@ function buildContentJs(defaultApiEndpoint: string): string {
       mountCorrectionUi(false);
     }
 
+    if (!opts.loadingAi && canInsertAnswerForData(data)) {
+      const fillBtn = document.createElement('button');
+      fillBtn.type = 'button';
+      fillBtn.id = 'pd-insert-answer';
+      fillBtn.className = 'btn-fill';
+      fillBtn.textContent = 'Masukkan Jawaban';
+      fillBtn.title = 'Ketik atau pilih jawaban secara alami (tanpa menekan Periksa/Check)';
+      fillBtn.addEventListener('click', async () => {
+        if (isFillingAnswer) {
+          cancelActiveFill();
+          fillBtn.className = 'btn-fill';
+          fillBtn.textContent = 'Dibatalkan';
+          setTimeout(() => {
+            if (fillBtn.isConnected) fillBtn.textContent = 'Masukkan Jawaban';
+          }, 1200);
+          return;
+        }
+        const runId = ++activeFillRunId;
+        isFillingAnswer = true;
+        fillBtn.className = 'btn-fill btn-fill-busy';
+        fillBtn.textContent = 'Mengisi… (Batal)';
+        try {
+          const outcome = await insertAnswerIntoDuolingo(data, blankParts, runId);
+          if (runId !== activeFillRunId) return;
+          isFillingAnswer = false;
+          fillBtn.className = 'btn-fill';
+          fillBtn.textContent = outcome && outcome.message ? outcome.message : 'Selesai';
+          setTimeout(() => {
+            if (fillBtn.isConnected && !isFillingAnswer) {
+              fillBtn.textContent = 'Masukkan Jawaban';
+            }
+          }, 1900);
+        } catch {
+          if (runId !== activeFillRunId) return;
+          isFillingAnswer = false;
+          fillBtn.className = 'btn-fill';
+          fillBtn.textContent = 'Gagal mengisi';
+          setTimeout(() => {
+            if (fillBtn.isConnected && !isFillingAnswer) {
+              fillBtn.textContent = 'Masukkan Jawaban';
+            }
+          }, 1800);
+        }
+      });
+      actions.appendChild(fillBtn);
+    }
+
     if (data.isTextInput && data.answer) {
       if (data.type === 'fill_blank' && blankParts.length > 1) {
         blankParts.forEach((part, idx) => {
@@ -8957,6 +9564,9 @@ function buildContentJs(defaultApiEndpoint: string): string {
       applyThemeToHost();
       return;
     }
+    if (state.lastSignature && state.lastSignature !== sig) {
+      cancelActiveFill();
+    }
     state.lastSignature = sig;
 
     // Jika Mode Belajar Mandiri aktif, otomatis lipat kembali ke ikon setiap kali soal/baris baru muncul
@@ -9143,7 +9753,8 @@ function buildContentJs(defaultApiEndpoint: string): string {
             k === 'themeMode' ||
             k === 'captureScreenshotOnDislike' ||
             k === 'popupCollapsed' ||
-            k === 'studyModeAutoCollapse'
+            k === 'studyModeAutoCollapse' ||
+            k === 'enableAnswerInsert'
         );
       if (onlyUiLayoutChanged) {
         let collapseChanged = false;
@@ -9184,6 +9795,10 @@ function buildContentJs(defaultApiEndpoint: string): string {
         }
         if (changes.captureScreenshotOnDislike) {
           state.captureScreenshotOnDislike = changes.captureScreenshotOnDislike.newValue !== false;
+        }
+        if (changes.enableAnswerInsert) {
+          state.enableAnswerInsert = changes.enableAnswerInsert.newValue !== false;
+          collapseChanged = true;
         }
         if (changes.studyModeAutoCollapse) {
           state.studyModeAutoCollapse = Boolean(changes.studyModeAutoCollapse.newValue);
@@ -9260,6 +9875,10 @@ function buildPopupHtml(): string {
         <label class="row">
           <span>Upload Log Ringkas Otomatis ke Server</span>
           <input type="checkbox" id="toggle-auto-upload" checked />
+        </label>
+        <label class="row">
+          <span>Tombol "Masukkan Jawaban" (ketik / pilih tanpa klik Periksa)</span>
+          <input type="checkbox" id="toggle-answer-insert" checked />
         </label>
       </section>
 
@@ -9765,6 +10384,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const toggleScreenshot = document.getElementById('toggle-screenshot');
   const toggleStudyMode = document.getElementById('toggle-study-mode');
   const toggleAutoUpload = document.getElementById('toggle-auto-upload');
+  const toggleAnswerInsert = document.getElementById('toggle-answer-insert');
 
   if (openOptionsLink) {
     openOptionsLink.addEventListener('click', (e) => {
@@ -9945,6 +10565,7 @@ document.addEventListener('DOMContentLoaded', () => {
         aiFallback: true,
         autoLearn: true,
         autoUploadLogs: true,
+        enableAnswerInsert: true,
         deviceLabel: '',
         captureScreenshotOnDislike: true,
         studyModeAutoCollapse: false,
@@ -9962,6 +10583,7 @@ document.addEventListener('DOMContentLoaded', () => {
         toggleAi.checked = Boolean(res.aiFallback);
         toggleAutoLearn.checked = res.autoLearn !== false;
         if (toggleAutoUpload) toggleAutoUpload.checked = res.autoUploadLogs !== false;
+        if (toggleAnswerInsert) toggleAnswerInsert.checked = res.enableAnswerInsert !== false;
         if (syncDeviceLabelInput) {
           syncDeviceLabelInput.value = typeof res.deviceLabel === 'string' ? res.deviceLabel : '';
         }
@@ -10031,6 +10653,11 @@ document.addEventListener('DOMContentLoaded', () => {
           ? 'Upload log otomatis diaktifkan (teks ringkas, tanpa screenshot).'
           : 'Upload log otomatis dimatikan. Log tetap tersimpan lokal.';
       }
+    });
+  }
+  if (toggleAnswerInsert) {
+    toggleAnswerInsert.addEventListener('change', () => {
+      saveSync({ enableAnswerInsert: toggleAnswerInsert.checked });
     });
   }
   if (syncSaveBtn) {
@@ -10172,6 +10799,7 @@ document.addEventListener('DOMContentLoaded', () => {
         aiFallback: toggleAi.checked,
         autoLearn: toggleAutoLearn.checked,
         autoUploadLogs: toggleAutoUpload ? toggleAutoUpload.checked : true,
+        enableAnswerInsert: toggleAnswerInsert ? toggleAnswerInsert.checked : true,
         deviceLabel: syncDeviceLabelInput ? syncDeviceLabelInput.value.trim().slice(0, 64) : '',
         captureScreenshotOnDislike: toggleScreenshot ? toggleScreenshot.checked : true,
         direction: currentDirection,
@@ -10257,6 +10885,10 @@ document.addEventListener('DOMContentLoaded', () => {
         if (typeof p.autoUploadLogs === 'boolean') {
           if (toggleAutoUpload) toggleAutoUpload.checked = p.autoUploadLogs;
           syncPatch.autoUploadLogs = p.autoUploadLogs;
+        }
+        if (typeof p.enableAnswerInsert === 'boolean') {
+          if (toggleAnswerInsert) toggleAnswerInsert.checked = p.enableAnswerInsert;
+          syncPatch.enableAnswerInsert = p.enableAnswerInsert;
         }
         if (typeof p.deviceLabel === 'string') {
           const cleanLabel = p.deviceLabel.trim().slice(0, 64);
@@ -10444,190 +11076,375 @@ function buildOptionsHtml(): string {
       </header>
       <p id="opt-status" class="status" role="status" aria-live="polite"></p>
 
-      <div class="grid">
+      <nav class="options-nav" role="tablist" aria-label="Navigasi Pengaturan Ekstensi">
+        <button
+          type="button"
+          id="opt-tab-settings"
+          class="tab-btn active"
+          role="tab"
+          aria-selected="true"
+          aria-controls="view-settings"
+          data-view="settings"
+        >
+          <span>Pengaturan Umum</span>
+        </button>
+        <button
+          type="button"
+          id="opt-tab-feedback"
+          class="tab-btn"
+          role="tab"
+          aria-selected="false"
+          aria-controls="view-feedback"
+          data-view="feedback"
+        >
+          <span>Laporan Umpan Balik</span>
+          <span class="tab-badge" id="nav-fb-count">0</span>
+        </button>
+        <button
+          type="button"
+          id="opt-tab-custom"
+          class="tab-btn"
+          role="tab"
+          aria-selected="false"
+          aria-controls="view-custom"
+          data-view="custom"
+        >
+          <span>Kamus Kustom</span>
+          <span class="tab-badge" id="nav-custom-count">0</span>
+        </button>
+        <button
+          type="button"
+          id="opt-tab-learned"
+          class="tab-btn"
+          role="tab"
+          aria-selected="false"
+          aria-controls="view-learned"
+          data-view="learned"
+        >
+          <span>Auto-Learn Offline</span>
+          <span class="tab-badge" id="nav-learned-count">0</span>
+        </button>
+      </nav>
+
+      <div id="view-settings" class="view-panel" role="tabpanel" aria-labelledby="opt-tab-settings" data-view-panel="settings">
+        <div class="grid">
+          <section class="card">
+            <h2>Preferensi Ekstensi</h2>
+            <label class="row">
+              <span>Saran Otomatis di Lesson Duolingo</span>
+              <input type="checkbox" id="opt-enabled" checked />
+            </label>
+            <label class="row">
+              <span>Tampilkan Catatan Tata Bahasa</span>
+              <input type="checkbox" id="opt-grammar" checked />
+            </label>
+            <label class="row">
+              <span>Mode Fallback AI (saat kalimat belum ada di kamus)</span>
+              <input type="checkbox" id="opt-ai" checked />
+            </label>
+            <label class="row">
+              <span>Auto-Learn Permanen (simpan hasil AI ke penyimpanan offline)</span>
+              <input type="checkbox" id="opt-autolearn" checked />
+            </label>
+            <label class="row">
+              <span>Ambil Screenshot Layar Otomatis saat Klik Dislike (maks. 15 terbaru)</span>
+              <input type="checkbox" id="opt-screenshot" checked />
+            </label>
+            <label class="row">
+              <span>Mode Belajar Mandiri (Mulai terlipat jadi ikon — klik ikon jika butuh hint)</span>
+              <input type="checkbox" id="opt-study-mode" />
+            </label>
+            <label class="row">
+              <span>Upload Log Ringkas Otomatis ke Server (tanpa screenshot berat)</span>
+              <input type="checkbox" id="opt-auto-upload" checked />
+            </label>
+            <label class="row">
+              <span>Tampilkan Tombol "Masukkan Jawaban" di Popup (ketik / pilih manual, tidak klik Periksa)</span>
+              <input type="checkbox" id="opt-answer-insert" checked />
+            </label>
+
+            <div class="field">
+              <span class="label">Arah Bahasa</span>
+              <div class="segmented segmented-3" role="group" aria-label="Arah kursus bahasa">
+                <button type="button" id="opt-dir-auto" class="seg-btn active">Otomatis</button>
+                <button type="button" id="opt-dir-en-it" class="seg-btn">EN → IT</button>
+                <button type="button" id="opt-dir-it-en" class="seg-btn">IT → EN</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label class="label" for="opt-popup-position">Posisi Popup Hints di Duolingo</label>
+              <select id="opt-popup-position">
+                <option value="near-challenge">Dinamis (Dekat Materi Latihan)</option>
+                <option value="bottom-right" selected>Pojok Kanan Bawah</option>
+                <option value="bottom-left">Pojok Kiri Bawah</option>
+                <option value="top-right">Pojok Kanan Atas</option>
+                <option value="top-left">Pojok Kiri Atas</option>
+                <option value="custom">Posisi Bebas (Hasil Geser)</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <span class="label">Tema Popup Hints (Light / Dark Mode)</span>
+              <div class="segmented segmented-3" role="group" aria-label="Tema popup hints">
+                <button type="button" id="opt-theme-auto" class="seg-btn active">Ikuti Duolingo</button>
+                <button type="button" id="opt-theme-light" class="seg-btn">Terang</button>
+                <button type="button" id="opt-theme-dark" class="seg-btn">Gelap</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <div class="card-head">
+                <span id="opt-popup-size-info" class="label">Ukuran Popup Tersimpan: Otomatis</span>
+                <button type="button" id="opt-popup-layout-reset" class="btn-subtle">Reset Ukuran &amp; Posisi</button>
+              </div>
+              <p class="hint">Seret tepi/sudut popup di halaman Duolingo untuk mengatur lebar &amp; tinggi. Preferensi posisi dan ukuran otomatis tersimpan.</p>
+            </div>
+
+            <div class="field">
+              <label class="label" for="opt-endpoint">URL Server Fallback AI (/api/solve)</label>
+              <input id="opt-endpoint" type="url" placeholder="https://juniors-hints.ai.studio/api/solve" />
+              <div class="btn-row">
+                <button type="button" id="opt-endpoint-save" class="btn-primary">Simpan URL</button>
+                <button type="button" id="opt-endpoint-test" class="btn-secondary">Tes Koneksi AI</button>
+                <button type="button" id="opt-endpoint-open" class="btn-subtle">Buka Server</button>
+                <button type="button" id="opt-endpoint-reset" class="btn-subtle">Reset Bawaan</button>
+              </div>
+              <p id="opt-endpoint-status" class="hint" role="status"></p>
+            </div>
+          </section>
+
+          <section class="card">
+            <h2>Tambah ke Kamus Kustom</h2>
+            <div class="field">
+              <label class="label" for="opt-custom-en">Bahasa Inggris</label>
+              <input id="opt-custom-en" type="text" placeholder="Contoh: Good night, sleep well" />
+            </div>
+            <div class="field">
+              <label class="label" for="opt-custom-it">Bahasa Italia</label>
+              <input id="opt-custom-it" type="text" placeholder="Contoh: Buonanotte, dormi bene" />
+            </div>
+            <div class="field">
+              <label class="label" for="opt-custom-note">Catatan Tata Bahasa (opsional)</label>
+              <input id="opt-custom-note" type="text" placeholder="Catatan singkat…" />
+            </div>
+            <button type="button" id="opt-custom-add" class="btn-primary">Simpan ke Kamus Kustom</button>
+            <p class="hint">
+              Tip cadangan: Chrome menghapus data ekstensi jika diuninstall. Simpan file
+              <strong>juniors-hints-backup.json</strong> di folder pilihan Anda agar preferensi,
+              Kamus Kustom, dan hasil Auto-Learn mudah dipulihkan kapan saja.
+            </p>
+          </section>
+        </div>
+
         <section class="card">
-          <h2>Preferensi Ekstensi</h2>
-          <label class="row">
-            <span>Saran Otomatis di Lesson Duolingo</span>
-            <input type="checkbox" id="opt-enabled" checked />
-          </label>
-          <label class="row">
-            <span>Tampilkan Catatan Tata Bahasa</span>
-            <input type="checkbox" id="opt-grammar" checked />
-          </label>
-          <label class="row">
-            <span>Mode Fallback AI (saat kalimat belum ada di kamus)</span>
-            <input type="checkbox" id="opt-ai" checked />
-          </label>
-          <label class="row">
-            <span>Auto-Learn Permanen (simpan hasil AI ke penyimpanan offline)</span>
-            <input type="checkbox" id="opt-autolearn" checked />
-          </label>
-          <label class="row">
-            <span>Ambil Screenshot Layar Otomatis saat Klik Dislike (maks. 15 terbaru)</span>
-            <input type="checkbox" id="opt-screenshot" checked />
-          </label>
-          <label class="row">
-            <span>Mode Belajar Mandiri (Mulai terlipat jadi ikon — klik ikon jika butuh hint)</span>
-            <input type="checkbox" id="opt-study-mode" />
-          </label>
-          <label class="row">
-            <span>Upload Log Ringkas Otomatis ke Server (tanpa screenshot berat)</span>
-            <input type="checkbox" id="opt-auto-upload" checked />
-          </label>
-
-          <div class="field">
-            <span class="label">Arah Bahasa</span>
-            <div class="segmented segmented-3" role="group" aria-label="Arah kursus bahasa">
-              <button type="button" id="opt-dir-auto" class="seg-btn active">Otomatis</button>
-              <button type="button" id="opt-dir-en-it" class="seg-btn">EN → IT</button>
-              <button type="button" id="opt-dir-it-en" class="seg-btn">IT → EN</button>
-            </div>
+          <div class="card-head">
+            <h2>Sinkronisasi Log Otomatis (Tanpa Token · Bisa Dimatikan)</h2>
+            <span id="opt-sync-device-id" class="hint"></span>
           </div>
-
+          <p class="hint">
+            Secara bawaan menyala agar semua perangkat dapat ikut membantu menyempurnakan akurasi Junior's Hints tanpa perlu login atau menempel token. Hanya <strong>data teks ringkas</strong> (jawaban benar &amp; salah, koreksi, versi ekstensi, dan ID perangkat acak — <strong>tanpa screenshot</strong> dan tanpa akun pribadi) yang diunggah. Anda dapat mematikannya kapan saja lewat centang <strong>Upload Log Ringkas Otomatis</strong> di atas.
+          </p>
           <div class="field">
-            <label class="label" for="opt-popup-position">Posisi Popup Hints di Duolingo</label>
-            <select id="opt-popup-position">
-              <option value="near-challenge">Dinamis (Dekat Materi Latihan)</option>
-              <option value="bottom-right" selected>Pojok Kanan Bawah</option>
-              <option value="bottom-left">Pojok Kiri Bawah</option>
-              <option value="top-right">Pojok Kanan Atas</option>
-              <option value="top-left">Pojok Kiri Atas</option>
-              <option value="custom">Posisi Bebas (Hasil Geser)</option>
-            </select>
+            <label class="label" for="opt-sync-device-label">Nama Perangkat (opsional)</label>
+            <input
+              id="opt-sync-device-label"
+              type="text"
+              maxlength="64"
+              placeholder="Contoh: Laptop Kerja, PC Rumah"
+            />
           </div>
-
-          <div class="field">
-            <span class="label">Tema Popup Hints (Light / Dark Mode)</span>
-            <div class="segmented segmented-3" role="group" aria-label="Tema popup hints">
-              <button type="button" id="opt-theme-auto" class="seg-btn active">Ikuti Duolingo</button>
-              <button type="button" id="opt-theme-light" class="seg-btn">Terang</button>
-              <button type="button" id="opt-theme-dark" class="seg-btn">Gelap</button>
-            </div>
+          <div class="btn-row">
+            <button type="button" id="opt-sync-save" class="btn-primary">Simpan Nama</button>
+            <button type="button" id="opt-sync-test" class="btn-secondary">Tes Koneksi Log</button>
+            <button type="button" id="opt-sync-now" class="btn-secondary">Sinkronkan Sekarang</button>
           </div>
-
-          <div class="field">
-            <div class="card-head">
-              <span id="opt-popup-size-info" class="label">Ukuran Popup Tersimpan: Otomatis</span>
-              <button type="button" id="opt-popup-layout-reset" class="btn-subtle">Reset Ukuran &amp; Posisi</button>
-            </div>
-            <p class="hint">Seret tepi/sudut popup di halaman Duolingo untuk mengatur lebar &amp; tinggi. Preferensi posisi dan ukuran otomatis tersimpan.</p>
-          </div>
-
-          <div class="field">
-            <label class="label" for="opt-endpoint">URL Server Fallback AI (/api/solve)</label>
-            <input id="opt-endpoint" type="url" placeholder="https://juniors-hints.ai.studio/api/solve" />
-            <div class="btn-row">
-              <button type="button" id="opt-endpoint-save" class="btn-primary">Simpan URL</button>
-              <button type="button" id="opt-endpoint-test" class="btn-secondary">Tes Koneksi AI</button>
-              <button type="button" id="opt-endpoint-open" class="btn-subtle">Buka Server</button>
-              <button type="button" id="opt-endpoint-reset" class="btn-subtle">Reset Bawaan</button>
-            </div>
-            <p id="opt-endpoint-status" class="hint" role="status"></p>
-          </div>
+          <p id="opt-sync-status" class="hint" role="status"></p>
         </section>
 
         <section class="card">
-          <h2>Tambah ke Kamus Kustom</h2>
-          <div class="field">
-            <label class="label" for="opt-custom-en">Bahasa Inggris</label>
-            <input id="opt-custom-en" type="text" placeholder="Contoh: Good night, sleep well" />
+          <div class="card-head">
+            <h2>Data, Riwayat &amp; Kamus Tersimpan</h2>
+            <span class="hint">Dibuka di halaman terpisah dengan pencarian &amp; paginasi</span>
           </div>
-          <div class="field">
-            <label class="label" for="opt-custom-it">Bahasa Italia</label>
-            <input id="opt-custom-it" type="text" placeholder="Contoh: Buonanotte, dormi bene" />
+          <div class="data-hub-grid">
+            <div class="data-hub-card">
+              <div class="data-hub-meta">
+                <span class="data-hub-label">Laporan Umpan Balik</span>
+                <strong class="data-hub-count" id="hub-fb-count">0</strong>
+              </div>
+              <p class="hint">Ringkasan akurasi, log Like/Dislike, belajar pasif, &amp; ekspor JSON.</p>
+              <button type="button" class="btn-subtle data-hub-btn" data-open-view="feedback">Buka Laporan →</button>
+            </div>
+            <div class="data-hub-card">
+              <div class="data-hub-meta">
+                <span class="data-hub-label">Kamus Kustom</span>
+                <strong class="data-hub-count" id="hub-custom-count">0</strong>
+              </div>
+              <p class="hint">Daftar frasa EN ↔ IT buatan Anda yang tersinkronisasi di browser.</p>
+              <button type="button" class="btn-subtle data-hub-btn" data-open-view="custom">Buka Kamus Kustom →</button>
+            </div>
+            <div class="data-hub-card">
+              <div class="data-hub-meta">
+                <span class="data-hub-label">Auto-Learn Offline</span>
+                <strong class="data-hub-count" id="hub-learned-count">0</strong>
+              </div>
+              <p class="hint">Terjemahan hasil Fallback AI &amp; Duolingo yang disimpan offline.</p>
+              <button type="button" class="btn-subtle data-hub-btn" data-open-view="learned">Buka Auto-Learn →</button>
+            </div>
           </div>
-          <div class="field">
-            <label class="label" for="opt-custom-note">Catatan Tata Bahasa (opsional)</label>
-            <input id="opt-custom-note" type="text" placeholder="Catatan singkat…" />
-          </div>
-          <button type="button" id="opt-custom-add" class="btn-primary">Simpan ke Kamus Kustom</button>
-          <p class="hint">
-            Tip cadangan: Chrome menghapus data ekstensi jika diuninstall. Simpan file
-            <strong>juniors-hints-backup.json</strong> di folder pilihan Anda agar preferensi,
-            Kamus Kustom, dan hasil Auto-Learn mudah dipulihkan kapan saja.
-          </p>
         </section>
       </div>
 
-      <section class="card">
-        <div class="card-head">
-          <h2>Sinkronisasi Log Otomatis (Tanpa Token · Bisa Dimatikan)</h2>
-          <span id="opt-sync-device-id" class="hint"></span>
+      <div id="view-feedback" class="view-panel hidden" role="tabpanel" aria-labelledby="opt-tab-feedback" data-view-panel="feedback">
+        <div class="view-back-bar">
+          <button type="button" class="btn-subtle" data-open-view="settings">← Kembali ke Pengaturan</button>
         </div>
-        <p class="hint">
-          Secara bawaan menyala agar semua perangkat dapat ikut membantu menyempurnakan akurasi Junior's Hints tanpa perlu login atau menempel token. Hanya <strong>data teks ringkas</strong> (jawaban benar &amp; salah, koreksi, versi ekstensi, dan ID perangkat acak — <strong>tanpa screenshot</strong> dan tanpa akun pribadi) yang diunggah. Anda dapat mematikannya kapan saja lewat centang <strong>Upload Log Ringkas Otomatis</strong> di atas.
-        </p>
-        <div class="field">
-          <label class="label" for="opt-sync-device-label">Nama Perangkat (opsional)</label>
-          <input
-            id="opt-sync-device-label"
-            type="text"
-            maxlength="64"
-            placeholder="Contoh: Laptop Kerja, PC Rumah"
-          />
-        </div>
-        <div class="btn-row">
-          <button type="button" id="opt-sync-save" class="btn-primary">Simpan Nama</button>
-          <button type="button" id="opt-sync-test" class="btn-secondary">Tes Koneksi Log</button>
-          <button type="button" id="opt-sync-now" class="btn-secondary">Sinkronkan Sekarang</button>
-        </div>
-        <p id="opt-sync-status" class="hint" role="status"></p>
-      </section>
-
-      <section class="card">
-        <div class="card-head">
-          <h2>Laporan Umpan Balik & Analisis (<span id="opt-fb-total">0</span>)</h2>
-          <div class="btn-row">
-            <button type="button" id="opt-fb-export-compact" class="btn-primary">Ekspor Ringkas (Cepat)</button>
-            <button type="button" id="opt-fb-export" class="btn-secondary">Ekspor Lengkap (+Screenshot)</button>
-            <button type="button" id="opt-fb-copy" class="btn-secondary">Salin JSON Ringkas</button>
-            <button type="button" id="opt-fb-clear" class="link-btn hidden">Bersihkan</button>
-          </div>
-        </div>
-        <p class="hint">
-          Setiap klik <strong>Like</strong>, <strong>Dislike</strong>, <strong>solusi resmi Duolingo</strong>, serta <strong>pembelajaran &amp; evaluasi pasif saat popup terlipat</strong> direkam bersama versi ekstensi, status AI, dan akar masalah. Gunakan <strong>Ekspor Ringkas</strong> untuk analisis cepat.
-        </p>
-        <div class="stats-grid" id="opt-fb-stats">
-          <div class="stat-box"><span class="stat-label">Like (Benar)</span><strong id="opt-fb-likes">0</strong></div>
-          <div class="stat-box"><span class="stat-label">Dislike (Salah)</span><strong id="opt-fb-dislikes">0</strong></div>
-          <div class="stat-box"><span class="stat-label">Menyerah (3x)</span><strong id="opt-fb-gaveup">0</strong></div>
-          <div class="stat-box"><span class="stat-label">Solusi Resmi</span><strong id="opt-fb-official">0</strong></div>
-          <div class="stat-box"><span class="stat-label">Belajar Pasif</span><strong id="opt-fb-passive">0</strong></div>
-          <div class="stat-box"><span class="stat-label">Koreksi Benar</span><strong id="opt-fb-corrections">0</strong></div>
-          <div class="stat-box"><span class="stat-label">Server AI</span><strong id="opt-fb-aihits">0</strong></div>
-          <div class="stat-box"><span class="stat-label">Screenshot</span><strong id="opt-fb-shots">0</strong></div>
-          <div class="stat-box"><span class="stat-label">Akurasi</span><strong id="opt-fb-rate">-</strong></div>
-        </div>
-        <ul id="opt-fb-list" class="entry-list"></ul>
-        <div id="opt-shot-modal" class="shot-modal hidden" role="dialog" aria-modal="true" aria-label="Pratinjau Screenshot Dislike">
-          <div class="shot-modal-card">
-            <div class="card-head">
-              <strong id="opt-shot-title">Screenshot Situasi Layar</strong>
-              <div class="btn-row">
-                <a id="opt-shot-download" class="btn-primary" download="dislike-screenshot.jpg" href="#">Unduh JPG</a>
-                <button type="button" id="opt-shot-close" class="btn-secondary">Tutup</button>
-              </div>
+        <section class="card">
+          <div class="card-head">
+            <h2>Laporan Umpan Balik &amp; Analisis (<span id="opt-fb-total">0</span>)</h2>
+            <div class="btn-row">
+              <button type="button" id="opt-fb-export-compact" class="btn-primary">Ekspor Ringkas (Cepat)</button>
+              <button type="button" id="opt-fb-export" class="btn-secondary">Ekspor Lengkap (+Screenshot)</button>
+              <button type="button" id="opt-fb-copy" class="btn-secondary">Salin JSON Ringkas</button>
+              <button type="button" id="opt-fb-clear" class="link-btn hidden">Bersihkan</button>
             </div>
-            <img id="opt-shot-img" class="shot-modal-img" alt="Screenshot situasi layar Duolingo saat Dislike" />
           </div>
-        </div>
-      </section>
+          <p class="hint">
+            Setiap klik <strong>Like</strong>, <strong>Dislike</strong>, <strong>solusi resmi Duolingo</strong>, serta <strong>pembelajaran &amp; evaluasi pasif saat popup terlipat</strong> direkam bersama versi ekstensi, status AI, dan akar masalah. Gunakan <strong>Ekspor Ringkas</strong> untuk analisis cepat.
+          </p>
+          <div class="stats-grid" id="opt-fb-stats">
+            <div class="stat-box"><span class="stat-label">Like (Benar)</span><strong id="opt-fb-likes">0</strong></div>
+            <div class="stat-box"><span class="stat-label">Dislike (Salah)</span><strong id="opt-fb-dislikes">0</strong></div>
+            <div class="stat-box"><span class="stat-label">Menyerah (3x)</span><strong id="opt-fb-gaveup">0</strong></div>
+            <div class="stat-box"><span class="stat-label">Solusi Resmi</span><strong id="opt-fb-official">0</strong></div>
+            <div class="stat-box"><span class="stat-label">Belajar Pasif</span><strong id="opt-fb-passive">0</strong></div>
+            <div class="stat-box"><span class="stat-label">Koreksi Benar</span><strong id="opt-fb-corrections">0</strong></div>
+            <div class="stat-box"><span class="stat-label">Server AI</span><strong id="opt-fb-aihits">0</strong></div>
+            <div class="stat-box"><span class="stat-label">Screenshot</span><strong id="opt-fb-shots">0</strong></div>
+            <div class="stat-box"><span class="stat-label">Akurasi</span><strong id="opt-fb-rate">-</strong></div>
+          </div>
+          <div class="list-toolbar">
+            <input
+              id="opt-fb-search"
+              type="search"
+              class="toolbar-search"
+              placeholder="Cari prompt, saran, solusi resmi, tipe soal, atau versi…"
+              aria-label="Cari laporan umpan balik"
+            />
+            <select id="opt-fb-filter" class="toolbar-select" aria-label="Filter kategori laporan">
+              <option value="all" selected>Semua Kategori</option>
+              <option value="like">Like (Benar)</option>
+              <option value="dislike">Dislike (Salah)</option>
+              <option value="passive">Belajar Pasif</option>
+              <option value="mismatch">Pasif · Usulan Salah</option>
+              <option value="missed">Pasif · Belajar Baru</option>
+              <option value="gaveup">Menyerah (3x)</option>
+              <option value="correction">Ada Koreksi / Solusi Resmi</option>
+              <option value="screenshot">Ada Screenshot</option>
+            </select>
+            <select id="opt-fb-page-size" class="toolbar-select toolbar-size" aria-label="Jumlah laporan per halaman">
+              <option value="10" selected>10 / halaman</option>
+              <option value="20">20 / halaman</option>
+              <option value="50">50 / halaman</option>
+            </select>
+          </div>
+          <ul id="opt-fb-list" class="entry-list"></ul>
+          <div id="opt-fb-pagination" class="pagination-bar hidden">
+            <span id="opt-fb-page-info" class="pagination-info"></span>
+            <div class="pagination-controls">
+              <button type="button" id="opt-fb-prev" class="page-btn">← Sebelumnya</button>
+              <span id="opt-fb-page-num" class="pagination-page"></span>
+              <button type="button" id="opt-fb-next" class="page-btn">Berikutnya →</button>
+            </div>
+          </div>
+        </section>
+      </div>
 
-      <section class="card">
-        <div class="card-head">
-          <h2>Kamus Kustom (<span id="opt-custom-total">0</span>)</h2>
+      <div id="view-custom" class="view-panel hidden" role="tabpanel" aria-labelledby="opt-tab-custom" data-view-panel="custom">
+        <div class="view-back-bar">
+          <button type="button" class="btn-subtle" data-open-view="settings">← Kembali ke Pengaturan</button>
+          <button type="button" id="opt-custom-jump-add" class="btn-primary">+ Tambah Entri Baru</button>
         </div>
-        <ul id="opt-custom-list" class="entry-list"></ul>
-      </section>
+        <section class="card">
+          <div class="card-head">
+            <h2>Kamus Kustom (<span id="opt-custom-total">0</span>)</h2>
+          </div>
+          <div class="list-toolbar">
+            <input
+              id="opt-custom-search"
+              type="search"
+              class="toolbar-search"
+              placeholder="Cari frasa Inggris, Italia, atau catatan…"
+              aria-label="Cari entri Kamus Kustom"
+            />
+            <select id="opt-custom-page-size" class="toolbar-select toolbar-size" aria-label="Jumlah entri Kamus Kustom per halaman">
+              <option value="10">10 / halaman</option>
+              <option value="15" selected>15 / halaman</option>
+              <option value="30">30 / halaman</option>
+              <option value="50">50 / halaman</option>
+            </select>
+          </div>
+          <ul id="opt-custom-list" class="entry-list"></ul>
+          <div id="opt-custom-pagination" class="pagination-bar hidden">
+            <span id="opt-custom-page-info" class="pagination-info"></span>
+            <div class="pagination-controls">
+              <button type="button" id="opt-custom-prev" class="page-btn">← Sebelumnya</button>
+              <span id="opt-custom-page-num" class="pagination-page"></span>
+              <button type="button" id="opt-custom-next" class="page-btn">Berikutnya →</button>
+            </div>
+          </div>
+        </section>
+      </div>
 
-      <section class="card">
-        <div class="card-head">
-          <h2>Kamus Auto-Learn Offline (<span id="opt-learned-total">0</span>)</h2>
-          <button type="button" id="opt-learned-clear" class="link-btn hidden">Bersihkan Semua</button>
+      <div id="view-learned" class="view-panel hidden" role="tabpanel" aria-labelledby="opt-tab-learned" data-view-panel="learned">
+        <div class="view-back-bar">
+          <button type="button" class="btn-subtle" data-open-view="settings">← Kembali ke Pengaturan</button>
         </div>
-        <ul id="opt-learned-list" class="entry-list"></ul>
-      </section>
+        <section class="card">
+          <div class="card-head">
+            <h2>Kamus Auto-Learn Offline (<span id="opt-learned-total">0</span>)</h2>
+            <button type="button" id="opt-learned-clear" class="link-btn hidden">Bersihkan Semua</button>
+          </div>
+          <div class="list-toolbar">
+            <input
+              id="opt-learned-search"
+              type="search"
+              class="toolbar-search"
+              placeholder="Cari frasa Inggris, Italia, atau catatan Auto-Learn…"
+              aria-label="Cari entri Auto-Learn Offline"
+            />
+            <select id="opt-learned-page-size" class="toolbar-select toolbar-size" aria-label="Jumlah entri Auto-Learn per halaman">
+              <option value="10">10 / halaman</option>
+              <option value="15" selected>15 / halaman</option>
+              <option value="30">30 / halaman</option>
+              <option value="50">50 / halaman</option>
+            </select>
+          </div>
+          <ul id="opt-learned-list" class="entry-list"></ul>
+          <div id="opt-learned-pagination" class="pagination-bar hidden">
+            <span id="opt-learned-page-info" class="pagination-info"></span>
+            <div class="pagination-controls">
+              <button type="button" id="opt-learned-prev" class="page-btn">← Sebelumnya</button>
+              <span id="opt-learned-page-num" class="pagination-page"></span>
+              <button type="button" id="opt-learned-next" class="page-btn">Berikutnya →</button>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <div id="opt-shot-modal" class="shot-modal hidden" role="dialog" aria-modal="true" aria-label="Pratinjau Screenshot Dislike">
+        <div class="shot-modal-card">
+          <div class="card-head">
+            <strong id="opt-shot-title">Screenshot Situasi Layar</strong>
+            <div class="btn-row">
+              <a id="opt-shot-download" class="btn-primary" download="dislike-screenshot.jpg" href="#">Unduh JPG</a>
+              <button type="button" id="opt-shot-close" class="btn-secondary">Tutup</button>
+            </div>
+          </div>
+          <img id="opt-shot-img" class="shot-modal-img" alt="Screenshot situasi layar Duolingo saat Dislike" />
+        </div>
+      </div>
     </main>
     <script src="options.js"></script>
   </body>
@@ -10676,7 +11493,7 @@ body {
 .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .label { font-size: 12px; font-weight: 600; color: #475569; }
 .hint { margin: 0; font-size: 12px; color: #64748b; line-height: 1.5; overflow-wrap: anywhere; }
-input[type="text"], input[type="url"], input[type="password"], select {
+input[type="text"], input[type="url"], input[type="password"], input[type="search"], select {
   width: 100%;
   padding: 9px 11px;
   border: 1px solid #cbd5e1;
@@ -10849,8 +11666,164 @@ input[type="text"], input[type="url"], input[type="password"], select {
   border: 1px solid #e2e8f0;
   background: #0f172a;
 }
+.options-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+}
+.tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #475569;
+  padding: 8px 13px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.tab-btn:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+.tab-btn.active {
+  background: #f0f9ff;
+  color: #0369a1;
+  border-color: #bae6fd;
+}
+.tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: #e2e8f0;
+  color: #334155;
+}
+.tab-btn.active .tab-badge {
+  background: #0369a1;
+  color: #ffffff;
+}
+.view-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.view-back-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+.data-hub-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+.data-hub-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #f8fafc;
+}
+.data-hub-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+.data-hub-label {
+  font-size: 13px;
+  font-weight: 700;
+  color: #0f172a;
+}
+.data-hub-count {
+  font-size: 20px;
+  font-weight: 800;
+  color: #0369a1;
+}
+.data-hub-btn {
+  align-self: flex-start;
+}
+.list-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.toolbar-search {
+  flex: 1 1 240px;
+  min-width: 180px;
+}
+.toolbar-select {
+  width: auto !important;
+  flex: 0 0 auto;
+  min-width: 150px;
+}
+.toolbar-size {
+  min-width: 126px;
+}
+.pagination-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #e2e8f0;
+}
+.pagination-info {
+  font-size: 12px;
+  color: #475569;
+  font-weight: 500;
+}
+.pagination-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pagination-page {
+  font-size: 12px;
+  font-weight: 700;
+  color: #0f172a;
+  padding: 0 4px;
+}
+.page-btn {
+  background: #f8fafc;
+  color: #0f172a;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  padding: 6px 11px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.page-btn:hover:not(:disabled) {
+  background: #f0f9ff;
+  border-color: #7dd3fc;
+  color: #0369a1;
+}
+.page-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 .empty { font-size: 12px; color: #64748b; padding: 6px 0; }
-.hidden { display: none; }
+.hidden { display: none !important; }
 .status-ok { color: #047857; }
 .status-warn { color: #b45309; }
 .status-info { color: #0369a1; }
@@ -10948,6 +11921,7 @@ html[data-theme="dark"] .hint { color: #94a3b8; }
 html[data-theme="dark"] input[type="text"],
 html[data-theme="dark"] input[type="url"],
 html[data-theme="dark"] input[type="password"],
+html[data-theme="dark"] input[type="search"],
 html[data-theme="dark"] select {
   background: #132028;
   border-color: #365364;
@@ -10981,6 +11955,20 @@ html[data-theme="dark"] .fb-shot-btn { background: #1e3340; border-color: #38526
 html[data-theme="dark"] .fb-shot-btn:hover { background: #264252; }
 html[data-theme="dark"] .shot-modal-card { background: #1a2830; border: 1px solid #2f4858; color: #f1f5f9; }
 html[data-theme="dark"] .shot-modal-img { border-color: #2f4858; }
+html[data-theme="dark"] .options-nav { background: #1a2830; border-color: #2f4858; }
+html[data-theme="dark"] .tab-btn { color: #94a3b8; }
+html[data-theme="dark"] .tab-btn:hover { background: #223540; color: #f1f5f9; }
+html[data-theme="dark"] .tab-btn.active { background: #103246; color: #7dd3fc; border-color: #0369a1; }
+html[data-theme="dark"] .tab-badge { background: #223540; color: #cbd5e1; }
+html[data-theme="dark"] .tab-btn.active .tab-badge { background: #0284c7; color: #ffffff; }
+html[data-theme="dark"] .data-hub-card { background: #132028; border-color: #2b4250; }
+html[data-theme="dark"] .data-hub-label { color: #f8fafc; }
+html[data-theme="dark"] .data-hub-count { color: #38bdf8; }
+html[data-theme="dark"] .pagination-bar { border-top-color: #2b4250; }
+html[data-theme="dark"] .pagination-info { color: #94a3b8; }
+html[data-theme="dark"] .pagination-page { color: #f1f5f9; }
+html[data-theme="dark"] .page-btn { background: #1f323d; color: #e2e8f0; border-color: #365364; }
+html[data-theme="dark"] .page-btn:hover:not(:disabled) { background: #103246; border-color: #0284c7; color: #7dd3fc; }
 html[data-theme="dark"] .empty { color: #94a3b8; }
 html[data-theme="dark"] .status-ok { color: #34d399; }
 html[data-theme="dark"] .status-warn { color: #fbbf24; }
@@ -11024,6 +12012,7 @@ html[data-theme="dark"] .status-muted { color: #94a3b8; }
   html:not([data-theme="light"]) input[type="text"],
   html:not([data-theme="light"]) input[type="url"],
   html:not([data-theme="light"]) input[type="password"],
+  html:not([data-theme="light"]) input[type="search"],
   html:not([data-theme="light"]) select {
     background: #132028;
     border-color: #365364;
@@ -11057,6 +12046,20 @@ html[data-theme="dark"] .status-muted { color: #94a3b8; }
   html:not([data-theme="light"]) .fb-shot-btn:hover { background: #264252; }
   html:not([data-theme="light"]) .shot-modal-card { background: #1a2830; border: 1px solid #2f4858; color: #f1f5f9; }
   html:not([data-theme="light"]) .shot-modal-img { border-color: #2f4858; }
+  html:not([data-theme="light"]) .options-nav { background: #1a2830; border-color: #2f4858; }
+  html:not([data-theme="light"]) .tab-btn { color: #94a3b8; }
+  html:not([data-theme="light"]) .tab-btn:hover { background: #223540; color: #f1f5f9; }
+  html:not([data-theme="light"]) .tab-btn.active { background: #103246; color: #7dd3fc; border-color: #0369a1; }
+  html:not([data-theme="light"]) .tab-badge { background: #223540; color: #cbd5e1; }
+  html:not([data-theme="light"]) .tab-btn.active .tab-badge { background: #0284c7; color: #ffffff; }
+  html:not([data-theme="light"]) .data-hub-card { background: #132028; border-color: #2b4250; }
+  html:not([data-theme="light"]) .data-hub-label { color: #f8fafc; }
+  html:not([data-theme="light"]) .data-hub-count { color: #38bdf8; }
+  html:not([data-theme="light"]) .pagination-bar { border-top-color: #2b4250; }
+  html:not([data-theme="light"]) .pagination-info { color: #94a3b8; }
+  html:not([data-theme="light"]) .pagination-page { color: #f1f5f9; }
+  html:not([data-theme="light"]) .page-btn { background: #1f323d; color: #e2e8f0; border-color: #365364; }
+  html:not([data-theme="light"]) .page-btn:hover:not(:disabled) { background: #103246; border-color: #0284c7; color: #7dd3fc; }
   html:not([data-theme="light"]) .empty { color: #94a3b8; }
   html:not([data-theme="light"]) .status-ok { color: #34d399; }
   html:not([data-theme="light"]) .status-warn { color: #fbbf24; }
@@ -11140,6 +12143,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const optScreenshot = document.getElementById('opt-screenshot');
   const optStudyMode = document.getElementById('opt-study-mode');
   const optAutoUpload = document.getElementById('opt-auto-upload');
+  const optAnswerInsert = document.getElementById('opt-answer-insert');
   const optSyncDeviceLabel = document.getElementById('opt-sync-device-label');
   const optSyncDeviceId = document.getElementById('opt-sync-device-id');
   const optSyncSave = document.getElementById('opt-sync-save');
@@ -11195,6 +12199,42 @@ document.addEventListener('DOMContentLoaded', () => {
   const optShotDownload = document.getElementById('opt-shot-download');
   const optShotClose = document.getElementById('opt-shot-close');
 
+  const navButtons = Array.from(document.querySelectorAll('.options-nav [data-view]'));
+  const viewPanels = Array.from(document.querySelectorAll('[data-view-panel]'));
+  const openViewButtons = Array.from(document.querySelectorAll('[data-open-view]'));
+  const navFbCount = document.getElementById('nav-fb-count');
+  const navCustomCount = document.getElementById('nav-custom-count');
+  const navLearnedCount = document.getElementById('nav-learned-count');
+  const hubFbCount = document.getElementById('hub-fb-count');
+  const hubCustomCount = document.getElementById('hub-custom-count');
+  const hubLearnedCount = document.getElementById('hub-learned-count');
+  const optCustomJumpAdd = document.getElementById('opt-custom-jump-add');
+
+  const optFbSearch = document.getElementById('opt-fb-search');
+  const optFbFilter = document.getElementById('opt-fb-filter');
+  const optFbPageSize = document.getElementById('opt-fb-page-size');
+  const optFbPagination = document.getElementById('opt-fb-pagination');
+  const optFbPageInfo = document.getElementById('opt-fb-page-info');
+  const optFbPageNum = document.getElementById('opt-fb-page-num');
+  const optFbPrev = document.getElementById('opt-fb-prev');
+  const optFbNext = document.getElementById('opt-fb-next');
+
+  const optCustomSearch = document.getElementById('opt-custom-search');
+  const optCustomPageSize = document.getElementById('opt-custom-page-size');
+  const optCustomPagination = document.getElementById('opt-custom-pagination');
+  const optCustomPageInfo = document.getElementById('opt-custom-page-info');
+  const optCustomPageNum = document.getElementById('opt-custom-page-num');
+  const optCustomPrev = document.getElementById('opt-custom-prev');
+  const optCustomNext = document.getElementById('opt-custom-next');
+
+  const optLearnedSearch = document.getElementById('opt-learned-search');
+  const optLearnedPageSize = document.getElementById('opt-learned-page-size');
+  const optLearnedPagination = document.getElementById('opt-learned-pagination');
+  const optLearnedPageInfo = document.getElementById('opt-learned-page-info');
+  const optLearnedPageNum = document.getElementById('opt-learned-page-num');
+  const optLearnedPrev = document.getElementById('opt-learned-prev');
+  const optLearnedNext = document.getElementById('opt-learned-next');
+
   if (optShotClose && optShotModal) {
     optShotClose.addEventListener('click', () => optShotModal.classList.add('hidden'));
     optShotModal.addEventListener('click', (ev) => {
@@ -11213,6 +12253,79 @@ document.addEventListener('DOMContentLoaded', () => {
   let learnedEntries = [];
   let feedbackLogs = [];
   let dislikedAnswers = {};
+
+  const VALID_VIEWS = ['settings', 'feedback', 'custom', 'learned'];
+  let activeView = 'settings';
+  let fbPage = 1;
+  let fbPageSize = 10;
+  let fbQuery = '';
+  let fbFilter = 'all';
+  let customPage = 1;
+  let customPageSize = 15;
+  let customQuery = '';
+  let learnedPage = 1;
+  let learnedPageSize = 15;
+  let learnedQuery = '';
+
+  function parseHashView() {
+    const raw = String((window.location && window.location.hash) || '').replace(/^#/, '').trim().toLowerCase();
+    return VALID_VIEWS.includes(raw) ? raw : 'settings';
+  }
+
+  function setActiveView(view, updateHash) {
+    const nextView = VALID_VIEWS.includes(view) ? view : 'settings';
+    activeView = nextView;
+    navButtons.forEach((btn) => {
+      const isMatch = btn.getAttribute('data-view') === nextView;
+      btn.classList.toggle('active', isMatch);
+      btn.setAttribute('aria-selected', isMatch ? 'true' : 'false');
+    });
+    viewPanels.forEach((panel) => {
+      const isMatch = panel.getAttribute('data-view-panel') === nextView;
+      panel.classList.toggle('hidden', !isMatch);
+    });
+    if (updateHash !== false) {
+      const targetHash = '#' + nextView;
+      if (window.location && window.location.hash !== targetHash) {
+        try {
+          window.history.replaceState(null, '', targetHash);
+        } catch {
+          window.location.hash = targetHash;
+        }
+      }
+    }
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }
+
+  navButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      setActiveView(btn.getAttribute('data-view') || 'settings', true);
+    });
+  });
+
+  openViewButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      setActiveView(btn.getAttribute('data-open-view') || 'settings', true);
+    });
+  });
+
+  if (optCustomJumpAdd) {
+    optCustomJumpAdd.addEventListener('click', () => {
+      setActiveView('settings', true);
+      if (optCustomEn && typeof optCustomEn.focus === 'function') {
+        optCustomEn.focus();
+      }
+    });
+  }
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('hashchange', () => {
+      setActiveView(parseHashView(), false);
+    });
+  }
+  setActiveView(parseHashView(), false);
 
   function sanitizeDim(val, min, max) {
     if (typeof val !== 'number' || !Number.isFinite(val)) return null;
@@ -11459,9 +12572,78 @@ document.addEventListener('DOMContentLoaded', () => {
     };
   }
 
+  function updatePaginationBar(barEl, infoEl, pageNumEl, prevBtn, nextBtn, totalItems, page, pageSize) {
+    if (!barEl) return { safePage: 1, totalPages: 1, startIdx: 0, endIdx: 0 };
+    if (totalItems <= 0) {
+      barEl.classList.add('hidden');
+      return { safePage: 1, totalPages: 1, startIdx: 0, endIdx: 0 };
+    }
+    const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+    const safePage = Math.max(1, Math.min(page, totalPages));
+    const startIdx = (safePage - 1) * pageSize;
+    const endIdx = Math.min(totalItems, startIdx + pageSize);
+    barEl.classList.remove('hidden');
+    if (infoEl) {
+      infoEl.textContent =
+        'Menampilkan ' + (startIdx + 1) + '–' + endIdx + ' dari ' + totalItems + ' item';
+    }
+    if (pageNumEl) {
+      pageNumEl.textContent = 'Halaman ' + safePage + ' / ' + totalPages;
+    }
+    if (prevBtn) prevBtn.disabled = safePage <= 1;
+    if (nextBtn) nextBtn.disabled = safePage >= totalPages;
+    return { safePage, totalPages, startIdx, endIdx };
+  }
+
+  function matchesFeedbackFilter(item, filterKey) {
+    if (!item || typeof item !== 'object') return false;
+    if (filterKey === 'all') return true;
+    if (filterKey === 'like') return item.vote === 'like';
+    if (filterKey === 'dislike') return item.vote === 'dislike';
+    if (filterKey === 'passive') {
+      return (
+        item.captureMode === 'passive_collapsed' ||
+        item.captureMode === 'passive_expanded' ||
+        Boolean(item.passiveOutcome)
+      );
+    }
+    if (filterKey === 'mismatch') return item.passiveOutcome === 'eval_mismatch';
+    if (filterKey === 'missed') return item.passiveOutcome === 'eval_missed';
+    if (filterKey === 'gaveup') return Boolean(item.gaveUp);
+    if (filterKey === 'correction') {
+      return Boolean(
+        (item.userCorrectAnswer && String(item.userCorrectAnswer).trim()) ||
+          (item.duolingoOfficialAnswer && String(item.duolingoOfficialAnswer).trim())
+      );
+    }
+    if (filterKey === 'screenshot') return Boolean(item.screenshotDataUrl);
+    return true;
+  }
+
+  function matchesFeedbackQuery(item, q) {
+    if (!q) return true;
+    const hay = [
+      item.promptText,
+      item.suggestedAnswer,
+      item.duolingoOfficialAnswer,
+      item.userCorrectAnswer,
+      item.challengeType,
+      item.source,
+      item.extensionVersion,
+      item.failureCategory,
+      item.aiStatus,
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return hay.includes(q);
+  }
+
   function renderFeedbackSection() {
     const report = buildAnalysisReport({ includeScreenshots: true });
     if (optFbTotal) optFbTotal.textContent = String(report.summary.totalVotes);
+    if (navFbCount) navFbCount.textContent = String(feedbackLogs.length);
+    if (hubFbCount) hubFbCount.textContent = String(feedbackLogs.length);
     if (optFbLikes) optFbLikes.textContent = String(report.summary.totalLikes);
     if (optFbDislikes) optFbDislikes.textContent = String(report.summary.totalDislikes);
     if (optFbGaveUp) optFbGaveUp.textContent = String(report.summary.totalGaveUp);
@@ -11483,6 +12665,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!optFbList) return;
     optFbList.textContent = '';
     if (!feedbackLogs.length) {
+      updatePaginationBar(optFbPagination, optFbPageInfo, optFbPageNum, optFbPrev, optFbNext, 0, 1, fbPageSize);
       const li = document.createElement('li');
       li.className = 'empty';
       li.textContent =
@@ -11491,7 +12674,32 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    feedbackLogs.slice(0, 30).forEach((item) => {
+    const q = fbQuery.trim().toLowerCase();
+    const filtered = feedbackLogs.filter(
+      (item) => matchesFeedbackFilter(item, fbFilter) && matchesFeedbackQuery(item, q)
+    );
+    if (!filtered.length) {
+      updatePaginationBar(optFbPagination, optFbPageInfo, optFbPageNum, optFbPrev, optFbNext, 0, 1, fbPageSize);
+      const li = document.createElement('li');
+      li.className = 'empty';
+      li.textContent = 'Tidak ada log yang cocok dengan pencarian atau filter saat ini.';
+      optFbList.appendChild(li);
+      return;
+    }
+
+    const pageState = updatePaginationBar(
+      optFbPagination,
+      optFbPageInfo,
+      optFbPageNum,
+      optFbPrev,
+      optFbNext,
+      filtered.length,
+      fbPage,
+      fbPageSize
+    );
+    fbPage = pageState.safePage;
+
+    filtered.slice(pageState.startIdx, pageState.endIdx).forEach((item) => {
       const li = document.createElement('li');
       li.className = 'entry-item';
 
@@ -11584,9 +12792,27 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  function renderEntryList(container, entries, emptyText, onRemove) {
+  function renderPaginatedEntryList(config) {
+    const {
+      container,
+      entries,
+      query,
+      page,
+      pageSize,
+      setPage,
+      emptyText,
+      noMatchText,
+      paginationBar,
+      pageInfo,
+      pageNum,
+      prevBtn,
+      nextBtn,
+      onRemove,
+    } = config;
+    if (!container) return;
     container.textContent = '';
     if (!entries.length) {
+      updatePaginationBar(paginationBar, pageInfo, pageNum, prevBtn, nextBtn, 0, 1, pageSize);
       const li = document.createElement('li');
       li.className = 'empty';
       li.textContent = emptyText;
@@ -11594,7 +12820,40 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    entries.forEach((item, index) => {
+    const q = String(query || '').trim().toLowerCase();
+    const indexed = [];
+    for (let i = 0; i < entries.length; i++) {
+      const item = entries[i];
+      if (!item) continue;
+      if (q) {
+        const hay = ((item.en || '') + ' ' + (item.it || '') + ' ' + (item.note || '')).toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+      indexed.push({ item, originalIndex: i });
+    }
+
+    if (!indexed.length) {
+      updatePaginationBar(paginationBar, pageInfo, pageNum, prevBtn, nextBtn, 0, 1, pageSize);
+      const li = document.createElement('li');
+      li.className = 'empty';
+      li.textContent = noMatchText;
+      container.appendChild(li);
+      return;
+    }
+
+    const pageState = updatePaginationBar(
+      paginationBar,
+      pageInfo,
+      pageNum,
+      prevBtn,
+      nextBtn,
+      indexed.length,
+      page,
+      pageSize
+    );
+    setPage(pageState.safePage);
+
+    indexed.slice(pageState.startIdx, pageState.endIdx).forEach(({ item, originalIndex }) => {
       const li = document.createElement('li');
       li.className = 'entry-item';
 
@@ -11624,7 +12883,8 @@ document.addEventListener('DOMContentLoaded', () => {
       delBtn.type = 'button';
       delBtn.className = 'entry-del';
       delBtn.textContent = 'Hapus';
-      delBtn.addEventListener('click', () => onRemove(index));
+      delBtn.setAttribute('aria-label', 'Hapus ' + item.en);
+      delBtn.addEventListener('click', () => onRemove(originalIndex));
 
       li.appendChild(body);
       li.appendChild(delBtn);
@@ -11632,36 +12892,166 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  function renderAllLists() {
-    optCustomTotal.textContent = String(customEntries.length);
-    optLearnedTotal.textContent = String(learnedEntries.length);
-    optLearnedClear.classList.toggle('hidden', learnedEntries.length === 0);
-
-    renderFeedbackSection();
-
-    renderEntryList(
-      optCustomList,
-      customEntries,
-      'Belum ada entri Kamus Kustom. Tambahkan lewat formulir di atas.',
-      (idx) => {
+  function renderCustomSection() {
+    if (optCustomTotal) optCustomTotal.textContent = String(customEntries.length);
+    if (navCustomCount) navCustomCount.textContent = String(customEntries.length);
+    if (hubCustomCount) hubCustomCount.textContent = String(customEntries.length);
+    renderPaginatedEntryList({
+      container: optCustomList,
+      entries: customEntries,
+      query: customQuery,
+      page: customPage,
+      pageSize: customPageSize,
+      setPage: (p) => {
+        customPage = p;
+      },
+      emptyText: 'Belum ada entri Kamus Kustom. Tambahkan lewat tab Pengaturan Umum.',
+      noMatchText: 'Tidak ada entri Kamus Kustom yang cocok dengan pencarian Anda.',
+      paginationBar: optCustomPagination,
+      pageInfo: optCustomPageInfo,
+      pageNum: optCustomPageNum,
+      prevBtn: optCustomPrev,
+      nextBtn: optCustomNext,
+      onRemove: (idx) => {
         customEntries = customEntries.filter((_, i) => i !== idx);
         saveSync({ customEntries });
-        renderAllLists();
+        renderCustomSection();
         setStatus('Entri dihapus dari Kamus Kustom.');
-      }
-    );
+      },
+    });
+  }
 
-    renderEntryList(
-      optLearnedList,
-      learnedEntries,
-      'Belum ada frasa Auto-Learn. Hasil Fallback AI di Duolingo akan tersimpan otomatis di sini.',
-      (idx) => {
+  function renderLearnedSection() {
+    if (optLearnedTotal) optLearnedTotal.textContent = String(learnedEntries.length);
+    if (navLearnedCount) navLearnedCount.textContent = String(learnedEntries.length);
+    if (hubLearnedCount) hubLearnedCount.textContent = String(learnedEntries.length);
+    if (optLearnedClear) optLearnedClear.classList.toggle('hidden', learnedEntries.length === 0);
+    renderPaginatedEntryList({
+      container: optLearnedList,
+      entries: learnedEntries,
+      query: learnedQuery,
+      page: learnedPage,
+      pageSize: learnedPageSize,
+      setPage: (p) => {
+        learnedPage = p;
+      },
+      emptyText: 'Belum ada frasa Auto-Learn. Hasil Fallback AI di Duolingo akan tersimpan otomatis di sini.',
+      noMatchText: 'Tidak ada frasa Auto-Learn yang cocok dengan pencarian Anda.',
+      paginationBar: optLearnedPagination,
+      pageInfo: optLearnedPageInfo,
+      pageNum: optLearnedPageNum,
+      prevBtn: optLearnedPrev,
+      nextBtn: optLearnedNext,
+      onRemove: (idx) => {
         learnedEntries = learnedEntries.filter((_, i) => i !== idx);
         saveLocal({ learnedEntries });
-        renderAllLists();
+        renderLearnedSection();
         setStatus('Entri dihapus dari Kamus Auto-Learn.');
+      },
+    });
+  }
+
+  function renderAllLists() {
+    renderFeedbackSection();
+    renderCustomSection();
+    renderLearnedSection();
+  }
+
+  if (optFbSearch) {
+    optFbSearch.addEventListener('input', () => {
+      fbQuery = optFbSearch.value || '';
+      fbPage = 1;
+      renderFeedbackSection();
+    });
+  }
+  if (optFbFilter) {
+    optFbFilter.addEventListener('change', () => {
+      fbFilter = optFbFilter.value || 'all';
+      fbPage = 1;
+      renderFeedbackSection();
+    });
+  }
+  if (optFbPageSize) {
+    optFbPageSize.addEventListener('change', () => {
+      const n = parseInt(optFbPageSize.value, 10);
+      fbPageSize = Number.isFinite(n) && n > 0 ? n : 10;
+      fbPage = 1;
+      renderFeedbackSection();
+    });
+  }
+  if (optFbPrev) {
+    optFbPrev.addEventListener('click', () => {
+      if (fbPage > 1) {
+        fbPage -= 1;
+        renderFeedbackSection();
       }
-    );
+    });
+  }
+  if (optFbNext) {
+    optFbNext.addEventListener('click', () => {
+      fbPage += 1;
+      renderFeedbackSection();
+    });
+  }
+
+  if (optCustomSearch) {
+    optCustomSearch.addEventListener('input', () => {
+      customQuery = optCustomSearch.value || '';
+      customPage = 1;
+      renderCustomSection();
+    });
+  }
+  if (optCustomPageSize) {
+    optCustomPageSize.addEventListener('change', () => {
+      const n = parseInt(optCustomPageSize.value, 10);
+      customPageSize = Number.isFinite(n) && n > 0 ? n : 15;
+      customPage = 1;
+      renderCustomSection();
+    });
+  }
+  if (optCustomPrev) {
+    optCustomPrev.addEventListener('click', () => {
+      if (customPage > 1) {
+        customPage -= 1;
+        renderCustomSection();
+      }
+    });
+  }
+  if (optCustomNext) {
+    optCustomNext.addEventListener('click', () => {
+      customPage += 1;
+      renderCustomSection();
+    });
+  }
+
+  if (optLearnedSearch) {
+    optLearnedSearch.addEventListener('input', () => {
+      learnedQuery = optLearnedSearch.value || '';
+      learnedPage = 1;
+      renderLearnedSection();
+    });
+  }
+  if (optLearnedPageSize) {
+    optLearnedPageSize.addEventListener('change', () => {
+      const n = parseInt(optLearnedPageSize.value, 10);
+      learnedPageSize = Number.isFinite(n) && n > 0 ? n : 15;
+      learnedPage = 1;
+      renderLearnedSection();
+    });
+  }
+  if (optLearnedPrev) {
+    optLearnedPrev.addEventListener('click', () => {
+      if (learnedPage > 1) {
+        learnedPage -= 1;
+        renderLearnedSection();
+      }
+    });
+  }
+  if (optLearnedNext) {
+    optLearnedNext.addEventListener('click', () => {
+      learnedPage += 1;
+      renderLearnedSection();
+    });
   }
 
   function loadAll() {
@@ -11674,6 +13064,7 @@ document.addEventListener('DOMContentLoaded', () => {
           aiFallback: true,
           autoLearn: true,
           autoUploadLogs: true,
+          enableAnswerInsert: true,
           deviceLabel: '',
           captureScreenshotOnDislike: true,
           studyModeAutoCollapse: false,
@@ -11691,6 +13082,7 @@ document.addEventListener('DOMContentLoaded', () => {
           optAi.checked = Boolean(res.aiFallback);
           optAutoLearn.checked = res.autoLearn !== false;
           if (optAutoUpload) optAutoUpload.checked = res.autoUploadLogs !== false;
+          if (optAnswerInsert) optAnswerInsert.checked = res.enableAnswerInsert !== false;
           if (optSyncDeviceLabel) {
             optSyncDeviceLabel.value = typeof res.deviceLabel === 'string' ? res.deviceLabel : '';
           }
@@ -11795,6 +13187,16 @@ document.addEventListener('DOMContentLoaded', () => {
         optAutoUpload.checked
           ? 'Upload log ringkas otomatis ke server diaktifkan.'
           : 'Upload log otomatis dimatikan. Semua log tetap disimpan lokal di perangkat ini.'
+      );
+    });
+  }
+  if (optAnswerInsert) {
+    optAnswerInsert.addEventListener('change', () => {
+      saveSync({ enableAnswerInsert: optAnswerInsert.checked });
+      setStatus(
+        optAnswerInsert.checked
+          ? 'Tombol "Masukkan Jawaban" di popup Duolingo diaktifkan.'
+          : 'Tombol "Masukkan Jawaban" disembunyikan.'
       );
     });
   }
@@ -12043,6 +13445,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   optLearnedClear.addEventListener('click', () => {
     learnedEntries = [];
+    learnedPage = 1;
     saveLocal({ learnedEntries: [] });
     renderAllLists();
     setStatus('Semua entri Auto-Learn dibersihkan.');
@@ -12095,6 +13498,7 @@ document.addEventListener('DOMContentLoaded', () => {
   if (optFbClear) {
     optFbClear.addEventListener('click', () => {
       feedbackLogs = [];
+      fbPage = 1;
       dislikedAnswers = {};
       saveLocal({ feedbackLogs: [], dislikedAnswers: {} });
       renderAllLists();
@@ -12116,6 +13520,7 @@ document.addEventListener('DOMContentLoaded', () => {
         aiFallback: optAi.checked,
         autoLearn: optAutoLearn.checked,
         autoUploadLogs: optAutoUpload ? optAutoUpload.checked : true,
+        enableAnswerInsert: optAnswerInsert ? optAnswerInsert.checked : true,
         deviceLabel: optSyncDeviceLabel ? optSyncDeviceLabel.value.trim().slice(0, 64) : '',
         captureScreenshotOnDislike: optScreenshot ? optScreenshot.checked : true,
         direction,
@@ -12195,6 +13600,10 @@ document.addEventListener('DOMContentLoaded', () => {
         if (typeof p.autoUploadLogs === 'boolean') {
           if (optAutoUpload) optAutoUpload.checked = p.autoUploadLogs;
           syncPatch.autoUploadLogs = p.autoUploadLogs;
+        }
+        if (typeof p.enableAnswerInsert === 'boolean') {
+          if (optAnswerInsert) optAnswerInsert.checked = p.enableAnswerInsert;
+          syncPatch.enableAnswerInsert = p.enableAnswerInsert;
         }
         if (typeof p.deviceLabel === 'string') {
           const cleanLabel = p.deviceLabel.trim().slice(0, 64);

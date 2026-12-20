@@ -2155,4 +2155,123 @@ test('custom themed scrollbars are applied consistently across floating popup, e
   assert.ok(popupCss.includes('min-width: 360px;'));
 });
 
+test('extension options page separates Feedback, Custom Dictionary, and Auto-Learn into dedicated tabbed views with search and pagination', () => {
+  const files = getExtensionSourceFiles('https://juniors-hints.ai.studio');
+  const byPath = new Map(files.map((f) => [f.path, f.content]));
+  const optionsHtml = byPath.get('options.html') || '';
+  const optionsCss = byPath.get('options.css') || '';
+  const optionsJs = byPath.get('options.js') || '';
+
+  // Dedicated tabs & panels
+  for (const id of [
+    'opt-tab-settings',
+    'opt-tab-feedback',
+    'opt-tab-custom',
+    'opt-tab-learned',
+    'view-settings',
+    'view-feedback',
+    'view-custom',
+    'view-learned',
+    'nav-fb-count',
+    'nav-custom-count',
+    'nav-learned-count',
+    'hub-fb-count',
+    'hub-custom-count',
+    'hub-learned-count',
+    'opt-fb-search',
+    'opt-fb-filter',
+    'opt-fb-page-size',
+    'opt-fb-pagination',
+    'opt-fb-prev',
+    'opt-fb-next',
+    'opt-custom-search',
+    'opt-custom-page-size',
+    'opt-custom-pagination',
+    'opt-learned-search',
+    'opt-learned-page-size',
+    'opt-learned-pagination',
+    'opt-shot-modal',
+  ]) {
+    assert.ok(optionsHtml.includes(`id="${id}"`), `options.html missing #${id}`);
+  }
+
+  // Dark mode styles cover new navigation, summary cards, and pagination controls
+  assert.ok(optionsCss.includes('html[data-theme="dark"] .options-nav'));
+  assert.ok(optionsCss.includes('html[data-theme="dark"] .data-hub-card'));
+  assert.ok(optionsCss.includes('html[data-theme="dark"] .page-btn'));
+  assert.ok(optionsCss.includes('html:not([data-theme="light"]) .options-nav'));
+  assert.ok(optionsCss.includes('html:not([data-theme="light"]) .pagination-bar'));
+
+  // JS supports hash routing, pagination bar updates, original-index deletion, and no hardcoded 30-item feedback cap
+  assert.ok(optionsJs.includes("const VALID_VIEWS = ['settings', 'feedback', 'custom', 'learned']"));
+  assert.ok(optionsJs.includes("addEventListener('hashchange'"));
+  assert.ok(optionsJs.includes('function updatePaginationBar('));
+  assert.ok(optionsJs.includes('function renderPaginatedEntryList('));
+  assert.ok(optionsJs.includes('onRemove(originalIndex)'));
+  assert.ok(!optionsJs.includes('feedbackLogs.slice(0, 30)'));
+  assert.doesNotThrow(() => new Function(optionsJs), 'options.js must be valid JavaScript');
+});
+
+test('non-intrusive Masukkan Jawaban feature types natively, uses keyboard shortcuts, excludes speaking/check, and wires toggles', () => {
+  const files = getExtensionSourceFiles('https://juniors-hints.ai.studio');
+  const byPath = new Map(files.map((f) => [f.path, f.content]));
+  const contentJs = byPath.get('content.js') || '';
+  const popupHtml = byPath.get('popup.html') || '';
+  const popupJs = byPath.get('popup.js') || '';
+  const optionsHtml = byPath.get('options.html') || '';
+  const optionsJs = byPath.get('options.js') || '';
+
+  // Core natural typing + keyboard shortcut helpers
+  for (const snippet of [
+    'enableAnswerInsert: true',
+    'function cancelActiveFill(',
+    'function extractShortcutDigit(',
+    'function pressKeyboardDigit(',
+    'function typeTextNaturallyIntoField(',
+    "document.execCommand('insertText', false, ch)",
+    'function findEditableTextFields(',
+    'function collectActiveChoiceButtons(',
+    'function getWordBankTokenButtonsForFill(',
+    'function getSelectedAnswerTrayTokens(',
+    'function canInsertAnswerForData(',
+    'async function insertAnswerIntoDuolingo(',
+    "fillBtn.id = 'pd-insert-answer'",
+    '.btn-fill',
+    '.btn-fill-busy',
+  ]) {
+    assert.ok(contentJs.includes(snippet), `content.js missing ${snippet}`);
+  }
+
+  // Must NEVER tamper with React/DOM property descriptors or React internal props
+  assert.equal(contentJs.includes('Object.getOwnPropertyDescriptor'), false);
+  assert.equal(contentJs.includes('__reactProps'), false);
+  assert.equal(contentJs.includes('__reactFiber'), false);
+
+  // Speaking, audio-only match, and passive Story dialogue must be excluded from auto-insert
+  const canInsertStart = contentJs.indexOf('function canInsertAnswerForData(');
+  const canInsertEnd = contentJs.indexOf('async function insertAnswerIntoDuolingo(');
+  assert.ok(canInsertStart > 0 && canInsertEnd > canInsertStart);
+  const canInsertBody = contentJs.slice(canInsertStart, canInsertEnd);
+  assert.ok(canInsertBody.includes("type === 'speaking'"));
+  assert.ok(canInsertBody.includes("type === 'listen_match'"));
+  assert.ok(canInsertBody.includes("type === 'story_line'"));
+
+  // Fill engine must NEVER click Duolingo Check/Continue button
+  const fillBody = contentJs.slice(canInsertEnd, contentJs.indexOf('function handleUserCorrectionSubmit('));
+  assert.equal(fillBody.includes('player-next'), false);
+
+  // Toggles & backup persistence in popup and options
+  assert.ok(popupHtml.includes('id="toggle-answer-insert"'));
+  assert.ok(popupJs.includes('enableAnswerInsert'));
+  assert.ok(popupJs.includes('toggle-answer-insert'));
+  assert.ok(optionsHtml.includes('id="opt-answer-insert"'));
+  assert.ok(optionsJs.includes('enableAnswerInsert'));
+  assert.ok(optionsJs.includes('opt-answer-insert'));
+
+  // All generated JS files must parse cleanly
+  for (const scriptName of ['dictionary.js', 'background.js', 'content.js', 'popup.js', 'options.js']) {
+    const src = byPath.get(scriptName) || '';
+    assert.doesNotThrow(() => new Function(src), `${scriptName} must be valid JavaScript`);
+  }
+});
 

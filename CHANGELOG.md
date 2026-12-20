@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.8] - 2026-12-20
+
+### Added
+- Added an optional manual **Masukkan Jawaban** button to the Duolingo floating popup (with live **Batal** cancel support and an `enableAnswerInsert` toggle in Popup and Options): types character-by-character via the browser's native text input pipeline (`document.execCommand('insertText')`) without tampering with Duolingo/React internals, prioritizes Duolingo's keyboard number shortcuts (`1`–`9`/`0`) for Multiple Choice, Story choices, Word Bank, and Match Pairs with paced click fallback, hides automatically on Speaking / Listen Match / passive Story dialogue, and never presses Check/Continue.
+
+## [2.6.7] - 2026-12-20
+
+### Changed
+- Reorganized the Extension Options page (`options.html`, `options.css`, `options.js`) into dedicated tabbed sub-views (`Pengaturan Umum`, `Laporan Umpan Balik`, `Kamus Kustom`, `Auto-Learn Offline`) with URL hash navigation, summary launcher cards, search/category filtering, page-size selectors, and pagination (lifting the previous 30-item feedback display cap) in both light and dark modes.
+
 ## [2.6.6] - 2026-12-19
 
 ### Changed
