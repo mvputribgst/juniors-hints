@@ -2480,5 +2480,118 @@ test('Auto-Learn rename, bundled Auto-Learn cloud sync, and immediate lesson-com
   }
 });
 
+test('live-log root-cause fixes: fill_blank mirror stripping & word-only typing, gapFill cloze, Auto-Learn guards, promoted vocabulary, and Nama Perangkat removal', () => {
+  // 1. All 5 real v2.6.11 fill_blank cases extract ONLY the missing word while preserving full sentence context!
+  const blankCases: Array<{ translation: string; template: string; expectedWord: string; expectedFull: string }> = [
+    {
+      translation: 'una situazione rischiosa',
+      template: 'una situazione ___',
+      expectedWord: 'rischiosa',
+      expectedFull: 'una situazione rischiosa',
+    },
+    {
+      translation: 'Questa ricetta è tua.',
+      template: 'Questa è la tua ___.',
+      expectedWord: 'ricetta',
+      expectedFull: 'Questa è la tua ricetta.',
+    },
+    {
+      translation: 'Dove hai detto di aver messo la libreria?',
+      template: 'Dove hai detto di aver messo la ___?',
+      expectedWord: 'libreria',
+      expectedFull: 'Dove hai detto di aver messo la libreria?',
+    },
+    {
+      translation: 'Forse Luca glieli porterà.',
+      template: 'Forse Luca ___ porterà.',
+      expectedWord: 'glieli',
+      expectedFull: 'Forse Luca glieli porterà.',
+    },
+    {
+      translation: 'La spesa per frequentare il corso di scienza è significativa.',
+      template: 'La ___ per frequentare il corso di scienza è significativa.',
+      expectedWord: 'spesa',
+      expectedFull: 'La spesa per frequentare il corso di scienza è significativa.',
+    },
+  ];
+  for (const c of blankCases) {
+    const extracted = extractMissingBlankParts(c.translation, c.template);
+    assert.ok(extracted, `extractMissingBlankParts failed for ${c.template}`);
+    assert.deepEqual(extracted.missingParts, [c.expectedWord]);
+    assert.equal(extracted.copyText, c.expectedWord);
+    assert.equal(extracted.filledSentence, c.expectedFull);
+  }
+
+  // 2. Promoted Auto-Learn verified phrases & match_pairs vocabulary resolve offline in bundled lexicon
+  const verifiedPrompts = [
+    ['a risky situation', 'una situazione rischiosa'],
+    ['This prescription is yours.', 'Questa è la tua ricetta.'],
+    ['Where did you say you put the bookcase?', 'Dove hai detto di aver messo la libreria?'],
+    ['Perhaps Luca will bring them to him.', 'Forse Luca glieli porterà.'],
+    ['a blue jacket', 'un giubbotto blu'],
+    ['The vegetables we will use tonight are frozen.', 'La verdura che useremo stasera è congelata.'],
+    ['It is better to buy tickets in advance, not at the airport ticket office.', "È meglio comprare i biglietti in anticipo, non alla biglietteria dell'aeroporto."],
+    ['Every detail left me astonished.', 'Ogni dettaglio mi ha lasciato stupefatto.'],
+  ];
+  for (const [en, it] of verifiedPrompts) {
+    const hit = BILINGUAL_LEXICON.find(
+      (e) => e.en.toLowerCase() === en.toLowerCase() && e.it.toLowerCase() === it.toLowerCase()
+    );
+    assert.ok(hit, `Expected promoted lexicon entry: ${en} -> ${it}`);
+  }
+  assert.equal(WORD_GLOSSARY_EN_TO_IT.bookcase, 'libreria');
+  assert.equal(WORD_GLOSSARY_EN_TO_IT.expense, 'spesa');
+  assert.equal(WORD_GLOSSARY_EN_TO_IT.syringe, 'siringa');
+  assert.equal(WORD_GLOSSARY_EN_TO_IT.throat, 'gola');
+
+  // 3. Generated extension files enforce all root-cause fixes & remove Nama Perangkat UI
+  const files = getExtensionSourceFiles('https://juniors-hints.ai.studio');
+  const byPath = new Map(files.map((f) => [f.path, f.content]));
+  const backgroundJs = byPath.get('background.js') || '';
+  const contentJs = byPath.get('content.js') || '';
+  const popupHtml = byPath.get('popup.html') || '';
+  const popupJs = byPath.get('popup.js') || '';
+  const optionsHtml = byPath.get('options.html') || '';
+  const optionsJs = byPath.get('options.js') || '';
+
+  // Mirror-node stripping & gapFill cloze extraction + safe word-only typing guardrail
+  for (const snippet of [
+    'function isDuolingoInputMirrorNode(',
+    'node.contains && node.contains(inp)',
+    '^rgba?\\(\\s*[^,]+,\\s*[^,]+,\\s*[^,]+,\\s*([0-9.]+)(%?)\\s*\\)$',
+    'function extractGapFillBlankTemplate(',
+    'isGapFillChoice',
+    'effectiveBlankParts',
+    'Kata isian belum terisolasi',
+    '(pWords >= 3 && aWords <= 1)',
+    'isGapFillChallenge',
+    'isGapFillCorrection',
+    'gapFillSnapshot',
+  ]) {
+    assert.ok(contentJs.includes(snippet), `content.js missing ${snippet}`);
+  }
+
+  // match_pairs fast-path, gapFill fallback guard, and 20s AI timeout
+  assert.ok(backgroundJs.includes("fastPairs.data.aiStatus = 'fast_online'"));
+  assert.ok(backgroundJs.includes('setTimeout(() => controller.abort(), 20000)'));
+  assert.ok(backgroundJs.includes('if (blankTemplate && cleanChoices.length > 0)'));
+
+  // Nama Perangkat (deviceLabel) UI completely removed from popup, options, and upload payload
+  assert.equal(popupHtml.includes('sync-device-label'), false);
+  assert.equal(popupHtml.includes('Nama perangkat'), false);
+  assert.equal(optionsHtml.includes('opt-sync-device-label'), false);
+  assert.equal(optionsHtml.includes('Nama Perangkat'), false);
+  assert.equal(popupJs.includes('deviceLabel'), false);
+  assert.equal(optionsJs.includes('deviceLabel'), false);
+  assert.equal(backgroundJs.includes('deviceLabel'), false);
+
+  // All 5 generated JS scripts parse cleanly
+  for (const scriptName of ['dictionary.js', 'background.js', 'content.js', 'popup.js', 'options.js']) {
+    const src = byPath.get(scriptName) || '';
+    assert.doesNotThrow(() => new Function(src), `${scriptName} must be valid JavaScript`);
+  }
+});
+
+
 
 

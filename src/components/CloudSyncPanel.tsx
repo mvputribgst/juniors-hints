@@ -698,7 +698,7 @@ export function CloudSyncPanel({ onCopied }: CloudSyncPanelProps) {
                   <option value="all">Semua perangkat ({summary.byDevice.length})</option>
                   {summary.byDevice.map((d) => (
                     <option key={d.deviceId} value={d.deviceId}>
-                      {d.deviceLabel ? `${d.deviceLabel} (${d.deviceId.slice(0, 10)})` : d.deviceId} · {d.count}
+                      {d.deviceId.slice(0, 14)} · {d.count}
                     </option>
                   ))}
                 </select>
@@ -762,7 +762,7 @@ export function CloudSyncPanel({ onCopied }: CloudSyncPanelProps) {
                           )}
                           <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
                             <Laptop className="w-3 h-3 shrink-0" aria-hidden="true" />
-                            <span>{item.deviceLabel || item.deviceId.slice(0, 14)}</span>
+                            <span>{item.deviceId.slice(0, 14)}</span>
                           </span>
                           <span className="font-mono text-[11px] text-slate-500">
                             · {item.challengeType} ({item.resolvedDirection})

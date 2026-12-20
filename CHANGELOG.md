@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.13] - 2026-12-20
+
+### Fixed
+- Fixed `isNodeTextVisiblyHidden` alpha regex matching 3-channel `rgb(0, 0, 0)` black text as transparent and `isDuolingoInputMirrorNode` skipping `<label>` wrappers containing active `<input>` fields, verified end-to-end in headless Chromium.
+
+## [2.6.12] - 2026-12-20
+
+### Fixed
+- Fixed `extractBlankTemplate` on Duolingo `challenge-completeReverseTranslation` capturing hidden sizing-mirror nodes (`_word_`) instead of climbing to the real visible sentence container, which caused `fill_blank` extraction to fail and **Masukkan Jawaban** to type the entire sentence into single-word blank inputs.
+- Added strict missing-word-only isolation and a full-sentence safety guardrail in **Masukkan Jawaban** (while keeping full sentence context displayed underneath in the popup), supporting both single-blank and multi-blank inputs.
+- Fixed Duolingo `challenge-gapFill` ("Fill in the blank" / "Riempi lo spazio vuoto" with 3 choices) by extracting a stable `___` cloze template and instructing `/api/solve` to choose the exact in-language option instead of translating the gapped sentence.
+- Prevented Auto-Learn pollution from single-word fill-in-the-blank answers, `gapFill` choices, and `_mirror_` / `___` artifacts across both passive Duolingo banner capture and manual user corrections (reconstructing complete sentences before saving).
+- Eliminated redundant Gemini timeouts on `match_pairs` / `listen_match` via a `<400ms` online bipartite fast-path on first attempt and raised server AI request timeout from 12s to 20s.
+
+### Added
+- Promoted 46 verified bilingual phrase pairs and 47 verified vocabulary words from live production logs & Auto-Learn directly into the bundled `BILINGUAL_LEXICON` and `WORD_GLOSSARY_EN_TO_IT`.
+
+### Removed
+- Removed the unused optional **Nama Perangkat** (`deviceLabel`) input and button from the extension popup, options page, sync upload payload, and web dashboard device selector.
+
 ## [2.6.11] - 2026-12-20
 
 ### Changed

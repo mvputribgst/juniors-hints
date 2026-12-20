@@ -731,7 +731,7 @@ async function startServer() {
         userMessageLines.push(
           `Sentence with missing blank: "${blankTemplate}"`,
           `Choices (0-indexed): ${JSON.stringify(choices)}`,
-          'MANDATORY: This is a fill-in-the-blank choice question (often in Duolingo Story Mode). Choose the single option from Choices that grammatically and contextually completes the "___" blank in the sentence above. Copy the chosen option verbatim into primaryAnswer, set choiceIndex to its 0-based index, and set fullSentence to the completed sentence.'
+          'MANDATORY: This is a fill-in-the-blank choice question (such as Duolingo gapFill or Story Mode cloze). Do NOT translate the sentence into the other language — instead, choose the single option from Choices (in the SAME language as the sentence) that grammatically and contextually completes the "___" blank in the sentence above. Copy the chosen option verbatim into primaryAnswer, set choiceIndex to its 0-based index, set blankParts to [that option], and set fullSentence to the completed sentence.'
         );
       }
     } else if (choices?.length) {
