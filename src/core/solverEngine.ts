@@ -851,6 +851,277 @@ export function detectMatchPairsDirection(
   return enToItScore >= itToEnScore ? 'en-it' : 'it-en';
 }
 
+export interface UnsupportedCourseDetection {
+  unsupported: boolean;
+  langCode?: string;
+  languageName?: string;
+  reason?: string;
+}
+
+const UNSUPPORTED_LANG_NAMES: Record<string, string> = {
+  ko: 'Bahasa Korea',
+  ja: 'Bahasa Jepang',
+  zh: 'Bahasa Mandarin',
+  es: 'Bahasa Spanyol',
+  fr: 'Bahasa Prancis',
+  de: 'Bahasa Jerman',
+  pt: 'Bahasa Portugis',
+  ru: 'Bahasa Rusia',
+  ar: 'Bahasa Arab',
+  hi: 'Bahasa Hindi',
+  nl: 'Bahasa Belanda',
+  sv: 'Bahasa Swedia',
+  tr: 'Bahasa Turki',
+  pl: 'Bahasa Polandia',
+  vi: 'Bahasa Vietnam',
+  id: 'Bahasa Indonesia',
+  el: 'Bahasa Yunani',
+  he: 'Bahasa Ibrani',
+  th: 'Bahasa Thailand',
+  uk: 'Bahasa Ukraina',
+  no: 'Bahasa Norwegia',
+  nb: 'Bahasa Norwegia',
+  da: 'Bahasa Denmark',
+  fi: 'Bahasa Finlandia',
+  cs: 'Bahasa Ceko',
+  ro: 'Bahasa Rumania',
+  hu: 'Bahasa Hungaria',
+  ga: 'Bahasa Irlandia',
+  cy: 'Bahasa Wales',
+  la: 'Bahasa Latin',
+  ca: 'Bahasa Katalan',
+  eo: 'Esperanto',
+  sw: 'Bahasa Swahili',
+  ht: 'Bahasa Kreol Haiti',
+  yi: 'Bahasa Yiddish',
+  gd: 'Bahasa Gaelik Skotlandia',
+  nv: 'Bahasa Navajo',
+  zu: 'Bahasa Zulu',
+};
+
+const INSTRUCTION_TARGET_LANG_MAP: Record<string, { code: string; name: string }> = {
+  spanish: { code: 'es', name: 'Bahasa Spanyol' },
+  spagnolo: { code: 'es', name: 'Bahasa Spanyol' },
+  spanyol: { code: 'es', name: 'Bahasa Spanyol' },
+  french: { code: 'fr', name: 'Bahasa Prancis' },
+  francese: { code: 'fr', name: 'Bahasa Prancis' },
+  prancis: { code: 'fr', name: 'Bahasa Prancis' },
+  german: { code: 'de', name: 'Bahasa Jerman' },
+  tedesco: { code: 'de', name: 'Bahasa Jerman' },
+  jerman: { code: 'de', name: 'Bahasa Jerman' },
+  japanese: { code: 'ja', name: 'Bahasa Jepang' },
+  giapponese: { code: 'ja', name: 'Bahasa Jepang' },
+  jepang: { code: 'ja', name: 'Bahasa Jepang' },
+  korean: { code: 'ko', name: 'Bahasa Korea' },
+  coreano: { code: 'ko', name: 'Bahasa Korea' },
+  korea: { code: 'ko', name: 'Bahasa Korea' },
+  chinese: { code: 'zh', name: 'Bahasa Mandarin' },
+  mandarin: { code: 'zh', name: 'Bahasa Mandarin' },
+  cinese: { code: 'zh', name: 'Bahasa Mandarin' },
+  portuguese: { code: 'pt', name: 'Bahasa Portugis' },
+  portoghese: { code: 'pt', name: 'Bahasa Portugis' },
+  portugis: { code: 'pt', name: 'Bahasa Portugis' },
+  russian: { code: 'ru', name: 'Bahasa Rusia' },
+  russo: { code: 'ru', name: 'Bahasa Rusia' },
+  rusia: { code: 'ru', name: 'Bahasa Rusia' },
+  arabic: { code: 'ar', name: 'Bahasa Arab' },
+  arabo: { code: 'ar', name: 'Bahasa Arab' },
+  arab: { code: 'ar', name: 'Bahasa Arab' },
+  dutch: { code: 'nl', name: 'Bahasa Belanda' },
+  olandese: { code: 'nl', name: 'Bahasa Belanda' },
+  belanda: { code: 'nl', name: 'Bahasa Belanda' },
+  swedish: { code: 'sv', name: 'Bahasa Swedia' },
+  svedese: { code: 'sv', name: 'Bahasa Swedia' },
+  turkish: { code: 'tr', name: 'Bahasa Turki' },
+  turco: { code: 'tr', name: 'Bahasa Turki' },
+  polish: { code: 'pl', name: 'Bahasa Polandia' },
+  polacco: { code: 'pl', name: 'Bahasa Polandia' },
+  hindi: { code: 'hi', name: 'Bahasa Hindi' },
+  greek: { code: 'el', name: 'Bahasa Yunani' },
+  greco: { code: 'el', name: 'Bahasa Yunani' },
+  vietnamese: { code: 'vi', name: 'Bahasa Vietnam' },
+  indonesian: { code: 'id', name: 'Bahasa Indonesia' },
+  indonesiano: { code: 'id', name: 'Bahasa Indonesia' },
+  norwegian: { code: 'no', name: 'Bahasa Norwegia' },
+  danish: { code: 'da', name: 'Bahasa Denmark' },
+  finnish: { code: 'fi', name: 'Bahasa Finlandia' },
+  czech: { code: 'cs', name: 'Bahasa Ceko' },
+  romanian: { code: 'ro', name: 'Bahasa Rumania' },
+  hungarian: { code: 'hu', name: 'Bahasa Hungaria' },
+  hebrew: { code: 'he', name: 'Bahasa Ibrani' },
+  ukrainian: { code: 'uk', name: 'Bahasa Ukraina' },
+  irish: { code: 'ga', name: 'Bahasa Irlandia' },
+  latin: { code: 'la', name: 'Bahasa Latin' },
+  catalan: { code: 'ca', name: 'Bahasa Katalan' },
+  esperanto: { code: 'eo', name: 'Esperanto' },
+  thai: { code: 'th', name: 'Bahasa Thailand' },
+};
+
+export function detectUnsupportedCourse(params: {
+  langAttrs?: Array<string | null | undefined>;
+  instruction?: string;
+  samples?: Array<string | null | undefined>;
+  pathname?: string;
+}): UnsupportedCourseDetection {
+  // 1. Explicit HTML lang attributes inside the active Duolingo challenge/story DOM
+  for (const rawAttr of params.langAttrs ?? []) {
+    const clean = String(rawAttr || '').trim().toLowerCase();
+    if (!clean) continue;
+    const base = clean.split(/[-_]/)[0];
+    if (!base || base === 'en' || base === 'it' || base === 'und' || base === 'zxx' || base === 'mul') {
+      continue;
+    }
+    if (UNSUPPORTED_LANG_NAMES[base]) {
+      return {
+        unsupported: true,
+        langCode: base,
+        languageName: UNSUPPORTED_LANG_NAMES[base],
+        reason: `lang_attr:${base}`,
+      };
+    }
+    if (/^[a-z]{2,3}$/.test(base)) {
+      return {
+        unsupported: true,
+        langCode: base,
+        languageName: `Bahasa (${base.toUpperCase()})`,
+        reason: `lang_attr:${base}`,
+      };
+    }
+  }
+
+  // 2. Non-Latin writing systems in challenge text, choices, wordBank, or story dialogue
+  const joinedSamples = (params.samples ?? []).filter(Boolean).join(' ');
+  if (joinedSamples) {
+    if (/[\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F]/.test(joinedSamples)) {
+      return { unsupported: true, langCode: 'ko', languageName: 'Bahasa Korea', reason: 'script:hangul' };
+    }
+    if (/[\u3040-\u309F\u30A0-\u30FF]/.test(joinedSamples)) {
+      return { unsupported: true, langCode: 'ja', languageName: 'Bahasa Jepang', reason: 'script:kana' };
+    }
+    if (/[\u4E00-\u9FFF]/.test(joinedSamples)) {
+      return { unsupported: true, langCode: 'zh', languageName: 'Bahasa Mandarin / Jepang', reason: 'script:cjk' };
+    }
+    if (/[\u0400-\u04FF]/.test(joinedSamples)) {
+      return { unsupported: true, langCode: 'ru', languageName: 'Bahasa Rusia / Sirilik', reason: 'script:cyrillic' };
+    }
+    if (/[\u0600-\u06FF]/.test(joinedSamples)) {
+      return { unsupported: true, langCode: 'ar', languageName: 'Bahasa Arab', reason: 'script:arabic' };
+    }
+    if (/[\u0900-\u097F]/.test(joinedSamples)) {
+      return { unsupported: true, langCode: 'hi', languageName: 'Bahasa Hindi', reason: 'script:devanagari' };
+    }
+    if (/[\u0E00-\u0E7F]/.test(joinedSamples)) {
+      return { unsupported: true, langCode: 'th', languageName: 'Bahasa Thailand', reason: 'script:thai' };
+    }
+    if (/[\u0370-\u03FF]/.test(joinedSamples)) {
+      return { unsupported: true, langCode: 'el', languageName: 'Bahasa Yunani', reason: 'script:greek' };
+    }
+    if (/[\u0590-\u05FF]/.test(joinedSamples)) {
+      return { unsupported: true, langCode: 'he', languageName: 'Bahasa Ibrani', reason: 'script:hebrew' };
+    }
+    if (/[¿¡ßł]/.test(joinedSamples)) {
+      const isSpanish = /[¿¡]/.test(joinedSamples);
+      const isGerman = /ß/.test(joinedSamples);
+      return {
+        unsupported: true,
+        langCode: isSpanish ? 'es' : isGerman ? 'de' : 'pl',
+        languageName: isSpanish ? 'Bahasa Spanyol' : isGerman ? 'Bahasa Jerman' : 'Bahasa Polandia',
+        reason: 'script:non_en_it_diacritic',
+      };
+    }
+  }
+
+  // 3. Explicit Duolingo challenge header asking to write/translate into a non-EN/IT target language
+  const instruction = String(params.instruction || '').trim();
+  if (instruction) {
+    const headerMatch = instruction.match(
+      /\b(?:write|translate|type|speak|say|traduci|scrivi|tulis|terjemahkan|escribe|écris|schreibe)\b[^"'“”]{0,36}\b(?:in|into|to|ke|dalam(?:\s+bahasa)?|en|auf)\s+([a-z]+)\b/i
+    );
+    if (headerMatch && headerMatch[1]) {
+      const targetKey = headerMatch[1].toLowerCase();
+      const mapped = INSTRUCTION_TARGET_LANG_MAP[targetKey];
+      if (mapped) {
+        return {
+          unsupported: true,
+          langCode: mapped.code,
+          languageName: mapped.name,
+          reason: `instruction:${mapped.code}`,
+        };
+      }
+    }
+  }
+
+  // 4. Story URL pair hint (e.g. /stories/en-es-... or /stories/es-en-...)
+  const pathname = String(params.pathname || '').trim().toLowerCase();
+  if (pathname) {
+    const storyPair = pathname.match(/\/stories\/([a-z]{2})-([a-z]{2})-/);
+    if (storyPair) {
+      const pair = [storyPair[1], storyPair[2]];
+      const foreign = pair.find((c) => c !== 'en' && c !== 'it');
+      if (foreign) {
+        return {
+          unsupported: true,
+          langCode: foreign,
+          languageName: UNSUPPORTED_LANG_NAMES[foreign] || `Bahasa (${foreign.toUpperCase()})`,
+          reason: `story_url:${foreign}`,
+        };
+      }
+    }
+  }
+
+  return { unsupported: false };
+}
+
+export function stripGluedWordBankSlotFromPrompt(
+  promptText: string,
+  wordBank: string[]
+): string {
+  const raw = String(promptText || '').trim();
+  if (!raw || !Array.isArray(wordBank) || wordBank.length < 2) return raw;
+
+  const tileNorms = Array.from(
+    new Set(
+      wordBank
+        .map((w) => String(w || '').trim().toLowerCase().replace(/[^a-zà-ÿ0-9']/gi, ''))
+        .filter((w) => w.length >= 2)
+    )
+  ).sort((a, b) => b.length - a.length);
+  if (tileNorms.length < 2) return raw;
+
+  function canDecomposeIntoTiles(glued: string): boolean {
+    const clean = glued.toLowerCase().replace(/[^a-zà-ÿ0-9']/gi, '');
+    if (clean.length < 4) return false;
+    // Must use at least 2 distinct tiles covering the entire glued token
+    const memo = new Map<string, boolean>();
+    const dfs = (pos: number, count: number, usedMask: number): boolean => {
+      if (pos === clean.length) return count >= 2;
+      const key = `${pos}:${Math.min(count, 2)}:${usedMask}`;
+      if (memo.has(key)) return memo.get(key)!;
+      for (let i = 0; i < tileNorms.length; i++) {
+        const t = tileNorms[i];
+        if (clean.startsWith(t, pos)) {
+          const bit = i < 30 ? 1 << i : 0;
+          if (dfs(pos + t.length, count + 1, usedMask | bit)) {
+            memo.set(key, true);
+            return true;
+          }
+        }
+      }
+      memo.set(key, false);
+      return false;
+    };
+    // Guard: never replace a word that equals a single tile verbatim
+    if (tileNorms.includes(clean)) return false;
+    return dfs(0, 0, 0);
+  }
+
+  return raw
+    .replace(/[A-Za-zÀ-ÿ0-9']{4,}/g, (token) => (canDecomposeIntoTiles(token) ? '___' : token))
+    .replace(/\s+([.,!?;:])/g, '$1')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 export function matchPairsBipartite(
   leftColumn: string[],
   rightColumn: string[],
@@ -1049,6 +1320,17 @@ function preprocessWordBankCandidate(
     if (toInSentence > toTileCount) {
       working = working.replace(/\bas\s+to\b/i, (m) => (m[0] === 'A' ? 'As for' : 'as for'));
     }
+  }
+
+  // 7. Italian collective noun "famiglia" requires definite article "la" before singular possessive ("con la tua famiglia")
+  if (
+    /\b(con|per|a|da|di|in)\s+(mia|tua|sua|nostra|vostra|loro)\s+famiglia\b/i.test(working) &&
+    tileKeys.has('la')
+  ) {
+    working = working.replace(
+      /\b(con|per|a|da|di|in)\s+(mia|tua|sua|nostra|vostra|loro)\s+famiglia\b/gi,
+      '$1 la $2 famiglia'
+    );
   }
 
   return working;

@@ -59,6 +59,7 @@ import {
   cleanDuolingoChoiceText,
   countTemplateBlanks,
   detectMatchPairsDirection,
+  detectUnsupportedCourse,
   evaluateAnswer,
   extractMissingBlankParts,
   formatMultiBlankDisplay,
@@ -68,6 +69,7 @@ import {
   pickBestChoiceFromCandidates,
   scoreStoryChoiceAgainstContext,
   solveChallenge,
+  stripGluedWordBankSlotFromPrompt,
   solveCustomPrompt,
   splitMultiBlankAnswerParts,
 } from './solverEngine';
@@ -2666,6 +2668,119 @@ test('v2.6.14 fixes Dislike non-blocking UX, tapComplete, gapFill single-blank, 
   }
   assert.ok(backgroundJs.includes('attempt.retryable'));
   assert.ok(backgroundJs.includes('runGeminiAttempt(16000)'));
+});
+
+test('v2.6.16 fixes match_pairs auto-answer, manual correction keyboard shield, glued tapComplete slots, Story Mode Italian/arrange, dictionary gaps, and unsupported course auto-pause', () => {
+  // 1. Unsupported course detection (strictly positive on non-EN/IT, zero false positives on EN<->IT)
+  const koScript = detectUnsupportedCourse({
+    samples: ['It is a big cell phone.', '가 큰핸드폰이에요'],
+  });
+  assert.equal(koScript.unsupported, true);
+  assert.equal(koScript.langCode, 'ko');
+  assert.equal(koScript.languageName, 'Bahasa Korea');
+
+  const esAttr = detectUnsupportedCourse({ langAttrs: ['en', 'es-MX'] });
+  assert.equal(esAttr.unsupported, true);
+  assert.equal(esAttr.langCode, 'es');
+
+  const frHeader = detectUnsupportedCourse({ instruction: 'Write this in French' });
+  assert.equal(frHeader.unsupported, true);
+  assert.equal(frHeader.langCode, 'fr');
+
+  const deStoryUrl = detectUnsupportedCourse({ pathname: '/stories/en-de-guten-tag' });
+  assert.equal(deStoryUrl.unsupported, true);
+  assert.equal(deStoryUrl.langCode, 'de');
+
+  // Zero false positives on genuine EN <-> IT lessons (including foreign-nationality vocabulary)
+  assert.equal(
+    detectUnsupportedCourse({
+      langAttrs: ['en', 'it'],
+      instruction: 'Write this in Italian',
+      samples: ['The plot of the French comedy is really funny.', 'tedesco', 'La nostra famiglia'],
+      pathname: '/stories/en-it-buongiorno',
+    }).unsupported,
+    false
+  );
+
+  // 2. Glued tapComplete slot token stripping (all 4 real v2.6.15 live-log cases)
+  assert.equal(
+    stripGluedWordBankSlotFromPrompt('My daycouchjuicename was long and stressful!', [
+      'day',
+      'couch',
+      'juice',
+      'name',
+    ]),
+    'My ___ was long and stressful!'
+  );
+  assert.equal(
+    stripGluedWordBankSlotFromPrompt('When I have firecheesesoaptime, I walk my dog.', [
+      'cheese',
+      'soap',
+      'time',
+      'fire',
+    ]),
+    'When I have ___, I walk my dog.'
+  );
+  assert.equal(
+    stripGluedWordBankSlotFromPrompt('Tom, you need to surfsellswimsee a therapist.', [
+      'swim',
+      'surf',
+      'sell',
+      'see',
+    ]),
+    'Tom, you need to ___ a therapist.'
+  );
+  assert.equal(
+    stripGluedWordBankSlotFromPrompt('My doctor recommended a lot of jewelrylaundrypainrest!', [
+      'laundry',
+      'jewelry',
+      'pain',
+      'rest',
+    ]),
+    'My doctor recommended a lot of ___!'
+  );
+  assert.equal(
+    stripGluedWordBankSlotFromPrompt('My day was long and stressful!', ['day', 'couch', 'juice', 'name']),
+    'My day was long and stressful!'
+  );
+
+  // 3. Italian collective noun possessive article rewrite ("con la tua famiglia")
+  const wbFamily = alignWordBankToTiles(
+    'Ti divertivi con tua famiglia',
+    ['Ti', 'divertivi', 'con', 'la', 'tua', 'famiglia'],
+    'Were you having fun with your family?'
+  );
+  assert.equal(wbFamily.fullyMatched, true);
+  assert.deepEqual(wbFamily.wordOrder, ['Ti', 'divertivi', 'con', 'la', 'tua', 'famiglia']);
+
+  // 4. Dictionary fixes (tedesco -> german, un modulo breve -> a short form)
+  assert.equal(WORD_GLOSSARY_EN_TO_IT.german, 'tedesco');
+  assert.equal(WORD_GLOSSARY_EN_TO_IT.anxiety, 'ansia');
+  const moduloEntry = BILINGUAL_LEXICON.find(
+    (e) => e.it.toLowerCase() === 'un modulo breve' && e.en.toLowerCase() === 'a short form'
+  );
+  assert.ok(moduloEntry, 'Expected un modulo breve -> a short form in BILINGUAL_LEXICON');
+
+  // 5. Generated extension checks (match_pairs auto-answer, keyboard shield, unsupported_course, Story Mode fixes)
+  const files = getExtensionSourceFiles('https://juniors-hints.ai.studio');
+  const byPath = new Map(files.map((f) => [f.path, f.content]));
+  const dictJs = byPath.get('dictionary.js') || '';
+  const contentJs = byPath.get('content.js') || '';
+
+  assert.ok(dictJs.includes('detectUnsupportedCourse'));
+  assert.ok(dictJs.includes('stripGluedWordBankSlotFromPrompt'));
+  for (const snippet of [
+    'const matchPairs =',
+    'Array.isArray(data.matchedPairs)',
+    'const pairsToInsert =',
+    'function isUserTypingCorrection()',
+    'compositionend',
+    "data.type === 'unsupported_course'",
+    'seleziona|tocca|significa|parola|frase|opzione',
+    'stripGluedWordBankSlotFromPrompt',
+  ]) {
+    assert.ok(contentJs.includes(snippet), `content.js missing v2.6.16 snippet: ${snippet}`);
+  }
 });
 
 

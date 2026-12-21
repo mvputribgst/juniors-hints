@@ -4066,6 +4066,253 @@ window.JuniorsHintsDict = (() => {
     return enToItScore >= itToEnScore ? 'en-it' : 'it-en';
   }
 
+  const UNSUPPORTED_LANG_NAMES = {
+    ko: 'Bahasa Korea',
+    ja: 'Bahasa Jepang',
+    zh: 'Bahasa Mandarin',
+    es: 'Bahasa Spanyol',
+    fr: 'Bahasa Prancis',
+    de: 'Bahasa Jerman',
+    pt: 'Bahasa Portugis',
+    ru: 'Bahasa Rusia',
+    ar: 'Bahasa Arab',
+    hi: 'Bahasa Hindi',
+    nl: 'Bahasa Belanda',
+    sv: 'Bahasa Swedia',
+    tr: 'Bahasa Turki',
+    pl: 'Bahasa Polandia',
+    vi: 'Bahasa Vietnam',
+    id: 'Bahasa Indonesia',
+    el: 'Bahasa Yunani',
+    he: 'Bahasa Ibrani',
+    th: 'Bahasa Thailand',
+    uk: 'Bahasa Ukraina',
+    no: 'Bahasa Norwegia',
+    nb: 'Bahasa Norwegia',
+    da: 'Bahasa Denmark',
+    fi: 'Bahasa Finlandia',
+    cs: 'Bahasa Ceko',
+    ro: 'Bahasa Rumania',
+    hu: 'Bahasa Hungaria',
+    ga: 'Bahasa Irlandia',
+    cy: 'Bahasa Wales',
+    la: 'Bahasa Latin',
+    ca: 'Bahasa Katalan',
+    eo: 'Esperanto',
+    sw: 'Bahasa Swahili',
+    ht: 'Bahasa Kreol Haiti',
+    yi: 'Bahasa Yiddish',
+    gd: 'Bahasa Gaelik Skotlandia',
+    nv: 'Bahasa Navajo',
+    zu: 'Bahasa Zulu',
+  };
+
+  const INSTRUCTION_TARGET_LANG_MAP = {
+    spanish: { code: 'es', name: 'Bahasa Spanyol' },
+    spagnolo: { code: 'es', name: 'Bahasa Spanyol' },
+    spanyol: { code: 'es', name: 'Bahasa Spanyol' },
+    french: { code: 'fr', name: 'Bahasa Prancis' },
+    francese: { code: 'fr', name: 'Bahasa Prancis' },
+    prancis: { code: 'fr', name: 'Bahasa Prancis' },
+    german: { code: 'de', name: 'Bahasa Jerman' },
+    tedesco: { code: 'de', name: 'Bahasa Jerman' },
+    jerman: { code: 'de', name: 'Bahasa Jerman' },
+    japanese: { code: 'ja', name: 'Bahasa Jepang' },
+    giapponese: { code: 'ja', name: 'Bahasa Jepang' },
+    jepang: { code: 'ja', name: 'Bahasa Jepang' },
+    korean: { code: 'ko', name: 'Bahasa Korea' },
+    coreano: { code: 'ko', name: 'Bahasa Korea' },
+    korea: { code: 'ko', name: 'Bahasa Korea' },
+    chinese: { code: 'zh', name: 'Bahasa Mandarin' },
+    mandarin: { code: 'zh', name: 'Bahasa Mandarin' },
+    cinese: { code: 'zh', name: 'Bahasa Mandarin' },
+    portuguese: { code: 'pt', name: 'Bahasa Portugis' },
+    portoghese: { code: 'pt', name: 'Bahasa Portugis' },
+    portugis: { code: 'pt', name: 'Bahasa Portugis' },
+    russian: { code: 'ru', name: 'Bahasa Rusia' },
+    russo: { code: 'ru', name: 'Bahasa Rusia' },
+    rusia: { code: 'ru', name: 'Bahasa Rusia' },
+    arabic: { code: 'ar', name: 'Bahasa Arab' },
+    arabo: { code: 'ar', name: 'Bahasa Arab' },
+    arab: { code: 'ar', name: 'Bahasa Arab' },
+    dutch: { code: 'nl', name: 'Bahasa Belanda' },
+    olandese: { code: 'nl', name: 'Bahasa Belanda' },
+    belanda: { code: 'nl', name: 'Bahasa Belanda' },
+    swedish: { code: 'sv', name: 'Bahasa Swedia' },
+    svedese: { code: 'sv', name: 'Bahasa Swedia' },
+    turkish: { code: 'tr', name: 'Bahasa Turki' },
+    turco: { code: 'tr', name: 'Bahasa Turki' },
+    polish: { code: 'pl', name: 'Bahasa Polandia' },
+    polacco: { code: 'pl', name: 'Bahasa Polandia' },
+    hindi: { code: 'hi', name: 'Bahasa Hindi' },
+    greek: { code: 'el', name: 'Bahasa Yunani' },
+    greco: { code: 'el', name: 'Bahasa Yunani' },
+    vietnamese: { code: 'vi', name: 'Bahasa Vietnam' },
+    indonesian: { code: 'id', name: 'Bahasa Indonesia' },
+    indonesiano: { code: 'id', name: 'Bahasa Indonesia' },
+    norwegian: { code: 'no', name: 'Bahasa Norwegia' },
+    danish: { code: 'da', name: 'Bahasa Denmark' },
+    finnish: { code: 'fi', name: 'Bahasa Finlandia' },
+    czech: { code: 'cs', name: 'Bahasa Ceko' },
+    romanian: { code: 'ro', name: 'Bahasa Rumania' },
+    hungarian: { code: 'hu', name: 'Bahasa Hungaria' },
+    hebrew: { code: 'he', name: 'Bahasa Ibrani' },
+    ukrainian: { code: 'uk', name: 'Bahasa Ukraina' },
+    irish: { code: 'ga', name: 'Bahasa Irlandia' },
+    latin: { code: 'la', name: 'Bahasa Latin' },
+    catalan: { code: 'ca', name: 'Bahasa Katalan' },
+    esperanto: { code: 'eo', name: 'Esperanto' },
+    thai: { code: 'th', name: 'Bahasa Thailand' },
+  };
+
+  function detectUnsupportedCourse(params) {
+    const p = params || {};
+    const langAttrs = Array.isArray(p.langAttrs) ? p.langAttrs : [];
+    for (const rawAttr of langAttrs) {
+      const clean = String(rawAttr || '').trim().toLowerCase();
+      if (!clean) continue;
+      const base = clean.split(/[-_]/)[0];
+      if (!base || base === 'en' || base === 'it' || base === 'und' || base === 'zxx' || base === 'mul') {
+        continue;
+      }
+      if (UNSUPPORTED_LANG_NAMES[base]) {
+        return {
+          unsupported: true,
+          langCode: base,
+          languageName: UNSUPPORTED_LANG_NAMES[base],
+          reason: 'lang_attr:' + base,
+        };
+      }
+      if (/^[a-z]{2,3}$/.test(base)) {
+        return {
+          unsupported: true,
+          langCode: base,
+          languageName: 'Bahasa (' + base.toUpperCase() + ')',
+          reason: 'lang_attr:' + base,
+        };
+      }
+    }
+
+    const samples = Array.isArray(p.samples) ? p.samples : [];
+    const joinedSamples = samples.filter(Boolean).join(' ');
+    if (joinedSamples) {
+      if (/[\\uAC00-\\uD7AF\\u1100-\\u11FF\\u3130-\\u318F]/.test(joinedSamples)) {
+        return { unsupported: true, langCode: 'ko', languageName: 'Bahasa Korea', reason: 'script:hangul' };
+      }
+      if (/[\\u3040-\\u309F\\u30A0-\\u30FF]/.test(joinedSamples)) {
+        return { unsupported: true, langCode: 'ja', languageName: 'Bahasa Jepang', reason: 'script:kana' };
+      }
+      if (/[\\u4E00-\\u9FFF]/.test(joinedSamples)) {
+        return { unsupported: true, langCode: 'zh', languageName: 'Bahasa Mandarin / Jepang', reason: 'script:cjk' };
+      }
+      if (/[\\u0400-\\u04FF]/.test(joinedSamples)) {
+        return { unsupported: true, langCode: 'ru', languageName: 'Bahasa Rusia / Sirilik', reason: 'script:cyrillic' };
+      }
+      if (/[\\u0600-\\u06FF]/.test(joinedSamples)) {
+        return { unsupported: true, langCode: 'ar', languageName: 'Bahasa Arab', reason: 'script:arabic' };
+      }
+      if (/[\\u0900-\\u097F]/.test(joinedSamples)) {
+        return { unsupported: true, langCode: 'hi', languageName: 'Bahasa Hindi', reason: 'script:devanagari' };
+      }
+      if (/[\\u0E00-\\u0E7F]/.test(joinedSamples)) {
+        return { unsupported: true, langCode: 'th', languageName: 'Bahasa Thailand', reason: 'script:thai' };
+      }
+      if (/[\\u0370-\\u03FF]/.test(joinedSamples)) {
+        return { unsupported: true, langCode: 'el', languageName: 'Bahasa Yunani', reason: 'script:greek' };
+      }
+      if (/[\\u0590-\\u05FF]/.test(joinedSamples)) {
+        return { unsupported: true, langCode: 'he', languageName: 'Bahasa Ibrani', reason: 'script:hebrew' };
+      }
+      if (/[¿¡ßł]/.test(joinedSamples)) {
+        const isSpanish = /[¿¡]/.test(joinedSamples);
+        const isGerman = /ß/.test(joinedSamples);
+        return {
+          unsupported: true,
+          langCode: isSpanish ? 'es' : isGerman ? 'de' : 'pl',
+          languageName: isSpanish ? 'Bahasa Spanyol' : isGerman ? 'Bahasa Jerman' : 'Bahasa Polandia',
+          reason: 'script:non_en_it_diacritic',
+        };
+      }
+    }
+
+    const instruction = String(p.instruction || '').trim();
+    if (instruction) {
+      const headerMatch = instruction.match(
+        /\\b(?:write|translate|type|speak|say|traduci|scrivi|tulis|terjemahkan|escribe|écris|schreibe)\\b[^"'“”]{0,36}\\b(?:in|into|to|ke|dalam(?:\\s+bahasa)?|en|auf)\\s+([a-z]+)\\b/i
+      );
+      if (headerMatch && headerMatch[1]) {
+        const mapped = INSTRUCTION_TARGET_LANG_MAP[headerMatch[1].toLowerCase()];
+        if (mapped) {
+          return {
+            unsupported: true,
+            langCode: mapped.code,
+            languageName: mapped.name,
+            reason: 'instruction:' + mapped.code,
+          };
+        }
+      }
+    }
+
+    const pathname = String(p.pathname || '').trim().toLowerCase();
+    if (pathname) {
+      const storyPair = pathname.match(/\\/stories\\/([a-z]{2})-([a-z]{2})-/);
+      if (storyPair) {
+        const pair = [storyPair[1], storyPair[2]];
+        const foreign = pair.find((c) => c !== 'en' && c !== 'it');
+        if (foreign) {
+          return {
+            unsupported: true,
+            langCode: foreign,
+            languageName: UNSUPPORTED_LANG_NAMES[foreign] || 'Bahasa (' + foreign.toUpperCase() + ')',
+            reason: 'story_url:' + foreign,
+          };
+        }
+      }
+    }
+
+    return { unsupported: false };
+  }
+
+  function stripGluedWordBankSlotFromPrompt(promptText, wordBank) {
+    const raw = String(promptText || '').trim();
+    if (!raw || !Array.isArray(wordBank) || wordBank.length < 2) return raw;
+    const tileNorms = Array.from(
+      new Set(
+        wordBank
+          .map((w) => String(w || '').trim().toLowerCase().replace(/[^a-zà-ÿ0-9']/gi, ''))
+          .filter((w) => w.length >= 2)
+      )
+    ).sort((a, b) => b.length - a.length);
+    if (tileNorms.length < 2) return raw;
+
+    function canDecomposeIntoTiles(glued) {
+      const clean = glued.toLowerCase().replace(/[^a-zà-ÿ0-9']/gi, '');
+      if (clean.length < 4 || tileNorms.includes(clean)) return false;
+      const memo = new Map();
+      const dfs = (pos, count) => {
+        if (pos === clean.length) return count >= 2;
+        const key = pos + ':' + Math.min(count, 2);
+        if (memo.has(key)) return memo.get(key);
+        for (let i = 0; i < tileNorms.length; i++) {
+          const t = tileNorms[i];
+          if (clean.startsWith(t, pos) && dfs(pos + t.length, count + 1)) {
+            memo.set(key, true);
+            return true;
+          }
+        }
+        memo.set(key, false);
+        return false;
+      };
+      return dfs(0, 0);
+    }
+
+    return raw
+      .replace(/[A-Za-zÀ-ÿ0-9']{4,}/g, (token) => (canDecomposeIntoTiles(token) ? '___' : token))
+      .replace(/\\s+([.,!?;:])/g, '$1')
+      .replace(/\\s{2,}/g, ' ')
+      .trim();
+  }
+
   return {
     LEXICON,
     normalize,
@@ -4087,6 +4334,8 @@ window.JuniorsHintsDict = (() => {
     scoreStoryChoiceAgainstContext,
     detectMatchPairsDirection,
     detectDirection,
+    detectUnsupportedCourse,
+    stripGluedWordBankSlotFromPrompt,
   };
 })();
 `;
@@ -4748,16 +4997,48 @@ function buildContentJs(defaultApiEndpoint: string): string {
         }
         // Soal challenge-tapComplete (blok kata di dalam kalimat berlubang)
         const wordBankBox = root.querySelector('[data-test="word-bank"]');
-        const placedTokens = Array.from(
+        const promptArea = findIsolatedPromptElement(root);
+        const allTapTokens = Array.from(
           root.querySelectorAll('[data-test$="-challenge-tap-token"], [data-test="challenge-tap-token"]')
         ).filter((btn) => {
           if (btn.closest('#' + HOST_ID)) return false;
           if (wordBankBox && wordBankBox.contains(btn)) return false;
-          if (btn.getAttribute('aria-disabled') === 'true') return false;
-          const r = btn.getBoundingClientRect ? btn.getBoundingClientRect() : null;
-          return r && r.width > 0 && r.height > 0;
+          if (btn.getAttribute('aria-disabled') === 'true' || isButtonDisabled(btn)) return false;
+          if (!isElementVisible(btn)) return false;
+          if (isNodeTextVisiblyHidden(btn)) return false;
+          return true;
         });
-        if (placedTokens.length > 0) {
+        // Pada sebagian soal tapComplete, Duolingo tidak membungkus bank pilihan dengan [data-test="word-bank"].
+        // Jika promptArea ditemukan, utamakan token yang benar-benar berada DI DALAM promptArea (atau di atas baris bank pilihan).
+        let placedTokens = allTapTokens;
+        if (!wordBankBox && allTapTokens.length > 0) {
+          if (promptArea) {
+            const insidePrompt = allTapTokens.filter((btn) => promptArea.contains(btn));
+            if (insidePrompt.length > 0) {
+              placedTokens = insidePrompt;
+            } else {
+              const pRect = promptArea.getBoundingClientRect ? promptArea.getBoundingClientRect() : null;
+              if (pRect && pRect.height > 0) {
+                placedTokens = allTapTokens.filter((btn) => {
+                  const r = btn.getBoundingClientRect ? btn.getBoundingClientRect() : null;
+                  return r && r.top <= pRect.bottom + 12;
+                });
+              } else {
+                placedTokens = [];
+              }
+            }
+          } else {
+            placedTokens = [];
+          }
+        }
+        const expectedBankLen = Array.isArray(detected.wordBank) ? detected.wordBank.length : 0;
+        const expectedBlanks = detected.blankTemplate
+          ? window.JuniorsHintsDict.countTemplateBlanks(detected.blankTemplate)
+          : 0;
+        if (
+          placedTokens.length > 0 &&
+          !(expectedBankLen >= 3 && placedTokens.length >= expectedBankLen && expectedBlanks < expectedBankLen)
+        ) {
           const orderedParts = placedTokens
             .map((btn) => {
               const r = btn.getBoundingClientRect();
@@ -4842,7 +5123,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
 
   function captureCurrentUserAnswerSnapshot(detected) {
     const target = detected || state.lastRenderedData;
-    if (!target || !target.promptText) return '';
+    if (!target || target.type === 'unsupported_course' || !target.promptText) return '';
     const answer = extractUserSubmittedAnswerFromDom(target);
     if (answer) {
       const fbKey = makeFeedbackKey(target);
@@ -4987,7 +5268,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
 
   function scanDuolingoCheckBanner() {
     const activeData = state.lastRenderedData;
-    if (!activeData || !activeData.promptText) return;
+    if (!activeData || activeData.type === 'unsupported_course' || !activeData.promptText) return;
 
     const correctEl = document.querySelector(
       '[data-test="blame blame-correct"], [data-test*="blame-correct"]'
@@ -5891,6 +6172,15 @@ function buildContentJs(defaultApiEndpoint: string): string {
             return;
           }
           if (child.getAttribute('aria-hidden') === 'true' || isNodeTextVisiblyHidden(child)) {
+            const hiddenRaw = String(child.textContent || '').trim();
+            const hiddenNorm = window.JuniorsHintsDict.normalize(hiddenRaw);
+            const looksHiddenOption =
+              Boolean(hiddenNorm) &&
+              (normTiles.has(hiddenNorm) ||
+                window.JuniorsHintsDict.stripGluedWordBankSlotFromPrompt(hiddenRaw, wordBank) === '___');
+            if (looksHiddenOption) {
+              out += ' ___ ';
+            }
             return;
           }
           out += walkTapNode(child);
@@ -5904,6 +6194,14 @@ function buildContentJs(defaultApiEndpoint: string): string {
       .replace(/(?:___\\s*){2,}/g, '___ ')
       .replace(/\\s{2,}/g, ' ')
       .trim();
+
+    if (!/___+/.test(tpl) && candidateRoot) {
+      const rawCandidate = String(candidateRoot.textContent || '').replace(/\\s+/g, ' ').trim();
+      const stripped = window.JuniorsHintsDict.stripGluedWordBankSlotFromPrompt(rawCandidate, wordBank);
+      if (/___+/.test(stripped)) {
+        tpl = stripped;
+      }
+    }
 
     const withoutBlanks = tpl.replace(/___+/g, '').replace(/[.,!?;:()\\s]/g, '').trim();
     if (/___+/.test(tpl) && withoutBlanks.length >= 2) {
@@ -6610,7 +6908,14 @@ function buildContentJs(defaultApiEndpoint: string): string {
             return false;
           }
           const dt = (btn.getAttribute('data-test') || '').toLowerCase();
-          if (dt.includes('hint-token')) return false;
+          if (
+            dt.includes('hint-token') ||
+            dt.includes('tap-token') ||
+            dt.includes('arrange') ||
+            dt.includes('phrase-token')
+          ) {
+            return false;
+          }
           const txt = window.JuniorsHintsDict.cleanChoiceText(extractReadableText(btn));
           return txt.length >= 1 && txt.length <= 120;
         });
@@ -6818,6 +7123,34 @@ function buildContentJs(defaultApiEndpoint: string): string {
       isElementVisible
     );
     const activeEl = storyElements.length > 0 ? storyElements[storyElements.length - 1] : root;
+
+    // 0. Jeda otomatis bila halaman Story berasal dari kursus selain pasangan EN <-> IT
+    const storyLangAttrs = Array.from(root.querySelectorAll('[lang]'))
+      .filter((el) => el !== document.documentElement && !el.closest('#' + HOST_ID))
+      .map((el) => el.getAttribute('lang') || '')
+      .filter(Boolean)
+      .slice(0, 12);
+    const storySampleText = (activeEl.textContent || '').slice(0, 400);
+    const storyUnsupported = window.JuniorsHintsDict.detectUnsupportedCourse({
+      langAttrs: storyLangAttrs,
+      instruction: storySampleText,
+      samples: [storySampleText],
+      pathname: typeof window !== 'undefined' && window.location ? window.location.pathname : '',
+    });
+    if (storyUnsupported && storyUnsupported.unsupported) {
+      return {
+        type: 'unsupported_course',
+        typeLabel: 'Kursus Belum Didukung',
+        unsupportedLanguage: storyUnsupported.languageName || 'Bahasa Lain',
+        detectedLangCode: storyUnsupported.langCode || '',
+        promptText: '',
+        resolvedDirection: 'en-it',
+        isTextInput: false,
+        answer: '',
+        exact: true,
+        source: 'Dijeda Otomatis',
+      };
+    }
 
     // 1. Mode Story — Penutup Pasangkan Kata (Match Pairs)
     const activeTapTokens = getStoryTapTokenButtons(activeEl);
@@ -7100,7 +7433,10 @@ function buildContentJs(defaultApiEndpoint: string): string {
       );
       const quoted = window.JuniorsHintsDict.extractQuotedPromptFromInstruction(questionText);
       const isTapWordPrompt =
-        Boolean(quoted) && /\\b(tap|select|means|word|phrase|pilih|arti)\\b/i.test(questionText);
+        Boolean(quoted) &&
+        /\\b(tap|select|means|word|phrase|pilih|arti|seleziona|tocca|significa|parola|frase|opzione)\\b/i.test(
+          questionText
+        );
 
       if (isTapWordPrompt && quoted) {
         const inlineChoices = allRootTapTokens.map((b) => b.text).slice(0, 8);
@@ -7294,25 +7630,74 @@ function buildContentJs(defaultApiEndpoint: string): string {
     const wordBankLangAttr = findLangInElements(outerTapButtons.map((b) => b.el));
 
     const inputBlankTemplate = extractBlankTemplate(root, promptEl, headerEl);
+    const cleanedGluedCandidate =
+      !isTextInput && choices.length === 0 && rawWordBank.length >= 2 && promptText
+        ? window.JuniorsHintsDict.stripGluedWordBankSlotFromPrompt(promptText, rawWordBank)
+        : '';
+    const hasGluedSlotInPrompt = Boolean(cleanedGluedCandidate && /___+/.test(cleanedGluedCandidate));
     const isTapComplete =
       testAttr.includes('tapcomplete') ||
+      testAttr.includes('tapcloze') ||
+      testAttr.includes('cloze') ||
       (!isTextInput &&
         choices.length === 0 &&
         rawWordBank.length >= 2 &&
-        /fill in the blank|riempi gli spazi|riempi lo spazio|lengkapi kalimat/i.test(instructionText));
-    const tapCompleteTemplate = isTapComplete
+        (hasGluedSlotInPrompt ||
+          /fill in the blank|complete the sentence|completa la frase|riempi gli spazi|riempi lo spazio|lengkapi kalimat/i.test(
+            instructionText
+          )));
+    let tapCompleteTemplate = isTapComplete
       ? extractTapCompleteBlankTemplate(root, promptEl, headerEl, rawWordBank)
       : '';
+    if (isTapComplete && !tapCompleteTemplate && hasGluedSlotInPrompt) {
+      tapCompleteTemplate = cleanedGluedCandidate;
+    }
     const isGapFillChoice =
       choices.length >= 2 &&
       (testAttr.includes('gapfill') ||
-        /fill in the blank|riempi lo spazio|lengkapi kalimat/i.test(instructionText));
+        /fill in the blank|complete the sentence|completa la frase|riempi lo spazio|lengkapi kalimat/i.test(
+          instructionText
+        ));
     const gapFillTemplate = isGapFillChoice
       ? extractGapFillBlankTemplate(root, promptEl, choices)
       : '';
     const blankTemplate = inputBlankTemplate || tapCompleteTemplate || gapFillTemplate;
     if (!promptText && (tapCompleteTemplate || gapFillTemplate)) {
       promptText = tapCompleteTemplate || gapFillTemplate;
+    } else if (isTapComplete && tapCompleteTemplate && /___+/.test(tapCompleteTemplate)) {
+      promptText = tapCompleteTemplate;
+    }
+
+    // Deteksi kursus selain pasangan Inggris <-> Italia: jeda otomatis agar tidak salah bahasa atau mencemari Auto-Learn
+    const rootLangAttrs = [
+      promptLangAttr,
+      inputLangAttr,
+      choicesLangAttr,
+      wordBankLangAttr,
+      ...Array.from(root.querySelectorAll('[lang]'))
+        .filter((el) => el !== document.documentElement && !el.closest('#' + HOST_ID))
+        .map((el) => el.getAttribute('lang') || '')
+        .slice(0, 12),
+    ].filter(Boolean);
+    const unsupportedCheck = window.JuniorsHintsDict.detectUnsupportedCourse({
+      langAttrs: rootLangAttrs,
+      instruction: instructionText,
+      samples: [promptText, blankTemplate, ...choices, ...rawWordBank],
+      pathname: typeof window !== 'undefined' && window.location ? window.location.pathname : '',
+    });
+    if (unsupportedCheck && unsupportedCheck.unsupported) {
+      return {
+        type: 'unsupported_course',
+        typeLabel: 'Kursus Belum Didukung',
+        unsupportedLanguage: unsupportedCheck.languageName || 'Bahasa Lain',
+        detectedLangCode: unsupportedCheck.langCode || '',
+        promptText: '',
+        resolvedDirection: 'en-it',
+        isTextInput: false,
+        answer: '',
+        exact: true,
+        source: 'Dijeda Otomatis',
+      };
     }
 
     const isListenMatch =
@@ -8500,7 +8885,12 @@ function buildContentJs(defaultApiEndpoint: string): string {
 
   function canInsertAnswerForData(data) {
     if (!state.enableAnswerInsert || !data) return false;
-    if (data.type === 'speaking' || data.type === 'listen_match' || data.type === 'story_line') {
+    if (
+      data.type === 'speaking' ||
+      data.type === 'listen_match' ||
+      data.type === 'story_line' ||
+      data.type === 'unsupported_course'
+    ) {
       return false;
     }
     if (data.isTextInput && data.answer) return true;
@@ -8525,7 +8915,13 @@ function buildContentJs(defaultApiEndpoint: string): string {
     ) {
       return true;
     }
-    if (data.type === 'match_pairs' && Array.isArray(data.pairs) && data.pairs.length > 0) {
+    const matchPairs =
+      Array.isArray(data.matchedPairs) && data.matchedPairs.length > 0
+        ? data.matchedPairs
+        : Array.isArray(data.pairs)
+        ? data.pairs
+        : [];
+    if (data.type === 'match_pairs' && matchPairs.length > 0) {
       return true;
     }
     return false;
@@ -8764,16 +9160,22 @@ function buildContentJs(defaultApiEndpoint: string): string {
     }
 
     // 4. Soal Pasangkan Kata (Match Pairs — coba tombol angka 1–5 / 6–0 bila ada, lalu fallback klik berjeda)
-    if (data.type === 'match_pairs' && Array.isArray(data.pairs) && data.pairs.length > 0) {
+    const pairsToInsert =
+      Array.isArray(data.matchedPairs) && data.matchedPairs.length > 0
+        ? data.matchedPairs
+        : Array.isArray(data.pairs)
+        ? data.pairs
+        : [];
+    if (data.type === 'match_pairs' && pairsToInsert.length > 0) {
       let matchedPairsCount = 0;
-      for (let p = 0; p < data.pairs.length; p++) {
+      for (let p = 0; p < pairsToInsert.length; p++) {
         if (isFillCancelled(runId)) return { ok: false, cancelled: true, message: 'Dibatalkan' };
-        const pair = data.pairs[p];
+        const pair = pairsToInsert[p];
         if (!pair || !pair.left || !pair.right) continue;
 
         const allBtns = Array.from(
           root.querySelectorAll(
-            'button[data-test$="-challenge-tap-token"], button[data-test="challenge-tap-token"], button[data-test*="stories-match-token"]'
+            'button[data-test$="-challenge-tap-token"], button[data-test="challenge-tap-token"], button[data-test*="tap-token"], button[data-test*="stories-match-token"]'
           )
         ).filter((btn) => {
           if (!btn || !btn.isConnected) return false;
@@ -8818,7 +9220,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
           rightBtn.click();
         }
         matchedPairsCount += 1;
-        if (p < data.pairs.length - 1) {
+        if (p < pairsToInsert.length - 1) {
           await sleepMs(randomJitterMs(220, 320));
         }
       }
@@ -9946,15 +10348,27 @@ function buildContentJs(defaultApiEndpoint: string): string {
       if (session.correctionDraft) {
         input.value = session.correctionDraft;
       }
-      input.addEventListener('input', () => {
+      input.addEventListener('input', (ev) => {
+        ev.stopPropagation();
         session.correctionDraft = input.value;
       });
+      ['keypress', 'keyup', 'beforeinput', 'compositionstart', 'compositionend', 'mousedown', 'pointerdown', 'click'].forEach(
+        (evtName) => {
+          input.addEventListener(evtName, (ev) => {
+            ev.stopPropagation();
+          });
+        }
+      );
       input.addEventListener('keydown', (ev) => {
         ev.stopPropagation();
         if (ev.key === 'Enter' && input.value.trim()) {
+          ev.preventDefault();
           handleUserCorrectionSubmit(data, input.value);
         }
       });
+      box.addEventListener('keydown', (ev) => ev.stopPropagation());
+      box.addEventListener('keyup', (ev) => ev.stopPropagation());
+      box.addEventListener('keypress', (ev) => ev.stopPropagation());
       const saveBtn = document.createElement('button');
       saveBtn.type = 'button';
       saveBtn.id = 'pd-correct-save';
@@ -9969,7 +10383,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
       row.appendChild(saveBtn);
       box.appendChild(row);
       correctionSlot.appendChild(box);
-      if (wasCorrectInputFocused) {
+      if (wasCorrectInputFocused || forceOpen) {
         window.requestAnimationFrame(() => {
           if (input.isConnected) {
             input.focus();
@@ -9978,6 +10392,40 @@ function buildContentJs(defaultApiEndpoint: string): string {
           }
         });
       }
+    }
+
+    if (data.type === 'unsupported_course') {
+      const langLabel = data.unsupportedLanguage || 'Bahasa Lain';
+      shadow.getElementById('pd-meta').textContent = 'Dijeda · Kursus Belum Didukung';
+      answerEl.className = 'answer answer-hint';
+      answerEl.textContent = 'Kursus ' + langLabel + ' belum didukung';
+      contextEl.remove();
+      noteEl.textContent =
+        "Junior's Hints dijeda otomatis karena saat ini baru mendukung pasangan Inggris ↔ Italia (EN ↔ IT). Auto-Learn dan log juga ikut dijeda agar data kamus tetap bersih.";
+      if (feedbackEl) feedbackEl.remove();
+      if (correctionSlot) correctionSlot.remove();
+
+      const foldBtn = document.createElement('button');
+      foldBtn.type = 'button';
+      foldBtn.className = 'btn-copy';
+      foldBtn.textContent = 'Lipat Jadi Ikon';
+      foldBtn.addEventListener('click', () => {
+        state.popupCollapsed = true;
+        if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.sync) {
+          chrome.storage.sync.set({ popupCollapsed: true });
+        }
+        renderPopup(data, opts);
+      });
+      actions.appendChild(foldBtn);
+
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'btn-close';
+      closeBtn.textContent = 'Tutup';
+      closeBtn.addEventListener('click', () => removeOverlay());
+      actions.appendChild(closeBtn);
+      window.requestAnimationFrame(() => applyOverlayPosition());
+      return;
     }
 
     if (isGaveUp) {
@@ -10550,7 +10998,22 @@ function buildContentJs(defaultApiEndpoint: string): string {
     }
   }
 
+  function isUserTypingCorrection() {
+    try {
+      const host = document.getElementById(HOST_ID);
+      if (!host || !host.shadowRoot) return false;
+      const active = host.shadowRoot.activeElement;
+      return Boolean(active && active.id === 'pd-correct-input');
+    } catch {
+      return false;
+    }
+  }
+
   async function scanAndRender() {
+    // Jangan pernah merombak ulang popup saat pengguna sedang aktif mengetik di kotak koreksi manual
+    if (isUserTypingCorrection()) {
+      return;
+    }
     const checkBannerVisible = Boolean(
       document.querySelector(
         '[data-test="blame blame-correct"], [data-test*="blame-correct"], [data-test="blame blame-incorrect"], [data-test*="blame-incorrect"]'
@@ -10563,6 +11026,9 @@ function buildContentJs(defaultApiEndpoint: string): string {
         captureCurrentUserAnswerSnapshot();
         scanDuolingoCheckBanner();
         const passiveDetected = detectChallenge();
+        if (passiveDetected && passiveDetected.type === 'unsupported_course') {
+          return;
+        }
         checkLessonCompletionAndFlush(passiveDetected);
         if (passiveDetected && !checkBannerVisible) {
           state.lastRenderedData = passiveDetected;
@@ -10580,6 +11046,23 @@ function buildContentJs(defaultApiEndpoint: string): string {
       return;
     }
     const detected = detectChallenge();
+    if (detected && detected.type === 'unsupported_course') {
+      const unsupportedSig = JSON.stringify([
+        'unsupported_course',
+        detected.detectedLangCode || '',
+        detected.unsupportedLanguage || '',
+        state.popupCollapsed,
+      ]);
+      if (unsupportedSig !== state.lastSignature) {
+        cancelActiveFill();
+        state.lastSignature = unsupportedSig;
+        state.pendingAiPayload = null;
+        renderPopup(detected);
+      } else {
+        applyThemeToHost();
+      }
+      return;
+    }
     checkLessonCompletionAndFlush(detected);
     if (detected) {
       captureCurrentUserAnswerSnapshot(detected);
@@ -10588,7 +11071,13 @@ function buildContentJs(defaultApiEndpoint: string): string {
     if (detected && fbKey) {
       const session = ensureChallengeSession(fbKey);
       if (session.gaveUp) {
-        renderPopup(detected, { gaveUp: true });
+        const host = document.getElementById(HOST_ID);
+        const alreadyMountedCorrection = Boolean(
+          host && host.shadowRoot && host.shadowRoot.getElementById('pd-correct-input')
+        );
+        if (!alreadyMountedCorrection) {
+          renderPopup(detected, { gaveUp: true });
+        }
         return;
       }
       if (session.reevaluating) {
@@ -10746,6 +11235,11 @@ function buildContentJs(defaultApiEndpoint: string): string {
     document.addEventListener(
       'keydown',
       (ev) => {
+        const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [];
+        const inHost =
+          (ev.target && ev.target.closest && ev.target.closest('#' + HOST_ID)) ||
+          path.some((n) => n && n.id === HOST_ID);
+        if (inHost || isUserTypingCorrection()) return;
         if (ev.key === 'Enter' || ev.key === ' ') {
           captureCurrentUserAnswerSnapshot();
           scheduleScan(220);
@@ -10756,7 +11250,13 @@ function buildContentJs(defaultApiEndpoint: string): string {
     );
     // Heartbeat ringan khusus halaman Mode Story agar baris bertahap / animasi reveal tidak pernah terlewat
     setInterval(() => {
-      if (state.enabled && isStoryPage() && !state.isDragging && !state.isResizing) {
+      if (
+        state.enabled &&
+        isStoryPage() &&
+        !state.isDragging &&
+        !state.isResizing &&
+        !isUserTypingCorrection()
+      ) {
         scanAndRender();
       }
     }, 1100);

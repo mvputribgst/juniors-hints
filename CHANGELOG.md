@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.17] - 2026-12-21
+
+### Changed
+- Pembaruan otomatis kode inti dan sinkronisasi paket ekstensi.
+
+## [2.6.16] - 2026-12-21
+
+### Added
+- **Auto-pause for unsupported Duolingo language courses**: Detects non-EN↔IT courses via challenge `lang` attributes, non-Latin scripts (Hangul, Kana/CJK, Cyrillic, Arabic, etc.), explicit target-language headers, and Story URLs, pausing AI calls, Auto-Learn, and logging while displaying a calm info card.
+- Added 9 verified EN↔IT phrases (`un modulo breve`, `Ti divertivi con la tua famiglia?`, `Sono solo quaranta pagine.`, etc.) and 13 missing glossary words (including `german` ↔ `tedesco`) to the bundled dictionary.
+
+### Fixed
+- **Match Pairs auto-answer (`Masukkan Jawaban`)**: Fixed `canInsertAnswerForData` and `insertAnswerIntoDuolingo` reading `data.pairs` instead of `data.matchedPairs`, enabling one-click pair matching in standard lessons and Story Mode.
+- **Manual correction typing isolation**: Stopped Duolingo global keyboard listeners from intercepting keystrokes in `#pd-correct-input`, paused `scanAndRender` and Story Mode's 1.1s heartbeat while typing, stopped `session.gaveUp` from recreating the input, and auto-focused `#pd-correct-input` when opened.
+- **Glued `tapComplete` hidden sizing spans & `userSub` pollution**: Stripped concatenated option tokens (`daycouchjuicename`, `firecheesesoaptime`, `surfsellswimsee`, `jewelrylaundrypainrest`) into clean `___` blanks and excluded bottom choice-bank buttons when `[data-test="word-bank"]` is absent.
+- **Story Mode Italian & arrange challenges**: Added Italian tap-word keywords (`seleziona`, `significa`, `opzione`) and prevented `findActiveStoryChoiceGroup` from stealing Story arrange tap-tokens (`pagine Sono solo quaranta`) as single-choice options.
+
 ## [2.6.15] - 2026-12-20
 
 ### Fixed
