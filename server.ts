@@ -656,7 +656,7 @@ async function startServer() {
         : 0;
     const domSummary =
       typeof body?.domSummary === 'string' && body.domSummary.trim()
-        ? body.domSummary.trim().slice(0, 320)
+        ? body.domSummary.trim().slice(0, 500)
         : undefined;
     const rawBlankTemplate =
       typeof body?.blankTemplate === 'string' ? body.blankTemplate.trim().slice(0, 400) : '';
@@ -749,7 +749,9 @@ async function startServer() {
     } else if (wordBank?.length) {
       userMessageLines.push(
         `Available word tiles: ${JSON.stringify(wordBank)}`,
-        'MANDATORY: Construct wordOrder and primaryAnswer using ONLY tiles present in Available word tiles, respecting exact tile strings and exact tile counts (if a word like "to" only appears once in Available word tiles, do NOT use it twice — choose another available tile like "for" in "As for where to put"). Prefer natural Duolingo idioms that match the actual tiles (for example "penso di no" instead of "non penso" when "di" and "no" are present, or "a lot" instead of "so much" when "much" is absent). Never invent a word not in the tile list and never drop required words to leave an incomplete sentence.'
+        storyContext?.length
+          ? 'MANDATORY: This is a Duolingo Story Mode word-order (arrange) exercise. Arrange ONLY the exact tiles from Available word tiles into the single natural grammatical sentence that matches the Story dialogue (in the SAME language as the tiles — do NOT translate the tiles into the other language!). Return the ordered tiles verbatim in wordOrder and join them in primaryAnswer. Every tile in wordOrder MUST come from Available word tiles respecting exact tile counts.'
+          : 'MANDATORY: Construct wordOrder and primaryAnswer using ONLY tiles present in Available word tiles, respecting exact tile strings and exact tile counts (if a word like "to" only appears once in Available word tiles, do NOT use it twice — choose another available tile like "for" in "As for where to put"). Prefer natural Duolingo idioms that match the actual tiles (for example "penso di no" instead of "non penso" when "di" and "no" are present, or "a lot" instead of "so much" when "much" is absent). Never invent a word not in the tile list and never drop required words to leave an incomplete sentence.'
       );
     }
     if (leftColumn?.length && rightColumn?.length) {

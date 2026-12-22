@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Story Mode Overhaul (Interactive-Only + Active-Block Isolation)**: Stopped automatic Gemini API calls on passive dialogue lines; while reading dialogue, the floating card now enters a calm zero-API standby state (`Mode Story · Siaga`) with an optional **`Terjemahkan Dialog Ini`** button for on-demand dialogue translation.
+- **Explicit 5-Type Story Classification & Active-Block Scoping**: Locked Story DOM scanning and `Masukkan Jawaban` strictly to the active trailing `[data-test="stories-element"]` block, added `classifyStoryInstruction` and `shouldTreatTokensAsArrange` so unlabelled word-arrange chips (`pagine / Sono / solo / quaranta`) are classified as `word_bank` instead of multiple choice, prevented `tap_word_meaning` from bleeding `blankTemplate` from earlier dialogue, and ignored dotted/dashed hover-hint underlines in blank detection.
+- **Story Mode DOM Black-Box Diagnostics & Stability**: Added compact privacy-safe Story DOM skeleton capture (`storySkeleton`, up to 900 chars in `domSummary`) on Story feedback/Dislike logs, added Story word-reordering prompt rules on `/api/solve`, and smoothed Story scan debounce (`380ms`) and heartbeat (`1500ms`).
+
 ## [2.6.17] - 2026-12-21
 
 ### Changed

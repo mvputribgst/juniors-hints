@@ -2769,6 +2769,7 @@ test('v2.6.16 fixes match_pairs auto-answer, manual correction keyboard shield, 
 
   assert.ok(dictJs.includes('detectUnsupportedCourse'));
   assert.ok(dictJs.includes('stripGluedWordBankSlotFromPrompt'));
+  assert.ok(dictJs.includes('classifyStoryInstruction'));
   for (const snippet of [
     'const matchPairs =',
     'Array.isArray(data.matchedPairs)',
@@ -2776,7 +2777,7 @@ test('v2.6.16 fixes match_pairs auto-answer, manual correction keyboard shield, 
     'function isUserTypingCorrection()',
     'compositionend',
     "data.type === 'unsupported_course'",
-    'seleziona|tocca|significa|parola|frase|opzione',
+    'classifyStoryInstruction(',
     'stripGluedWordBankSlotFromPrompt',
   ]) {
     assert.ok(contentJs.includes(snippet), `content.js missing v2.6.16 snippet: ${snippet}`);
