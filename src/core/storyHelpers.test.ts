@@ -192,11 +192,22 @@ test('generated extension scripts include Story Mode Option 1 contracts and pars
   // background.js forwards storySkeleton in summarizeDomSnapshotForUpload
   assert.ok(bgJs.includes('snap.storySkeleton'));
 
-  // content.js implements Option 1 contracts
+  // content.js implements Option 1 contracts + sibling-widget Story detection + Bug Report modal
   assert.ok(contentJs.includes('function findActiveStoryScope(root)'));
   assert.ok(contentJs.includes('function captureStoryDiagnosticSkeleton(detected)'));
   assert.ok(contentJs.includes('function getStoryInteractiveChipButtons(container)'));
   assert.ok(contentJs.includes("type: 'story_standby'"));
   assert.ok(contentJs.includes('pd-story-translate-now'));
   assert.ok(contentJs.includes("borderBottomStyle === 'solid'"));
+  assert.ok(contentJs.includes('isTrailingActiveNode'));
+  assert.ok(contentJs.includes('pd-open-bug-modal'));
+  assert.ok(contentJs.includes('pd-bug-note-input'));
+  assert.ok(contentJs.includes('handleBugReportSubmit'));
+
+  // dictionary.js includes v2.6.18 vocabulary gap fixes
+  assert.ok(dictJs.includes('difetto'));
+  assert.ok(dictJs.includes('raccolto'));
+  assert.ok(dictJs.includes('uno stile realistico'));
+  assert.ok(dictJs.includes('un momento unico'));
 });
+

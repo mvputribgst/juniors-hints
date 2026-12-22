@@ -11,7 +11,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js release",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/core/solverEngine.test.ts src/core/storyHelpers.test.ts",
+    "test": "tsx --test src/core/solverEngine.test.ts src/core/storyHelpers.test.ts src/core/correctionTyping.test.ts",
     "prebuild:extension": "tsx scripts/bump-version.ts --auto",
     "build:extension": "tsx scripts/build-extension.ts",
     "version:auto": "tsx scripts/bump-version.ts --auto",

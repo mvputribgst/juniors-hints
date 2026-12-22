@@ -7,10 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Hidden Collapsible Bug Report / Note Modal (`Lapor Bug`)**: Added a subtle `Lapor Bug` button in the extension header (available on all screens including `Mode Story · Siaga` and `Kursus Belum Didukung`) that opens an inline Shadow DOM note drawer on click, logging `userNote` into `feedbackLogs` and Cloud SQL `domSummary` (clamped up to 1200 chars) without ever polluting Auto-Learn or `userCorrectAnswer`.
+- **Automated Manual Correction & Typing Regression Suite (`correctionTyping.test.ts`)**: Added static invariants and real Shadow DOM + event-bubbling + async AI race tests to permanently prevent focus loss, keystroke leaks, draft resets, or Story `story_line` standby downgrades.
+- **Bundled EN↔IT Vocabulary Additions**: Added 6 verified phrases (`uno stile realistico`, `un momento unico`, `un terribile difetto`, `il difetto peggiore`, `un film realistico`, `La storia era unica e originale.`) and 15 missing glossary terms (`defect`/`flaw` → `difetto`, `crop` → `raccolto`, `talent`, `plot`, `scene`, `gifted`, `realistic`, `unique`, `tear`, `assess`/`evaluate`, `ending`, `style`, `moment`).
+
+### Fixed
+- **Real Duolingo `/lesson` Story Interactive Widget Detection**: Extended `detectStoryMode` and `findActiveChallengeRootForFill` to detect live trailing interactive widgets (`*-challenge-tap-token`, choices, text inputs, match pairs) mounted as siblings outside `[data-test="stories-element"]` while ignoring previously answered blocks above trailing dialogue (`hasFollowingDialogueElement`).
+- **Manual Correction Typing & Focus Reliability**: Fixed `renderPopup` reading `#pd-correct-input` after `shadow.innerHTML` had already cleared the Shadow DOM, added an in-place render update guard so async AI retries never wipe active `#pd-correct-input` or `#pd-bug-note-input` elements mid-keystroke, installed bubble-phase keyboard/pointer shielding on `#juniors-hints-shadow-host` to prevent Shadow DOM event retargeting leaks to Duolingo shortcuts, and prevented `handleDislikeFeedback` on `story_line` from downgrading back to `story_standby`.
+
 ### Changed
 - **Story Mode Overhaul (Interactive-Only + Active-Block Isolation)**: Stopped automatic Gemini API calls on passive dialogue lines; while reading dialogue, the floating card now enters a calm zero-API standby state (`Mode Story · Siaga`) with an optional **`Terjemahkan Dialog Ini`** button for on-demand dialogue translation.
-- **Explicit 5-Type Story Classification & Active-Block Scoping**: Locked Story DOM scanning and `Masukkan Jawaban` strictly to the active trailing `[data-test="stories-element"]` block, added `classifyStoryInstruction` and `shouldTreatTokensAsArrange` so unlabelled word-arrange chips (`pagine / Sono / solo / quaranta`) are classified as `word_bank` instead of multiple choice, prevented `tap_word_meaning` from bleeding `blankTemplate` from earlier dialogue, and ignored dotted/dashed hover-hint underlines in blank detection.
-- **Story Mode DOM Black-Box Diagnostics & Stability**: Added compact privacy-safe Story DOM skeleton capture (`storySkeleton`, up to 900 chars in `domSummary`) on Story feedback/Dislike logs, added Story word-reordering prompt rules on `/api/solve`, and smoothed Story scan debounce (`380ms`) and heartbeat (`1500ms`).
+- **Explicit 5-Type Story Classification & Active-Block Scoping**: Locked Story DOM scanning and `Masukkan Jawaban` strictly to the active trailing Story block, added `classifyStoryInstruction` and `shouldTreatTokensAsArrange` so unlabelled word-arrange chips (`pagine / Sono / solo / quaranta`) are classified as `word_bank` instead of multiple choice, prevented `tap_word_meaning` from bleeding `blankTemplate` from earlier dialogue, and ignored dotted/dashed hover-hint underlines in blank detection.
+- **Story Mode DOM Black-Box Diagnostics & Stability**: Added compact privacy-safe Story DOM skeleton capture (`storySkeleton`, plus outer sibling-widget summaries, up to 1200 chars in `domSummary`) on Story feedback/Dislike logs, added Story word-reordering prompt rules on `/api/solve`, and smoothed Story scan debounce (`380ms`) and heartbeat (`1500ms`).
+
 
 ## [2.6.17] - 2026-12-21
 

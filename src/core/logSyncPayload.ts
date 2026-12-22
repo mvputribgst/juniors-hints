@@ -165,7 +165,7 @@ export function sanitizeCompactLogRecord(raw: unknown): CompactLearningLogInput 
     wordBank: clampStringArray(r.wordBank, 24, 80),
     storyContext: clampStringArray(r.storyContext, 12, 220),
     rawCandidates: clampStringArray(r.rawCandidates, 6, 200),
-    domSummary: clampNullableString(r.domSummary, 900),
+    domSummary: clampNullableString(r.domSummary, 1200),
   };
 }
 

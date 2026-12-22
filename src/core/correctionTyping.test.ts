@@ -1,0 +1,1445 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import { getExtensionSourceFiles } from './extensionGenerator';
+import { sanitizeCompactLogRecord } from './logSyncPayload';
+
+const EXTENSION_FILES = new Map(
+  getExtensionSourceFiles('https://juniors-hints.test').map((f) => [f.path, f.content])
+);
+const DICT_JS = EXTENSION_FILES.get('dictionary.js') || '';
+const CONTENT_JS = EXTENSION_FILES.get('content.js') || '';
+const BG_JS = EXTENSION_FILES.get('background.js') || '';
+
+// ============================================================================
+// Lightweight Faithful DOM + Shadow DOM + Event Propagation Harness
+// Simulates real browser Shadow DOM innerHTML focus-loss & event retargeting so
+// ANY regression in manual correction or Bug Report typing fails immediately.
+// ============================================================================
+
+interface ListenerEntry {
+  fn: (ev: MockEvent) => void;
+  capture: boolean;
+}
+
+class MockEvent {
+  type: string;
+  bubbles: boolean;
+  cancelable: boolean;
+  composed: boolean;
+  key: string;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  shiftKey: boolean;
+  button: number;
+  clientX: number;
+  clientY: number;
+  target: MockNode | null = null;
+  currentTarget: MockNode | null = null;
+  defaultPrevented = false;
+  _stopped = false;
+  _path: MockNode[] = [];
+
+  constructor(
+    type: string,
+    init: Partial<{
+      bubbles: boolean;
+      cancelable: boolean;
+      composed: boolean;
+      key: string;
+      ctrlKey: boolean;
+      metaKey: boolean;
+      shiftKey: boolean;
+      button: number;
+      clientX: number;
+      clientY: number;
+    }> = {}
+  ) {
+    this.type = type;
+    this.bubbles = init.bubbles ?? true;
+    this.cancelable = init.cancelable ?? true;
+    this.composed = init.composed ?? true;
+    this.key = init.key ?? '';
+    this.ctrlKey = Boolean(init.ctrlKey);
+    this.metaKey = Boolean(init.metaKey);
+    this.shiftKey = Boolean(init.shiftKey);
+    this.button = init.button ?? 0;
+    this.clientX = init.clientX ?? 0;
+    this.clientY = init.clientY ?? 0;
+  }
+
+  stopPropagation() {
+    this._stopped = true;
+  }
+
+  stopImmediatePropagation() {
+    this._stopped = true;
+  }
+
+  preventDefault() {
+    if (this.cancelable) this.defaultPrevented = true;
+  }
+
+  composedPath() {
+    return [...this._path];
+  }
+}
+
+class MockClassList {
+  private set = new Set<string>();
+  constructor(private el: MockElement) {}
+  syncFromAttr(val: string) {
+    this.set = new Set(String(val || '').split(/\s+/).filter(Boolean));
+  }
+  add(...tokens: string[]) {
+    tokens.forEach((t) => t && this.set.add(t));
+    this.el._attrs.set('class', [...this.set].join(' '));
+  }
+  remove(...tokens: string[]) {
+    tokens.forEach((t) => this.set.delete(t));
+    this.el._attrs.set('class', [...this.set].join(' '));
+  }
+  contains(token: string) {
+    return this.set.has(token);
+  }
+}
+
+class MockNode {
+  static ELEMENT_NODE = 1;
+  static TEXT_NODE = 3;
+  static DOCUMENT_NODE = 9;
+  static DOCUMENT_FRAGMENT_NODE = 11;
+  static DOCUMENT_POSITION_DISCONNECTED = 1;
+  static DOCUMENT_POSITION_PRECEDING = 2;
+  static DOCUMENT_POSITION_FOLLOWING = 4;
+  static DOCUMENT_POSITION_CONTAINS = 8;
+  static DOCUMENT_POSITION_CONTAINED_BY = 16;
+
+  nodeType = 0;
+  parentNode: MockNode | null = null;
+  childNodes: MockNode[] = [];
+  _listeners = new Map<string, ListenerEntry[]>();
+  ownerDocument: MockDocument | null = null;
+
+  get parentElement(): MockElement | null {
+    return this.parentNode instanceof MockElement ? this.parentNode : null;
+  }
+
+  get children(): MockElement[] {
+    return this.childNodes.filter((c): c is MockElement => c instanceof MockElement);
+  }
+
+  get isConnected(): boolean {
+    let cur: MockNode | null = this;
+    while (cur) {
+      if (cur === this.ownerDocument) return true;
+      if (cur instanceof MockShadowRoot) {
+        cur = cur.host;
+        continue;
+      }
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+
+  appendChild<T extends MockNode>(child: T): T {
+    if (child.parentNode) {
+      child.parentNode.removeChild(child);
+    }
+    child.parentNode = this;
+    child.ownerDocument = this.ownerDocument;
+    this.childNodes.push(child);
+    return child;
+  }
+
+  removeChild<T extends MockNode>(child: T): T {
+    const idx = this.childNodes.indexOf(child);
+    if (idx !== -1) {
+      this.childNodes.splice(idx, 1);
+      child.parentNode = null;
+      this._clearFocusIfSubtree(child);
+    }
+    return child;
+  }
+
+  remove() {
+    if (this.parentNode) this.parentNode.removeChild(this);
+  }
+
+  contains(other: MockNode | null): boolean {
+    let cur: MockNode | null = other;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+
+  compareDocumentPosition(other: MockNode): number {
+    if (this === other) return 0;
+    if (this.contains(other)) return 16 | 4; // DOCUMENT_POSITION_CONTAINED_BY | FOLLOWING
+    if (other.contains(this)) return 8 | 2; // DOCUMENT_POSITION_CONTAINS | PRECEDING
+    const root = this.getRootNode();
+    const order: MockNode[] = [];
+    const walk = (n: MockNode) => {
+      order.push(n);
+      for (const c of n.childNodes) walk(c);
+    };
+    walk(root);
+    const i1 = order.indexOf(this);
+    const i2 = order.indexOf(other);
+    if (i1 === -1 || i2 === -1) return 1; // DISCONNECTED
+    return i1 < i2 ? 4 : 2;
+  }
+
+  getRootNode(): MockNode {
+    let cur: MockNode = this;
+    while (cur.parentNode) cur = cur.parentNode;
+    return cur;
+  }
+
+  _clearFocusIfSubtree(removed: MockNode) {
+    const root = this.getRootNode();
+    if (root instanceof MockShadowRoot && root.activeElement && removed.contains(root.activeElement)) {
+      root.activeElement = null;
+    }
+    if (this.ownerDocument && this.ownerDocument.activeElement && removed.contains(this.ownerDocument.activeElement)) {
+      this.ownerDocument.activeElement = null;
+    }
+  }
+
+  addEventListener(type: string, fn: (ev: MockEvent) => void, opts?: boolean | { capture?: boolean }) {
+    const capture = typeof opts === 'boolean' ? opts : Boolean(opts && opts.capture);
+    const list = this._listeners.get(type) || [];
+    list.push({ fn, capture });
+    this._listeners.set(type, list);
+  }
+
+  removeEventListener(type: string, fn: (ev: MockEvent) => void, opts?: boolean | { capture?: boolean }) {
+    const capture = typeof opts === 'boolean' ? opts : Boolean(opts && opts.capture);
+    const list = this._listeners.get(type);
+    if (!list) return;
+    this._listeners.set(
+      type,
+      list.filter((l) => !(l.fn === fn && l.capture === capture))
+    );
+  }
+
+  dispatchEvent(ev: MockEvent): boolean {
+    const path: MockNode[] = [];
+    let cur: MockNode | null = this;
+    while (cur) {
+      path.push(cur);
+      if (cur instanceof MockShadowRoot) {
+        if (!ev.composed) break;
+        cur = cur.host;
+      } else {
+        cur = cur.parentNode;
+      }
+    }
+    const winNode = this.ownerDocument?._windowNode;
+    if (winNode && path[path.length - 1] === this.ownerDocument) {
+      path.push(winNode);
+    }
+    ev._path = path;
+
+    // Determine shadow boundary for retargeting
+    const rootOfOrigin = this.getRootNode();
+    const shadowHost = rootOfOrigin instanceof MockShadowRoot ? rootOfOrigin.host : null;
+    const targetForNode = (listenerNode: MockNode): MockNode => {
+      if (!shadowHost) return this;
+      if (listenerNode === rootOfOrigin || rootOfOrigin.contains(listenerNode)) {
+        return this;
+      }
+      // Retargeted outside Shadow DOM — EXACTLY like real browsers!
+      return shadowHost;
+    };
+
+    // Capture phase (outermost -> parent of target)
+    for (let i = path.length - 1; i >= 1; i--) {
+      if (ev._stopped) break;
+      const node = path[i];
+      ev.currentTarget = node;
+      ev.target = targetForNode(node);
+      for (const l of [...(node._listeners.get(ev.type) || [])]) {
+        if (l.capture) {
+          l.fn(ev);
+          if (ev._stopped) break;
+        }
+      }
+    }
+
+    // Target phase
+    if (!ev._stopped) {
+      ev.currentTarget = this;
+      ev.target = this;
+      for (const l of [...(this._listeners.get(ev.type) || [])]) {
+        l.fn(ev);
+        if (ev._stopped) break;
+      }
+    }
+
+    // Bubble phase (parent of target -> outermost)
+    if (ev.bubbles && !ev._stopped) {
+      for (let i = 1; i < path.length; i++) {
+        if (ev._stopped) break;
+        const node = path[i];
+        ev.currentTarget = node;
+        ev.target = targetForNode(node);
+        for (const l of [...(node._listeners.get(ev.type) || [])]) {
+          if (!l.capture) {
+            l.fn(ev);
+            if (ev._stopped) break;
+          }
+        }
+      }
+    }
+
+    return !ev.defaultPrevented;
+  }
+}
+
+class MockTextNode extends MockNode {
+  nodeType = 3;
+  constructor(public nodeValue: string, doc: MockDocument | null) {
+    super();
+    this.ownerDocument = doc;
+  }
+  get textContent() {
+    return this.nodeValue;
+  }
+  set textContent(v: string) {
+    this.nodeValue = String(v ?? '');
+  }
+  cloneNode(): MockTextNode {
+    return new MockTextNode(this.nodeValue, this.ownerDocument);
+  }
+}
+
+function matchesSimpleSelector(el: MockElement, sel: string): boolean {
+  const s = sel.trim();
+  if (!s) return false;
+  if (s === '*') return true;
+  // Support descendant combinator e.g. "#pd-feedback .feedback-label" or "div[data-test='x'] button"
+  if (s.includes(' ')) {
+    const parts = s.split(/\s+/).filter(Boolean);
+    const tail = parts[parts.length - 1];
+    if (!matchesSimpleSelector(el, tail)) return false;
+    let cur = el.parentElement;
+    let pi = parts.length - 2;
+    while (cur && pi >= 0) {
+      if (matchesSimpleSelector(cur, parts[pi])) {
+        pi--;
+      }
+      cur = cur.parentElement;
+    }
+    return pi < 0;
+  }
+
+  let rest = s;
+  // Tag name prefix
+  const tagMatch = rest.match(/^([a-zA-Z0-9_-]+)/);
+  if (tagMatch) {
+    if (el.tagName.toLowerCase() !== tagMatch[1].toLowerCase()) return false;
+    rest = rest.slice(tagMatch[0].length);
+  }
+  // Parse #id, .class, [attr], [attr="val"], [attr*="val"], [attr$="val"], [attr^="val"], :not(...)
+  while (rest.length > 0) {
+    if (rest.startsWith(':not(')) {
+      const end = rest.indexOf(')');
+      if (end === -1) return false;
+      const inner = rest.slice(5, end);
+      if (matchesSimpleSelector(el, inner)) return false;
+      rest = rest.slice(end + 1);
+      continue;
+    }
+    if (rest.startsWith('#')) {
+      const m = rest.match(/^#([a-zA-Z0-9_-]+)/);
+      if (!m || el.id !== m[1]) return false;
+      rest = rest.slice(m[0].length);
+      continue;
+    }
+    if (rest.startsWith('.')) {
+      const m = rest.match(/^\.([a-zA-Z0-9_-]+)/);
+      if (!m || !el.classList.contains(m[1])) return false;
+      rest = rest.slice(m[0].length);
+      continue;
+    }
+    if (rest.startsWith('[')) {
+      const m = rest.match(/^\[([a-zA-Z0-9_-]+)(?:(\*|\$|\^)?=["']?([^"'\]]*)["']?)?\]/);
+      if (!m) return false;
+      const [, attr, op, val] = m;
+      const actual = el.getAttribute(attr);
+      if (op === undefined && val === undefined) {
+        if (actual === null) return false;
+      } else if (op === '*') {
+        if (actual === null || !actual.includes(val)) return false;
+      } else if (op === '$') {
+        if (actual === null || !actual.endsWith(val)) return false;
+      } else if (op === '^') {
+        if (actual === null || !actual.startsWith(val)) return false;
+      } else {
+        if (actual !== val) return false;
+      }
+      rest = rest.slice(m[0].length);
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+function matchesSelectorList(el: MockElement, selector: string): boolean {
+  return selector
+    .split(',')
+    .map((part) => part.trim())
+    .some((part) => matchesSimpleSelector(el, part));
+}
+
+function queryDescendants(root: MockNode, selector: string, firstOnly: boolean): MockElement[] {
+  const out: MockElement[] = [];
+  const walk = (n: MockNode) => {
+    for (const c of n.childNodes) {
+      if (c instanceof MockElement) {
+        if (matchesSelectorList(c, selector)) {
+          out.push(c);
+          if (firstOnly) return;
+        }
+        walk(c);
+        if (firstOnly && out.length > 0) return;
+      }
+    }
+  };
+  walk(root);
+  return out;
+}
+
+function parseHtmlInto(container: MockNode, html: string, doc: MockDocument) {
+  // Wipe children AND drop focus if active element was inside — mirrors real browser innerHTML!
+  for (const child of [...container.childNodes]) {
+    container.removeChild(child);
+  }
+  const clean = String(html || '').replace(/<style[\s\S]*?<\/style>/gi, '');
+  const stack: MockNode[] = [container];
+  const voidTags = new Set(['input', 'img', 'br', 'hr', 'meta', 'link', 'line', 'path']);
+  const tokenRe = /<\/?([a-zA-Z][a-zA-Z0-9-]*)([^>]*)>|([^<]+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = tokenRe.exec(clean)) !== null) {
+    const parent = stack[stack.length - 1];
+    if (m[3] !== undefined) {
+      const txt = m[3];
+      if (txt) parent.appendChild(new MockTextNode(txt, doc));
+      continue;
+    }
+    const raw = m[0];
+    const tag = m[1].toLowerCase();
+    const attrStr = m[2] || '';
+    if (raw.startsWith('</')) {
+      for (let i = stack.length - 1; i >= 1; i--) {
+        const node = stack[i];
+        if (node instanceof MockElement && node.tagName.toLowerCase() === tag) {
+          stack.length = i;
+          break;
+        }
+      }
+      continue;
+    }
+    const el = doc.createElement(tag);
+    const attrRe = /([a-zA-Z0-9_:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
+    let am: RegExpExecArray | null;
+    while ((am = attrRe.exec(attrStr)) !== null) {
+      const k = am[1];
+      const v = am[2] ?? am[3] ?? am[4] ?? '';
+      el.setAttribute(k, v);
+    }
+    parent.appendChild(el);
+    const selfClosing = raw.endsWith('/>') || voidTags.has(tag);
+    if (!selfClosing) {
+      stack.push(el);
+    }
+  }
+}
+
+class MockElement extends MockNode {
+  nodeType = 1;
+  tagName: string;
+  _attrs = new Map<string, string>();
+  style: Record<string, string> = {};
+  dataset: Record<string, string> = {};
+  classList: MockClassList;
+  shadowRoot: MockShadowRoot | null = null;
+  value = '';
+  type = '';
+  placeholder = '';
+  rows = 2;
+  disabled = false;
+  readOnly = false;
+  selectionStart: number | null = 0;
+  selectionEnd: number | null = 0;
+
+  constructor(tag: string, doc: MockDocument | null) {
+    super();
+    this.tagName = tag.toUpperCase();
+    this.ownerDocument = doc;
+    this.classList = new MockClassList(this);
+  }
+
+  get id(): string {
+    return this._attrs.get('id') || '';
+  }
+  set id(v: string) {
+    this._attrs.set('id', String(v || ''));
+  }
+
+  get className(): string {
+    return this._attrs.get('class') || '';
+  }
+  set className(v: string) {
+    this._attrs.set('class', String(v || ''));
+    this.classList.syncFromAttr(v);
+  }
+
+  get textContent(): string {
+    return this.childNodes.map((c) => (c instanceof MockTextNode ? c.nodeValue : (c as MockElement).textContent)).join('');
+  }
+  set textContent(v: string) {
+    for (const c of [...this.childNodes]) this.removeChild(c);
+    if (v !== '' && v !== null && v !== undefined) {
+      this.appendChild(new MockTextNode(String(v), this.ownerDocument));
+    }
+  }
+
+  get innerText(): string {
+    return this.textContent;
+  }
+
+  get innerHTML(): string {
+    return this.textContent;
+  }
+  set innerHTML(html: string) {
+    if (this.ownerDocument) {
+      parseHtmlInto(this, html, this.ownerDocument);
+    }
+  }
+
+  setAttribute(name: string, val: string) {
+    const k = name.toLowerCase();
+    const s = String(val ?? '');
+    this._attrs.set(k, s);
+    if (k === 'class') this.classList.syncFromAttr(s);
+    if (k === 'disabled') this.disabled = true;
+    if (k === 'readonly') this.readOnly = true;
+    if (k === 'value') this.value = s;
+    if (k === 'type') this.type = s;
+    if (k === 'placeholder') this.placeholder = s;
+    if (k.startsWith('data-')) {
+      const camel = k.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+      this.dataset[camel] = s;
+    }
+  }
+
+  getAttribute(name: string): string | null {
+    const k = name.toLowerCase();
+    if (k === 'disabled' && this.disabled) return this._attrs.get('disabled') ?? '';
+    return this._attrs.has(k) ? this._attrs.get(k)! : null;
+  }
+
+  hasAttribute(name: string): boolean {
+    return this.getAttribute(name) !== null;
+  }
+
+  removeAttribute(name: string) {
+    const k = name.toLowerCase();
+    this._attrs.delete(k);
+    if (k === 'disabled') this.disabled = false;
+  }
+
+  attachShadow(_init: { mode: string }): MockShadowRoot {
+    const sr = new MockShadowRoot(this, this.ownerDocument!);
+    this.shadowRoot = sr;
+    return sr;
+  }
+
+  getElementById(id: string): MockElement | null {
+    return queryDescendants(this, '#' + id, true)[0] || null;
+  }
+
+  querySelector(sel: string): MockElement | null {
+    return queryDescendants(this, sel, true)[0] || null;
+  }
+
+  querySelectorAll(sel: string): MockElement[] {
+    return queryDescendants(this, sel, false);
+  }
+
+  closest(sel: string): MockElement | null {
+    let cur: MockElement | null = this;
+    while (cur) {
+      if (matchesSelectorList(cur, sel)) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  getBoundingClientRect() {
+    return { top: 40, left: 40, right: 340, bottom: 90, width: 300, height: 50 };
+  }
+
+  cloneNode(deep = false): MockElement {
+    const copy = new MockElement(this.tagName, this.ownerDocument);
+    for (const [k, v] of this._attrs.entries()) {
+      copy.setAttribute(k, v);
+    }
+    copy.value = this.value;
+    copy.disabled = this.disabled;
+    copy.readOnly = this.readOnly;
+    if (deep) {
+      for (const ch of this.childNodes) {
+        if (ch instanceof MockTextNode) {
+          copy.appendChild(ch.cloneNode());
+        } else if (ch instanceof MockElement) {
+          copy.appendChild(ch.cloneNode(true));
+        }
+      }
+    }
+    return copy;
+  }
+
+  focus() {
+    if (!this.isConnected) return;
+    const root = this.getRootNode();
+    if (root instanceof MockShadowRoot) {
+      root.activeElement = this;
+      if (this.ownerDocument) {
+        this.ownerDocument.activeElement = root.host;
+      }
+    } else if (this.ownerDocument) {
+      // Clear any shadow root activeElement when light DOM takes focus
+      const host = this.ownerDocument.getElementById('juniors-hints-shadow-host');
+      if (host && host.shadowRoot) host.shadowRoot.activeElement = null;
+      this.ownerDocument.activeElement = this;
+    }
+    this.dispatchEvent(new MockEvent('focus', { bubbles: false, composed: false }));
+    this.dispatchEvent(new MockEvent('focusin', { bubbles: true, composed: true }));
+  }
+
+  blur() {
+    const root = this.getRootNode();
+    if (root instanceof MockShadowRoot && root.activeElement === this) {
+      root.activeElement = null;
+    }
+    if (this.ownerDocument && this.ownerDocument.activeElement === this) {
+      this.ownerDocument.activeElement = null;
+    }
+    this.dispatchEvent(new MockEvent('blur', { bubbles: false, composed: false }));
+  }
+
+  setSelectionRange(start: number, end: number) {
+    this.selectionStart = start;
+    this.selectionEnd = end;
+  }
+
+  click() {
+    this.dispatchEvent(new MockEvent('mousedown', { bubbles: true, composed: true }));
+    this.dispatchEvent(new MockEvent('pointerdown', { bubbles: true, composed: true }));
+    if (this.tagName === 'BUTTON' || this.tagName === 'INPUT' || this.tagName === 'TEXTAREA') {
+      this.focus();
+    }
+    this.dispatchEvent(new MockEvent('click', { bubbles: true, composed: true }));
+  }
+}
+
+class MockShadowRoot extends MockNode {
+  activeElement: MockElement | null = null;
+  constructor(public host: MockElement, doc: MockDocument) {
+    super();
+    this.ownerDocument = doc;
+  }
+
+  set innerHTML(html: string) {
+    parseHtmlInto(this, html, this.ownerDocument!);
+  }
+
+  getElementById(id: string): MockElement | null {
+    return queryDescendants(this, '#' + id, true)[0] || null;
+  }
+
+  querySelector(sel: string): MockElement | null {
+    return queryDescendants(this, sel, true)[0] || null;
+  }
+
+  querySelectorAll(sel: string): MockElement[] {
+    return queryDescendants(this, sel, false);
+  }
+}
+
+class MockDocument extends MockNode {
+  documentElement: MockElement;
+  body: MockElement;
+  activeElement: MockElement | null = null;
+  _windowNode: MockNode;
+
+  constructor(winNode: MockNode) {
+    super();
+    this.ownerDocument = this;
+    this._windowNode = winNode;
+    this.documentElement = new MockElement('html', this);
+    this.body = new MockElement('body', this);
+    this.appendChild(this.documentElement);
+    this.documentElement.appendChild(this.body);
+  }
+
+  createElement(tag: string): MockElement {
+    return new MockElement(tag, this);
+  }
+
+  getElementById(id: string): MockElement | null {
+    return queryDescendants(this.documentElement, '#' + id, true)[0] || null;
+  }
+
+  querySelector(sel: string): MockElement | null {
+    return queryDescendants(this.documentElement, sel, true)[0] || null;
+  }
+
+  querySelectorAll(sel: string): MockElement[] {
+    return queryDescendants(this.documentElement, sel, false);
+  }
+}
+
+interface PendingAiCall {
+  payload: any;
+  resolve: (resp: any) => void;
+}
+
+function createContentRuntime(initialPath = '/lesson') {
+  const winNode = new MockNode();
+  const doc = new MockDocument(winNode);
+  winNode.ownerDocument = doc;
+
+  const syncStore: Record<string, any> = {
+    enabled: true,
+    direction: 'auto',
+    showGrammar: true,
+    aiFallback: true,
+    autoLearn: true,
+    popupPosition: 'bottom-right',
+    popupCollapsed: false,
+    studyModeAutoCollapse: false,
+    captureScreenshotOnDislike: false,
+    theme: 'light',
+  };
+  const localStore: Record<string, any> = {
+    feedbackLogs: [],
+    learnedEntries: [],
+    customEntries: [],
+    dislikedAnswers: {},
+  };
+
+  const pendingAiCalls: PendingAiCall[] = [];
+  let autoAiResponder: ((payload: any) => any) | null = null;
+
+  const intervals: Array<() => void> = [];
+  const timeouts: Array<{ id: number; fn: () => void; cleared: boolean }> = [];
+  let nextTimerId = 1;
+  const mutationCallbacks: Array<(mutations: any[]) => void> = [];
+
+  class MockMutationObserver {
+    constructor(private cb: (mutations: any[]) => void) {
+      mutationCallbacks.push(cb);
+    }
+    observe() {}
+    disconnect() {}
+  }
+
+  const locationObj = {
+    href: 'https://www.duolingo.com' + initialPath,
+    pathname: initialPath,
+    origin: 'https://www.duolingo.com',
+  };
+
+  const windowObj: Record<string, any> = {
+    document: doc,
+    location: locationObj,
+    innerWidth: 1440,
+    innerHeight: 900,
+    devicePixelRatio: 1,
+    MutationObserver: MockMutationObserver,
+    HTMLElement: MockElement,
+    Element: MockElement,
+    Node: MockNode,
+    Event: MockEvent,
+    KeyboardEvent: MockEvent,
+    InputEvent: MockEvent,
+    PointerEvent: MockEvent,
+    MouseEvent: MockEvent,
+    getComputedStyle: () => ({
+      display: 'block',
+      visibility: 'visible',
+      opacity: '1',
+      color: 'rgb(15, 23, 42)',
+      backgroundColor: 'rgb(255, 255, 255)',
+      borderBottomStyle: 'none',
+      borderBottomWidth: '0px',
+    }),
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    requestAnimationFrame: (cb: () => void) => {
+      cb();
+      return 1;
+    },
+    cancelAnimationFrame: () => {},
+    setTimeout: (fn: () => void) => {
+      const entry = { id: nextTimerId++, fn, cleared: false };
+      timeouts.push(entry);
+      return entry.id;
+    },
+    clearTimeout: (id: number) => {
+      const entry = timeouts.find((t) => t.id === id);
+      if (entry) entry.cleared = true;
+    },
+    setInterval: (fn: () => void) => {
+      intervals.push(fn);
+      return intervals.length;
+    },
+    clearInterval: () => {},
+    addEventListener: winNode.addEventListener.bind(winNode),
+    removeEventListener: winNode.removeEventListener.bind(winNode),
+    dispatchEvent: winNode.dispatchEvent.bind(winNode),
+    navigator: {
+      clipboard: {
+        writeText: async () => {},
+      },
+    },
+    chrome: {
+      runtime: {
+        lastError: null,
+        getURL: (p: string) => 'chrome-extension://test/' + p,
+        sendMessage: (msg: any, cb?: (resp: any) => void) => {
+          if (!cb) return;
+          if (msg && msg.type === 'AI_SOLVE') {
+            if (autoAiResponder) {
+              cb(autoAiResponder(msg.payload));
+            } else {
+              pendingAiCalls.push({ payload: msg.payload, resolve: cb });
+            }
+            return;
+          }
+          cb({ ok: true });
+        },
+      },
+      storage: {
+        sync: {
+          get: (_keys: any, cb: (res: any) => void) => cb({ ...syncStore }),
+          set: (patch: Record<string, any>, cb?: () => void) => {
+            Object.assign(syncStore, patch);
+            if (cb) cb();
+          },
+        },
+        local: {
+          get: (_keys: any, cb: (res: any) => void) => cb({ ...localStore }),
+          set: (patch: Record<string, any>, cb?: () => void) => {
+            Object.assign(localStore, patch);
+            if (cb) cb();
+          },
+        },
+        onChanged: {
+          addListener: () => {},
+        },
+      },
+    },
+    console,
+    JSON,
+    Math,
+    Date,
+    RegExp,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Map,
+    Set,
+    Promise,
+    Error,
+    TypeError,
+    parseInt,
+    parseFloat,
+    isNaN,
+    isFinite,
+    encodeURIComponent,
+    decodeURIComponent,
+  };
+  windowObj.window = windowObj;
+  windowObj.self = windowObj;
+  windowObj.globalThis = windowObj;
+
+  const context = vm.createContext(windowObj);
+
+  function bootExtension() {
+    vm.runInContext(DICT_JS, context);
+    vm.runInContext(CONTENT_JS, context);
+  }
+
+  function flushTimeouts() {
+    const pending = timeouts.splice(0, timeouts.length);
+    for (const t of pending) {
+      if (!t.cleared) t.fn();
+    }
+  }
+
+  function triggerMutation(target: MockElement = doc.body) {
+    for (const cb of mutationCallbacks) {
+      cb([{ target }]);
+    }
+    flushTimeouts();
+  }
+
+  function triggerHeartbeats() {
+    for (const fn of intervals) fn();
+  }
+
+  function typeTextInto(inputEl: MockElement, text: string) {
+    for (const ch of text) {
+      const kd = new MockEvent('keydown', { key: ch, bubbles: true, composed: true });
+      inputEl.dispatchEvent(kd);
+      if (kd.defaultPrevented) continue;
+      const kp = new MockEvent('keypress', { key: ch, bubbles: true, composed: true });
+      inputEl.dispatchEvent(kp);
+      const bi = new MockEvent('beforeinput', { bubbles: true, composed: true });
+      inputEl.dispatchEvent(bi);
+      const pos = typeof inputEl.selectionStart === 'number' ? inputEl.selectionStart : inputEl.value.length;
+      const end = typeof inputEl.selectionEnd === 'number' ? inputEl.selectionEnd : pos;
+      inputEl.value = inputEl.value.slice(0, pos) + ch + inputEl.value.slice(end);
+      inputEl.selectionStart = pos + 1;
+      inputEl.selectionEnd = pos + 1;
+      inputEl.dispatchEvent(new MockEvent('input', { bubbles: true, composed: true }));
+      inputEl.dispatchEvent(new MockEvent('keyup', { key: ch, bubbles: true, composed: true }));
+    }
+  }
+
+  function getShadow(): MockShadowRoot {
+    const host = doc.getElementById('juniors-hints-shadow-host');
+    assert.ok(host && host.shadowRoot, 'Extension shadow host must be mounted');
+    return host.shadowRoot;
+  }
+
+  return {
+    doc,
+    windowObj,
+    syncStore,
+    localStore,
+    pendingAiCalls,
+    setAutoAiResponder: (fn: ((payload: any) => any) | null) => {
+      autoAiResponder = fn;
+    },
+    bootExtension,
+    flushTimeouts,
+    triggerMutation,
+    triggerHeartbeats,
+    typeTextInto,
+    getShadow,
+  };
+}
+
+// ============================================================================
+// LAYER 1: Static Structural Regression Guards on Generated Extension Code
+// ============================================================================
+
+test('STATIC INVARIANT: renderPopup captures focus & drafts strictly BEFORE shadow.innerHTML wipe', () => {
+  const fnStart = CONTENT_JS.indexOf('function renderPopup(data, options)');
+  assert.ok(fnStart !== -1, 'renderPopup must exist in content.js');
+  const fnEnd = CONTENT_JS.indexOf('const aiCache = new Map();', fnStart);
+  assert.ok(fnEnd > fnStart, 'renderPopup end boundary must exist');
+  const fnSlice = CONTENT_JS.slice(fnStart, fnEnd);
+
+  const prevCorrectIdx = fnSlice.indexOf("shadow.getElementById('pd-correct-input')");
+  const prevBugIdx = fnSlice.indexOf("shadow.getElementById('pd-bug-note-input')");
+  const inPlaceGuardIdx = fnSlice.indexOf('(wasCorrectInputFocused || wasBugNoteFocused)');
+  const cardInnerHtmlIdx = fnSlice.indexOf('<div class="card" id="pd-card"');
+
+  assert.ok(prevCorrectIdx !== -1, 'renderPopup must snapshot #pd-correct-input before re-render');
+  assert.ok(prevBugIdx !== -1, 'renderPopup must snapshot #pd-bug-note-input before re-render');
+  assert.ok(inPlaceGuardIdx !== -1, 'renderPopup must have an in-place update guard while typing');
+  assert.ok(cardInnerHtmlIdx !== -1, 'renderPopup must render #pd-card template');
+
+  assert.ok(
+    prevCorrectIdx < cardInnerHtmlIdx,
+    'REGRESSION: #pd-correct-input MUST be read BEFORE shadow.innerHTML wipes the Shadow DOM!'
+  );
+  assert.ok(
+    prevBugIdx < cardInnerHtmlIdx,
+    'REGRESSION: #pd-bug-note-input MUST be read BEFORE shadow.innerHTML wipes the Shadow DOM!'
+  );
+  assert.ok(
+    inPlaceGuardIdx < cardInnerHtmlIdx,
+    'REGRESSION: in-place typing guard MUST return BEFORE shadow.innerHTML wipes the Shadow DOM!'
+  );
+
+  // Ensure no dead duplicate post-innerHTML lookup re-shadows prevCorrectInput
+  const afterHtml = fnSlice.slice(cardInnerHtmlIdx);
+  assert.equal(
+    afterHtml.includes('const prevCorrectInput ='),
+    false,
+    'REGRESSION: dead post-innerHTML prevCorrectInput lookup must never be reintroduced'
+  );
+});
+
+test('STATIC INVARIANT: Shadow host shields keyboard/pointer events and handles both correction & bug inputs', () => {
+  assert.ok(CONTENT_JS.includes('jhKeyShielded'), 'ensureOverlay must install host-level keyboard shield');
+  assert.ok(CONTENT_JS.includes('function isEditableShadowNode(node)'), 'isEditableShadowNode helper must exist');
+  assert.ok(CONTENT_JS.includes("node.id === 'pd-correct-input'"), 'must protect #pd-correct-input');
+  assert.ok(CONTENT_JS.includes("node.id === 'pd-bug-note-input'"), 'must protect #pd-bug-note-input');
+  assert.ok(CONTENT_JS.includes('function handleBugReportSubmit(data, rawNote)'), 'handleBugReportSubmit must exist');
+
+  // Verify handleBugReportSubmit NEVER writes to Auto-Learn (persistLearnedEntry) or userCorrectAnswer
+  const bugStart = CONTENT_JS.indexOf('function handleBugReportSubmit(data, rawNote)');
+  const bugEnd = CONTENT_JS.indexOf('function persistLearnedEntry(', bugStart);
+  assert.ok(bugStart !== -1 && bugEnd > bugStart);
+  const bugFnBodyNoComments = CONTENT_JS.slice(bugStart, bugEnd).replace(/\/\/[^\n]*/g, '');
+  assert.equal(
+    bugFnBodyNoComments.includes('persistLearnedEntry('),
+    false,
+    'REGRESSION: Bug Report notes must NEVER be written into Auto-Learn!'
+  );
+  assert.equal(
+    bugFnBodyNoComments.includes('userCorrectAnswer'),
+    false,
+    'REGRESSION: Bug Report notes must NEVER overwrite userCorrectAnswer!'
+  );
+});
+
+// ============================================================================
+// LAYER 2: Real Runtime Shadow DOM + Event Shield + Async AI Race Tests
+// ============================================================================
+
+test('RUNTIME 1: Isi Benar opens focused input, blocks ALL Duolingo keystroke leaks, and submits on Enter', () => {
+  const rt = createContentRuntime('/lesson');
+
+  // Mount a realistic Duolingo translate challenge + a hostile Duolingo global shortcut listener
+  rt.doc.body.innerHTML = `
+    <div id="root">
+      <div data-test="challenge challenge-translate">
+        <h1 data-test="challenge-header">Write this in Italian</h1>
+        <span data-test="hint-sentence" dir="ltr">A unique moment</span>
+        <textarea data-test="challenge-translate-input" id="duo-textarea"></textarea>
+      </div>
+    </div>
+  `;
+
+  const duoTextarea = rt.doc.getElementById('duo-textarea')!;
+  const leakedEvents: string[] = [];
+  const hostileShortcutHandler = (ev: MockEvent) => {
+    // Simulates Duolingo global bubble handler checking target.tagName (which is retargeted to DIV for Shadow DOM!)
+    if ((ev.target as MockElement)?.tagName !== 'TEXTAREA' && (ev.target as MockElement)?.tagName !== 'INPUT') {
+      leakedEvents.push(`${ev.type}:${ev.key}`);
+      duoTextarea.focus(); // Steals focus just like Duolingo!
+    }
+  };
+  rt.doc.addEventListener('keydown', hostileShortcutHandler);
+  rt.doc.addEventListener('keyup', hostileShortcutHandler);
+  rt.doc.addEventListener('keypress', hostileShortcutHandler);
+  rt.windowObj.addEventListener('keydown', hostileShortcutHandler);
+
+  rt.bootExtension();
+
+  const shadow = rt.getShadow();
+  const openBtn = shadow.getElementById('pd-open-correct');
+  assert.ok(openBtn, 'Isi Benar button must render');
+  openBtn.click();
+
+  const input = shadow.getElementById('pd-correct-input');
+  assert.ok(input, '#pd-correct-input must mount when Isi Benar is clicked');
+  assert.equal(shadow.activeElement, input, '#pd-correct-input must receive focus immediately');
+
+  // Type keys including Duolingo shortcut triggers (digits 1-3, space, letters)
+  rt.typeTextInto(input, 'un momento unico 123');
+
+  assert.equal(leakedEvents.length, 0, `Expected 0 leaked keyboard events to Duolingo, got: ${leakedEvents.join(', ')}`);
+  assert.equal(shadow.activeElement, input, 'Focus must remain inside #pd-correct-input (never stolen by Duolingo)');
+  assert.equal(input.value, 'un momento unico 123');
+
+  // Press Enter to submit
+  input.dispatchEvent(new MockEvent('keydown', { key: 'Enter', bubbles: true, composed: true }));
+
+  assert.equal(leakedEvents.length, 0, 'Enter key must not leak to Duolingo');
+  assert.equal(rt.localStore.feedbackLogs.length, 1);
+  assert.equal(rt.localStore.feedbackLogs[0].userCorrectAnswer, 'un momento unico 123');
+  assert.ok(
+    shadow.getElementById('pd-correction-slot')?.textContent.includes('Koreksi tersimpan: un momento unico 123'),
+    'Saved confirmation banner must render after submit'
+  );
+});
+
+test('RUNTIME 2: Mid-typing async AI completion updates popup IN-PLACE without destroying input or losing focus', async () => {
+  const rt = createContentRuntime('/lesson');
+  rt.doc.body.innerHTML = `
+    <div id="root">
+      <div data-test="challenge challenge-translate">
+        <h1 data-test="challenge-header">Write this in Italian</h1>
+        <span data-test="hint-sentence" dir="ltr">A realistic style</span>
+        <textarea data-test="challenge-translate-input"></textarea>
+      </div>
+    </div>
+  `;
+
+  rt.bootExtension();
+  const shadow = rt.getShadow();
+  const dislikeBtn = shadow.getElementById('pd-dislike');
+  assert.ok(dislikeBtn, 'Dislike button must exist');
+
+  // Click Dislike -> starts async AI retry (deferred in pendingAiCalls)
+  dislikeBtn.click();
+
+  const inputBefore = shadow.getElementById('pd-correct-input');
+  assert.ok(inputBefore, '#pd-correct-input must mount immediately (0ms) on Dislike');
+  assert.equal(shadow.activeElement, inputBefore, '#pd-correct-input must be focused immediately on Dislike');
+
+  // User starts typing while AI is still thinking
+  rt.typeTextInto(inputBefore, 'uno stile real');
+  assert.equal(inputBefore.value, 'uno stile real');
+  assert.equal(inputBefore.selectionStart, 14);
+
+  // Now simulate Duolingo DOM mutations AND heartbeat ticks while user is typing!
+  rt.triggerMutation();
+  rt.triggerHeartbeats();
+  assert.equal(shadow.getElementById('pd-correct-input'), inputBefore, 'Mutation/heartbeat must NOT replace input');
+  assert.equal(shadow.activeElement, inputBefore, 'Mutation/heartbeat must NOT steal focus');
+
+  // Now resolve the async AI retry response right in the middle of typing!
+  assert.ok(rt.pendingAiCalls.length >= 1, 'AI retry request should be in-flight');
+  const aiCall = rt.pendingAiCalls.pop()!;
+  aiCall.resolve({
+    ok: true,
+    data: {
+      primaryAnswer: 'uno stile verosimile',
+      grammarNote: 'Alternatif dari AI.',
+      source: 'Fallback AI',
+      confidenceLevel: 'high',
+    },
+  });
+  await new Promise((r) => setImmediate(r));
+
+  // CRITICAL ASSERTIONS: DOM node identity, focus, caret, and draft MUST all survive!
+  assert.equal(
+    shadow.getElementById('pd-correct-input'),
+    inputBefore,
+    'REGRESSION: Async AI completion destroyed #pd-correct-input mid-typing!'
+  );
+  assert.equal(shadow.activeElement, inputBefore, 'REGRESSION: Async AI completion stole focus mid-typing!');
+  assert.equal(inputBefore.value, 'uno stile real', 'REGRESSION: Async AI completion wiped typed text!');
+  assert.equal(
+    shadow.getElementById('pd-answer')?.textContent,
+    'uno stile verosimile',
+    'Suggestion box should still update in-place while typing'
+  );
+  assert.equal(
+    shadow.querySelector('#pd-feedback .feedback-label')?.textContent,
+    'Jawaban tepat?',
+    'Stale AI-loading feedback label should clear in-place once AI finishes'
+  );
+
+  // User finishes typing and presses Enter
+  rt.typeTextInto(inputBefore, 'istico');
+  assert.equal(inputBefore.value, 'uno stile realistico');
+  inputBefore.dispatchEvent(new MockEvent('keydown', { key: 'Enter', bubbles: true, composed: true }));
+
+  assert.equal(rt.localStore.feedbackLogs[0].userCorrectAnswer, 'uno stile realistico');
+});
+
+test('RUNTIME 3: Draft is preserved across full re-render if user temporarily blurs input (e.g. to copy text)', async () => {
+  const rt = createContentRuntime('/lesson');
+  rt.doc.body.innerHTML = `
+    <div id="root">
+      <div data-test="challenge challenge-translate">
+        <h1 data-test="challenge-header">Write this in Italian</h1>
+        <span data-test="hint-sentence" dir="ltr">The worst flaw</span>
+        <textarea data-test="challenge-translate-input"></textarea>
+      </div>
+    </div>
+  `;
+
+  rt.bootExtension();
+  const shadow = rt.getShadow();
+  shadow.getElementById('pd-dislike')!.click();
+
+  const input = shadow.getElementById('pd-correct-input')!;
+  rt.typeTextInto(input, 'il difetto peggiore');
+  // User clicks outside input (blur)
+  input.blur();
+  assert.equal(shadow.activeElement, null);
+
+  // AI retry resolves and triggers a full re-render
+  const aiCall = rt.pendingAiCalls.pop()!;
+  aiCall.resolve({
+    ok: true,
+    data: { primaryAnswer: 'il problema peggiore', grammarNote: 'Alt.', source: 'Fallback AI' },
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+
+  const inputAfter = shadow.getElementById('pd-correct-input');
+  assert.ok(inputAfter, 'Correction box must stay open after full re-render');
+  assert.equal(
+    inputAfter.value,
+    'il difetto peggiore',
+    'REGRESSION: Typed draft was lost during full re-render after blur!'
+  );
+});
+
+test('RUNTIME 4: Story Mode Dislike on story_line NEVER downgrades to story_standby and keeps typing working', async () => {
+  const rt = createContentRuntime('/lesson');
+  rt.doc.body.innerHTML = `
+    <div id="root">
+      <div data-test="stories-element">
+        <button type="button" aria-label="Listen">Listen</button>
+        <span>Lin: Questa storia era davvero unica!</span>
+      </div>
+      <button data-test="stories-player-continue">Continue</button>
+    </div>
+  `;
+
+  rt.bootExtension();
+  const shadow = rt.getShadow();
+  assert.ok(
+    shadow.getElementById('pd-meta')?.textContent.includes('Mode Story · Siaga'),
+    'Passive dialogue line must start in zero-API Mode Story · Siaga'
+  );
+
+  // User clicks "Terjemahkan Dialog Ini"
+  const translateBtn = shadow.getElementById('pd-story-translate-now');
+  assert.ok(translateBtn, 'Terjemahkan Dialog Ini button must be visible');
+  translateBtn.click();
+
+  // Resolve initial story_line translation
+  assert.equal(rt.pendingAiCalls.length, 1);
+  rt.pendingAiCalls.pop()!.resolve({
+    ok: true,
+    data: { primaryAnswer: 'This story was really strange!', grammarNote: 'Story line.', source: 'Fallback AI' },
+  });
+  await new Promise((r) => setImmediate(r));
+
+  assert.ok(
+    shadow.getElementById('pd-meta')?.textContent.includes('Mode Story · Dialog'),
+    'Card should now display Mode Story · Dialog'
+  );
+
+  // User clicks Dislike on story_line!
+  const dislikeBtn = shadow.getElementById('pd-dislike');
+  assert.ok(dislikeBtn, 'Dislike button must appear on story_line');
+  dislikeBtn.click();
+
+  // MUST NOT revert to Mode Story · Siaga!
+  assert.equal(
+    shadow.getElementById('pd-meta')?.textContent.includes('Mode Story · Siaga'),
+    false,
+    'REGRESSION: Dislike on story_line downgraded card back to story_standby and deleted correction input!'
+  );
+  const input = shadow.getElementById('pd-correct-input');
+  assert.ok(input, '#pd-correct-input must remain mounted after Dislike on story_line');
+  assert.equal(shadow.activeElement, input, '#pd-correct-input must be focused on story_line Dislike');
+
+  rt.typeTextInto(input, 'This story was really unique!');
+  // Resolve retry AI mid-typing -> must NOT wipe input
+  rt.pendingAiCalls.pop()?.resolve({
+    ok: true,
+    data: { primaryAnswer: 'This story was truly special!', grammarNote: 'Retry.', source: 'Fallback AI' },
+  });
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(shadow.getElementById('pd-correct-input'), input);
+  assert.equal(input.value, 'This story was really unique!');
+
+  shadow.getElementById('pd-correct-save')!.click();
+  assert.equal(rt.localStore.feedbackLogs[0].userCorrectAnswer, 'This story was really unique!');
+});
+
+test('RUNTIME 5: Hidden Lapor Bug modal opens only on click (even on Story Standby), shields typing, and NEVER pollutes Auto-Learn', () => {
+  const rt = createContentRuntime('/lesson');
+  rt.doc.body.innerHTML = `
+    <div id="root">
+      <div data-test="stories-element">
+        <span>Junior: Dove sono le chiavi?</span>
+      </div>
+      <button data-test="stories-player-continue">Continue</button>
+    </div>
+  `;
+
+  const leaked: string[] = [];
+  rt.doc.addEventListener('keydown', (ev: MockEvent) => leaked.push(ev.key));
+  rt.windowObj.addEventListener('keydown', (ev: MockEvent) => leaked.push(ev.key));
+
+  rt.bootExtension();
+  const shadow = rt.getShadow();
+
+  // Hidden by default
+  assert.equal(shadow.getElementById('pd-bug-modal'), null, 'Bug modal must be hidden by default');
+  const openBugBtn = shadow.getElementById('pd-open-bug-modal');
+  assert.ok(openBugBtn, 'Lapor Bug button must be available on Mode Story · Siaga');
+  assert.equal(openBugBtn.getAttribute('aria-expanded'), 'false');
+
+  // Click Lapor Bug -> modal mounts and focuses textarea
+  openBugBtn.click();
+  assert.equal(openBugBtn.getAttribute('aria-expanded'), 'true');
+  const textarea = shadow.getElementById('pd-bug-note-input');
+  assert.ok(textarea, '#pd-bug-note-input must open when Lapor Bug is clicked');
+  assert.equal(shadow.activeElement, textarea, '#pd-bug-note-input must receive focus on open');
+
+  // Type bug comment including shortcut keys
+  rt.typeTextInto(textarea, 'Soal pilihan story tidak terdeteksi di baris 3');
+  assert.equal(leaked.length, 0, 'Keystrokes inside Bug Report modal must NEVER leak to Duolingo');
+
+  // Heartbeat & MutationObserver must NOT disturb typing in Bug Report modal
+  rt.triggerMutation();
+  rt.triggerHeartbeats();
+  assert.equal(shadow.getElementById('pd-bug-note-input'), textarea);
+  assert.equal(shadow.activeElement, textarea);
+
+  // Escape closes modal without losing draft
+  textarea.dispatchEvent(new MockEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+  assert.equal(shadow.getElementById('pd-bug-modal'), null, 'Escape must close Bug Report modal');
+
+  // Re-open -> draft still preserved -> submit via Ctrl+Enter
+  shadow.getElementById('pd-open-bug-modal')!.click();
+  const textarea2 = shadow.getElementById('pd-bug-note-input')!;
+  assert.equal(textarea2.value, 'Soal pilihan story tidak terdeteksi di baris 3');
+  textarea2.dispatchEvent(
+    new MockEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, composed: true })
+  );
+
+  assert.equal(shadow.getElementById('pd-bug-modal'), null, 'Modal must close after submit');
+  assert.ok(
+    shadow.getElementById('pd-bug-saved')?.textContent.includes('Soal pilihan story tidak terdeteksi di baris 3'),
+    'Saved bug note badge must render'
+  );
+  assert.equal(rt.localStore.feedbackLogs.length, 1);
+  assert.equal(rt.localStore.feedbackLogs[0].userNote, 'Soal pilihan story tidak terdeteksi di baris 3');
+  assert.ok(rt.localStore.feedbackLogs[0].promptText.length > 0, 'Fallback promptText must be populated for sync');
+  assert.equal(rt.localStore.feedbackLogs[0].userCorrectAnswer, undefined, 'Bug note must not set userCorrectAnswer');
+  assert.equal(rt.localStore.learnedEntries.length, 0, 'REGRESSION: Bug Report polluted Auto-Learn!');
+});
+
+test('RUNTIME 6: Real Duolingo /lesson Story DOM detects trailing sibling widgets outside stories-element & ignores answered ones above', () => {
+  // Case A (like live log #368): earlier answered text-input + choices sit ABOVE trailing dialogue -> must stay story_standby!
+  const rtStandby = createContentRuntime('/lesson');
+  rtStandby.doc.body.innerHTML = `
+    <div id="root">
+      <div class="old-answered-block">
+        <input type="text" data-test="stories-text-input" value="libro" />
+        <div data-test="stories-choice">Old option A</div>
+        <div data-test="stories-choice">Old option B</div>
+      </div>
+      <div data-test="stories-element">
+        <span>Eddy: Che bella storia!</span>
+      </div>
+      <button data-test="stories-player-continue">Continue</button>
+    </div>
+  `;
+  rtStandby.bootExtension();
+  const standbyMeta = rtStandby.getShadow().getElementById('pd-meta')?.textContent || '';
+  assert.ok(
+    standbyMeta.includes('Mode Story · Siaga'),
+    `Old answered widgets above trailing dialogue must be ignored (got: "${standbyMeta}")`
+  );
+
+  // Case B (like live log #366): live trailing tap-tokens mounted OUTSIDE [data-test="stories-element"] -> MUST detect!
+  const rtActive = createContentRuntime('/lesson');
+  rtActive.doc.body.innerHTML = `
+    <div id="root">
+      <div data-test="stories-element">
+        <span>Completa la prossima frase</span>
+      </div>
+      <div class="outer-widget-wrapper">
+        <button type="button" data-test="legge-challenge-tap-token">legge</button>
+        <button type="button" data-test="scrive-challenge-tap-token">scrive</button>
+        <button type="button" data-test="dorme-challenge-tap-token">dorme</button>
+      </div>
+      <button data-test="stories-player-continue" disabled>Continue</button>
+    </div>
+  `;
+  rtActive.bootExtension();
+  const activeMeta = rtActive.getShadow().getElementById('pd-meta')?.textContent || '';
+  assert.equal(
+    activeMeta.includes('Mode Story · Siaga'),
+    false,
+    `Trailing sibling tap-tokens outside stories-element MUST be detected as active Story challenge (got: "${activeMeta}")`
+  );
+});
+
+test('RUNTIME 7: background.js userNote serialization & sanitizeCompactLogRecord 1200-char round-trip', () => {
+  // Extract summarizeDomSnapshotForUpload & computeCompactSyncSignature from background.js
+  assert.ok(BG_JS.includes('summarizeDomSnapshotForUpload(snap, userNote)'));
+  const noteText = 'Koreksi tidak bisa diketik di mode story saat AI sedang memuat';
+  const rawSummary = `userNote="${noteText}" | page=/lesson | ct=story_standby | story[els=12,cont=enabled,sub=standby] | ` + 'x'.repeat(950);
+
+  const sanitized = sanitizeCompactLogRecord({
+    id: 'bug_note_1',
+    createdAt: '2026-12-22T10:00:00.000Z',
+    vote: 'note',
+    challengeType: 'story_standby',
+    promptText: 'Junior: Dove sono le chiavi?',
+    domSummary: rawSummary,
+  });
+
+  assert.ok(sanitized, 'Bug note log must pass sanitizeCompactLogRecord');
+  assert.equal(sanitized.vote, 'passive', 'note vote should normalize cleanly to passive');
+  assert.ok(sanitized.domSummary?.includes(`userNote="${noteText}"`), 'userNote must be preserved in domSummary');
+  assert.ok((sanitized.domSummary?.length || 0) <= 1200, 'domSummary must clamp cleanly to 1200 chars');
+  assert.ok((sanitized.domSummary?.length || 0) > 950, 'domSummary must allow up to 1200 chars (not old 900)');
+});
+
+test('RUNTIME 8: 3x Dislike (gaveUp) mounts focused correction box, survives stray mutations/heartbeats, and saves cleanly', async () => {
+  const rt = createContentRuntime('/lesson');
+  rt.doc.body.innerHTML = `
+    <div id="root">
+      <div data-test="challenge challenge-translate">
+        <h1 data-test="challenge-header">Write this in Italian</h1>
+        <span data-test="hint-sentence" dir="ltr">A unique moment</span>
+        <textarea data-test="challenge-translate-input"></textarea>
+      </div>
+    </div>
+  `;
+
+  rt.bootExtension();
+  const shadow = rt.getShadow();
+
+  // Dislike #1
+  shadow.getElementById('pd-dislike')!.click();
+  rt.pendingAiCalls.pop()?.resolve({
+    ok: true,
+    data: { primaryAnswer: 'un attimo unico', grammarNote: 'Try 2', source: 'Fallback AI' },
+  });
+  await new Promise((r) => setImmediate(r));
+
+  // Dislike #2
+  shadow.getElementById('pd-dislike')!.click();
+  rt.pendingAiCalls.pop()?.resolve({
+    ok: true,
+    data: { primaryAnswer: 'un istante unico', grammarNote: 'Try 3', source: 'Fallback AI' },
+  });
+  await new Promise((r) => setImmediate(r));
+
+  // Dislike #3 -> enters gaveUp state immediately
+  shadow.getElementById('pd-dislike')!.click();
+  assert.ok(
+    shadow.getElementById('pd-attempt')?.textContent.includes('Berhenti (3/3 Dislike)'),
+    '3rd Dislike must enter gaveUp state'
+  );
+
+  const input = shadow.getElementById('pd-correct-input');
+  assert.ok(input, 'gaveUp state must mount #pd-correct-input immediately');
+  assert.equal(shadow.activeElement, input, 'gaveUp state must auto-focus #pd-correct-input');
+
+  rt.typeTextInto(input, 'un momento unico');
+  // Stray mutations & heartbeats while typing in gaveUp state must NOT destroy input!
+  rt.triggerMutation();
+  rt.triggerHeartbeats();
+  assert.equal(shadow.getElementById('pd-correct-input'), input);
+  assert.equal(shadow.activeElement, input);
+  assert.equal(input.value, 'un momento unico');
+
+  shadow.getElementById('pd-correct-save')!.click();
+  assert.equal(rt.localStore.feedbackLogs[0].userCorrectAnswer, 'un momento unico');
+  assert.ok(
+    shadow.getElementById('pd-correction-slot')?.textContent.includes('Koreksi tersimpan: un momento unico')
+  );
+});
+

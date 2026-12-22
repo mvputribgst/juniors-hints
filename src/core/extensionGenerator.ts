@@ -2484,20 +2484,25 @@ async function getOrCreateDeviceId() {
   return nextId;
 }
 
-function summarizeDomSnapshotForUpload(snap) {
-  if (!snap || typeof snap !== 'object') return null;
+function summarizeDomSnapshotForUpload(snap, userNote) {
   const parts = [];
-  if (snap.challengeTestAttr) parts.push('attr=' + String(snap.challengeTestAttr).slice(0, 60));
-  if (snap.headerText) parts.push('hdr=' + String(snap.headerText).slice(0, 80));
-  if (snap.urlPath) parts.push('path=' + String(snap.urlPath).slice(0, 60));
-  if (Array.isArray(snap.inputKinds) && snap.inputKinds.length > 0) {
-    parts.push('inputs=' + snap.inputKinds.slice(0, 5).join(','));
+  if (typeof userNote === 'string' && userNote.trim()) {
+    const cleanNote = userNote.trim().replace(/["\\r\\n]+/g, ' ').slice(0, 320);
+    parts.push('userNote="' + cleanNote + '"');
   }
-  if (typeof snap.storySkeleton === 'string' && snap.storySkeleton.trim()) {
-    parts.push(snap.storySkeleton.trim().slice(0, 560));
+  if (snap && typeof snap === 'object') {
+    if (snap.challengeTestAttr) parts.push('attr=' + String(snap.challengeTestAttr).slice(0, 60));
+    if (snap.headerText) parts.push('hdr=' + String(snap.headerText).slice(0, 80));
+    if (snap.urlPath) parts.push('path=' + String(snap.urlPath).slice(0, 60));
+    if (Array.isArray(snap.inputKinds) && snap.inputKinds.length > 0) {
+      parts.push('inputs=' + snap.inputKinds.slice(0, 5).join(','));
+    }
+    if (typeof snap.storySkeleton === 'string' && snap.storySkeleton.trim()) {
+      parts.push(snap.storySkeleton.trim().slice(0, 560));
+    }
   }
   const joined = parts.join(' | ').trim();
-  return joined ? joined.slice(0, 900) : null;
+  return joined ? joined.slice(0, 1200) : null;
 }
 
 // Hanya menyertakan data teks ringkas (screenshotDataUrl & screenshotMeta selalu dibuang)
@@ -2582,7 +2587,7 @@ function buildCompactLogForUpload(rec) {
     wordBank: Array.isArray(rec.wordBank) ? rec.wordBank.slice(0, 24) : [],
     storyContext: Array.isArray(rec.storyContext) ? rec.storyContext.slice(-12) : [],
     rawCandidates: Array.isArray(rec.rawCandidates) ? rec.rawCandidates.slice(0, 6) : [],
-    domSummary: summarizeDomSnapshotForUpload(rec.domSnapshot),
+    domSummary: summarizeDomSnapshotForUpload(rec.domSnapshot, rec.userNote),
   };
 }
 
@@ -2598,6 +2603,7 @@ function computeCompactSyncSignature(compact) {
     compact.duolingoOfficialAnswer,
     compact.userSubmittedAnswer,
     compact.userCorrectAnswer,
+    compact.domSummary,
     compact.learnedToDictionary,
     compact.attemptNumber,
     compact.gaveUp,
@@ -4543,6 +4549,9 @@ function buildContentJs(defaultApiEndpoint: string): string {
       userCorrectAnswer: '',
       correctionDraft: '',
       correctionEpoch: 0,
+      userNote: '',
+      bugNoteDraft: '',
+      showBugReportModal: false,
       lastUserAnswer: '',
       duolingoOfficialAnswer: '',
       duolingoVerdict: '',
@@ -4609,6 +4618,9 @@ function buildContentJs(defaultApiEndpoint: string): string {
         userCorrectAnswer: '',
         correctionDraft: '',
         correctionEpoch: 0,
+        userNote: '',
+        bugNoteDraft: '',
+        showBugReportModal: false,
         lastUserAnswer: '',
         duolingoOfficialAnswer: '',
         duolingoVerdict: '',
@@ -4841,11 +4853,30 @@ function buildContentJs(defaultApiEndpoint: string): string {
         };
       });
 
-      return window.JuniorsHintsDict.formatStoryDiagnosticSkeleton(summaries, {
+      const baseSkeleton = window.JuniorsHintsDict.formatStoryDiagnosticSkeleton(summaries, {
         totalElements,
         continueState: getStoryContinueState(),
         detectedSubtype: detected && detected.storySubtype ? detected.storySubtype : detected && detected.type,
       });
+
+      // Deteksi juga kontrol aktif yang berada di LUAR [data-test="stories-element"] (struktur asli /lesson Story)
+      const outerInputs = Array.from(
+        storiesRoot.querySelectorAll('input[type="text"], input:not([type]), textarea')
+      ).filter((n) => isElementVisible(n) && !isButtonDisabled(n) && !n.closest('#' + HOST_ID) && !n.closest('[data-test="stories-element"]') && !hasFollowingDialogueElement(storiesRoot, n));
+      const outerChoices = Array.from(
+        storiesRoot.querySelectorAll('[data-test*="stories-choice"], [data-test="challenge-choice"], [role="radio"], [role="checkbox"]')
+      ).filter((n) => isElementVisible(n) && !isButtonDisabled(n) && !n.closest('#' + HOST_ID) && !n.closest('[data-test="stories-element"]') && !hasFollowingDialogueElement(storiesRoot, n));
+      const outerTaps = Array.from(
+        storiesRoot.querySelectorAll('button[data-test*="tap-token"], [data-test="word-bank"] button, button[data-test*="phrase-token"], button[data-test*="match-token"]')
+      ).filter((n) => isElementVisible(n) && !isButtonDisabled(n) && !n.closest('#' + HOST_ID) && !n.closest('[data-test="stories-element"]') && !hasFollowingDialogueElement(storiesRoot, n));
+      const outerParts = [];
+      if (outerInputs.length > 0) outerParts.push('inp:' + outerInputs.length);
+      if (outerChoices.length > 0) outerParts.push('ch:' + outerChoices.length);
+      if (outerTaps.length > 0) outerParts.push('tok:' + outerTaps.length);
+      if (outerParts.length > 0) {
+        return (baseSkeleton + ' | outer(' + outerParts.join(',') + ')').slice(0, 560);
+      }
+      return baseSkeleton;
     } catch {
       return '';
     }
@@ -5016,6 +5047,9 @@ function buildContentJs(defaultApiEndpoint: string): string {
     }
     if (typeof extraInfo.userCorrectAnswer === 'string' && extraInfo.userCorrectAnswer.trim()) {
       record.userCorrectAnswer = extraInfo.userCorrectAnswer.trim().slice(0, 400);
+    }
+    if (typeof extraInfo.userNote === 'string' && extraInfo.userNote.trim()) {
+      record.userNote = extraInfo.userNote.trim().slice(0, 400);
     }
     if (typeof extraInfo.userSubmittedAnswer === 'string' && extraInfo.userSubmittedAnswer.trim()) {
       record.userSubmittedAnswer = extraInfo.userSubmittedAnswer.trim().slice(0, 400);
@@ -5790,6 +5824,73 @@ function buildContentJs(defaultApiEndpoint: string): string {
       gaveUp: session.gaveUp,
       dislikeCount: session.dislikeCount,
       feedbackMsg: 'Koreksi disimpan ke log & Auto-Learn!',
+      forceRerender: true,
+    });
+  }
+
+  function handleBugReportSubmit(data, rawNote) {
+    const cleanNote = String(rawNote || '').replace(/\\s+/g, ' ').trim().slice(0, 420);
+    if (!data || !cleanNote) return;
+    const fbKey = makeFeedbackKey(data);
+    const session = ensureChallengeSession(fbKey);
+    const reportData = data.promptText
+      ? data
+      : Object.assign({}, data, {
+          promptText:
+            data.originalLine ||
+            data.unsupportedLanguage ||
+            '[' +
+              (data.type || 'page') +
+              '] ' +
+              ((typeof window !== 'undefined' && window.location && window.location.pathname) || '/'),
+        });
+
+    const matchIdx = state.feedbackLogs.findIndex((rec) => {
+      const recKey = makeFeedbackKey({
+        type: rec.challengeType,
+        promptText: rec.promptText,
+        leftColumn: rec.leftColumn,
+      });
+      return recKey === fbKey;
+    });
+
+    if (matchIdx !== -1) {
+      const existingNote = String(state.feedbackLogs[matchIdx].userNote || '').trim();
+      const combinedNote =
+        existingNote && existingNote !== cleanNote
+          ? (existingNote + ' | ' + cleanNote).slice(0, 420)
+          : cleanNote;
+      const updated = Object.assign({}, state.feedbackLogs[matchIdx], {
+        userNote: combinedNote,
+      });
+      const nextLogs = [...state.feedbackLogs];
+      nextLogs[matchIdx] = updated;
+      state.feedbackLogs = nextLogs;
+      if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+        chrome.storage.local.set({ feedbackLogs: state.feedbackLogs });
+      }
+      notifyBackgroundLogSync();
+    } else {
+      persistFeedbackData(
+        reportData,
+        session.vote || 'note',
+        Math.max(0, session.dislikeCount || 0),
+        Boolean(session.gaveUp),
+        session.rejectedAnswers,
+        { userNote: cleanNote }
+      );
+    }
+
+    // Catatan bug TIDAK pernah disimpan ke Auto-Learn atau userCorrectAnswer agar kamus tetap bersih
+    session.userNote = cleanNote;
+    session.bugNoteDraft = '';
+    session.showBugReportModal = false;
+
+    renderPopup(data, {
+      gaveUp: session.gaveUp,
+      dislikeCount: session.dislikeCount,
+      feedbackMsg: 'Catatan bug disimpan ke log (tidak masuk Auto-Learn).',
+      forceRerender: true,
     });
   }
 
@@ -7021,6 +7122,36 @@ function buildContentJs(defaultApiEndpoint: string): string {
       target = target.parentElement;
     }
 
+    // 3. Jika wadah pilihan berada di luar [data-test="stories-element"] (tata letak asli /lesson Story),
+    //    ambil instruksi/kalimat rumpang dari blok [data-test="stories-element"] terakhir di atasnya.
+    if (!groupContainer.closest('[data-test="stories-element"]')) {
+      const trailingScope = findActiveStoryScope(root);
+      const anchorEl = trailingScope && trailingScope.activeEl && trailingScope.activeEl !== root
+        ? trailingScope.activeEl
+        : null;
+      if (anchorEl && anchorEl !== groupContainer && !groupContainer.contains(anchorEl)) {
+        const anchorBlank = extractStoryBlankTemplateFromElement(anchorEl, [groupContainer]);
+        const anchorClone = anchorEl.cloneNode(true);
+        stripNonTextUiControls(anchorClone);
+        const anchorText = extractReadableText(anchorClone);
+        const anchorCls = window.JuniorsHintsDict.classifyStoryInstruction(anchorText);
+        if (anchorCls.kind === 'tap_word_meaning' && anchorText && anchorText.length <= 220) {
+          return { questionText: anchorText, blankTemplate: '', questionEl: anchorEl };
+        }
+        if (anchorBlank && !choiceTextSet.has(window.JuniorsHintsDict.normalize(anchorBlank))) {
+          return { questionText: anchorBlank, blankTemplate: anchorBlank, questionEl: anchorEl };
+        }
+        if (
+          anchorText &&
+          anchorText.length >= 4 &&
+          anchorText.length <= 220 &&
+          !choiceTextSet.has(window.JuniorsHintsDict.normalize(anchorText))
+        ) {
+          return { questionText: anchorText, blankTemplate: /___+/.test(anchorText) ? anchorText : '', questionEl: anchorEl };
+        }
+      }
+    }
+
     return { questionText: '', blankTemplate: '', questionEl: null };
   }
 
@@ -7427,12 +7558,33 @@ function buildContentJs(defaultApiEndpoint: string): string {
     }
 
     const activeText = (activeEl.textContent || '').toLowerCase();
-    const activeChipTokens = getStoryInteractiveChipButtons(activeEl);
+    const storyContinueState = getStoryContinueState();
+    const isTrailingActiveNode = (node) =>
+      Boolean(node) &&
+      (activeEl.contains(node) || !hasFollowingDialogueElement(root, node));
 
-    // 1. Mode Story — Penutup Pasangkan Kata (Match Pairs) terkunci pada blok aktif
+    let activeChipTokens = getStoryInteractiveChipButtons(activeEl);
+    let chipTokensFromOuter = false;
+    if (activeChipTokens.length < 2) {
+      const outerTokens = getStoryInteractiveChipButtons(root).filter((item) =>
+        isTrailingActiveNode(item.el)
+      );
+      if (outerTokens.length >= 2) {
+        activeChipTokens = outerTokens;
+        chipTokensFromOuter = true;
+      }
+    }
+
+    // 1. Mode Story — Penutup Pasangkan Kata (Match Pairs) pada blok aktif atau wadah terpisah di bawahnya
+    const rootHeaderNode = root.querySelector('h1, h2, [data-test*="challenge-header"], [data-test*="stories-prompt"]');
+    const outerHeaderText = rootHeaderNode ? (rootHeaderNode.textContent || '').toLowerCase() : '';
     const looksLikeMatchHeader =
       window.JuniorsHintsDict.classifyStoryInstruction(activeText).kind === 'match_pairs' ||
-      Boolean(activeEl.querySelector('[data-test*="match"]'));
+      window.JuniorsHintsDict.classifyStoryInstruction(outerHeaderText).kind === 'match_pairs' ||
+      Boolean(activeEl.querySelector('[data-test*="match"]')) ||
+      activeChipTokens.some((item) =>
+        String(item.el.getAttribute('data-test') || '').toLowerCase().includes('match')
+      );
 
     if (activeChipTokens.length >= 4 && looksLikeMatchHeader) {
       const rects = activeChipTokens.map((item) => {
@@ -7460,7 +7612,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
 
       const resolvedDirection = resolveEffectiveDirection({
         prompt: left.join(' '),
-        instruction: activeText,
+        instruction: activeText || outerHeaderText,
         choices: right,
       });
       const localPairs = window.JuniorsHintsDict.matchPairsLocally(
@@ -7489,24 +7641,40 @@ function buildContentJs(defaultApiEndpoint: string): string {
       };
     }
 
-    // 2. Mode Story — Lengkapi Kalimat dengan Input Teks (terkunci ketat pada blok aktif!)
-    const activeStoryInputs = Array.from(
-      activeEl.querySelectorAll('input[type="text"], input:not([type]), textarea')
-    ).filter((inp) => {
-      if (inp.closest('#' + HOST_ID)) return false;
-      if (!isElementVisible(inp) || isButtonDisabled(inp)) return false;
-      const t = (inp.getAttribute('type') || 'text').toLowerCase();
-      return inp.tagName === 'TEXTAREA' || t === 'text' || t === 'search' || t === '';
-    });
+    // 2. Mode Story — Lengkapi Kalimat dengan Input Teks (cek di dalam blok aktif, lalu wadah trailing di luar stories-element!)
+    const filterActiveTextInputs = (scopeNode) =>
+      Array.from(scopeNode.querySelectorAll('input[type="text"], input:not([type]), textarea')).filter((inp) => {
+        if (inp.closest('#' + HOST_ID)) return false;
+        if (!isElementVisible(inp) || isButtonDisabled(inp) || inp.readOnly) return false;
+        const t = (inp.getAttribute('type') || 'text').toLowerCase();
+        return inp.tagName === 'TEXTAREA' || t === 'text' || t === 'search' || t === '';
+      });
+
+    let activeStoryInputs = filterActiveTextInputs(activeEl);
+    if (activeStoryInputs.length === 0) {
+      activeStoryInputs = filterActiveTextInputs(root).filter((inp) => isTrailingActiveNode(inp));
+    }
 
     if (activeStoryInputs.length > 0) {
+      const inputContainer =
+        activeStoryInputs[0].closest('[data-test="stories-element"]') ||
+        activeStoryInputs[0].closest('[data-test*="stories"], section, form') ||
+        activeStoryInputs[0].parentElement ||
+        activeEl;
       const blankTemplate =
+        extractStoryBlankTemplateFromElement(inputContainer) ||
         extractStoryBlankTemplateFromElement(activeEl) ||
+        extractBlankTemplate(inputContainer, null, null) ||
         extractBlankTemplate(activeEl, null, null) ||
         (prevEl ? extractStoryBlankTemplateFromElement(prevEl) : '');
       const blankCount = window.JuniorsHintsDict.countTemplateBlanks(blankTemplate);
-      const questionText = extractStoryQuestionText(activeEl);
-      const storyContext = extractStoryContextLines(root, activeEl, [activeEl], questionText);
+      const questionText = extractStoryQuestionText(inputContainer) || extractStoryQuestionText(activeEl);
+      const storyContext = extractStoryContextLines(
+        root,
+        inputContainer !== activeEl ? activeEl : activeEl,
+        [activeEl, inputContainer],
+        questionText
+      );
       const promptText = blankTemplate || questionText || 'Lengkapi kalimat Mode Story';
       const contextSample = storyContext.slice(-4).join(' ');
       const resolvedDirection = resolveEffectiveDirection({
@@ -7541,8 +7709,10 @@ function buildContentJs(defaultApiEndpoint: string): string {
       };
     }
 
-    // 3. Mode Story — Grup Pilihan Eksplisit (radio/checkbox/stories-choice) di dalam blok aktif saja
-    const activeChoiceGroup = findActiveStoryChoiceGroup(root, activeEl);
+    // 3. Mode Story — Grup Pilihan Eksplisit (cek di dalam blok aktif dulu, lalu wadah trailing di luar stories-element!)
+    const activeChoiceGroup =
+      findActiveStoryChoiceGroup(root, activeEl) ||
+      findActiveStoryChoiceGroup(root, root);
     if (activeChoiceGroup && activeChoiceGroup.choices.length >= 2) {
       const { questionText, blankTemplate, questionEl, choices, container } = activeChoiceGroup;
       const questionCls = window.JuniorsHintsDict.classifyStoryInstruction(questionText);
@@ -7684,17 +7854,29 @@ function buildContentJs(defaultApiEndpoint: string): string {
       };
     }
 
-    // 4. Mode Story — Susun Kata (Arrange), Pilih Kata Inline, atau Lengkapi Kalimat Token di blok aktif
-    if (activeChipTokens.length >= 2) {
+    // 4. Mode Story — Susun Kata (Arrange), Pilih Kata Inline, atau Lengkapi Kalimat Token di blok aktif / wadah trailing
+    if (
+      activeChipTokens.length >= 2 &&
+      (!chipTokensFromOuter || storyContinueState === 'disabled' || activeChipTokens.some((b) => b.explicitToken))
+    ) {
       const tokenExcludeNodes = activeChipTokens.map((b) => b.el);
-      const questionText = extractStoryQuestionText(activeEl);
+      const tokenHostContainer =
+        chipTokensFromOuter && activeChipTokens[0] && activeChipTokens[0].el
+          ? activeChipTokens[0].el.closest('[data-test*="challenge"], [data-test*="stories"], section') ||
+            activeChipTokens[0].el.parentElement
+          : activeEl;
+      const questionText =
+        extractStoryQuestionText(activeEl) ||
+        (tokenHostContainer && tokenHostContainer !== activeEl
+          ? extractStoryQuestionText(tokenHostContainer)
+          : '');
       const questionCls = window.JuniorsHintsDict.classifyStoryInstruction(questionText);
 
       // Sub-kasus 4a: "Tap the option that means ..." / "Seleziona l'opzione che significa ..."
       // JANGAN pernah menarik blankTemplate dari blok dialog sebelumnya!
       if (questionCls.kind === 'tap_word_meaning' && questionCls.quoted) {
         const inlineChoices = activeChipTokens.map((b) => b.text).slice(0, 8);
-        const storyContext = extractStoryContextLines(root, activeEl, [activeEl], questionText);
+        const storyContext = extractStoryContextLines(root, activeEl, [activeEl, tokenHostContainer], questionText);
         const resolvedDirection = resolveEffectiveDirection({
           prompt: questionCls.quoted,
           instruction: questionText,
@@ -7743,13 +7925,17 @@ function buildContentJs(defaultApiEndpoint: string): string {
         };
       }
 
-      // Cari blankTemplate HANYA di blok aktif (atau 1 blok prevEl jika blok aktif tidak punya instruksi susun kata)
-      let blankTemplate = extractStoryBlankTemplateFromElement(activeEl, tokenExcludeNodes);
+      // Cari blankTemplate di wadah token, blok aktif, atau 1 blok prevEl jika instruksi mengarah ke lengkapi kalimat
+      let blankTemplate =
+        (tokenHostContainer && tokenHostContainer !== activeEl
+          ? extractStoryBlankTemplateFromElement(tokenHostContainer, tokenExcludeNodes)
+          : '') ||
+        extractStoryBlankTemplateFromElement(activeEl, tokenExcludeNodes);
       let blankSourceEl = blankTemplate ? activeEl : null;
       if (
         !blankTemplate &&
         questionCls.kind !== 'arrange_words' &&
-        !questionText &&
+        (!questionText || questionCls.kind === 'fill_blank') &&
         prevEl &&
         prevEl !== activeEl
       ) {
@@ -7763,17 +7949,29 @@ function buildContentJs(defaultApiEndpoint: string): string {
       const storyContext = extractStoryContextLines(
         root,
         blankSourceEl || activeEl,
-        [activeEl, blankSourceEl],
+        [activeEl, blankSourceEl, tokenHostContainer],
         questionText
       );
       const rawTokenTexts = activeChipTokens.map((b) => b.text);
 
-      // Sub-kasus 4b: Lengkapi Kalimat dengan pilihan kata/token
-      if (blankTemplate && activeChipTokens.length <= 10) {
+      // Sub-kasus 4b: Lengkapi Kalimat dengan pilihan kata/token (atau instruksi eksplisit "Completa la prossima frase"!)
+      if (
+        (blankTemplate || questionCls.kind === 'fill_blank') &&
+        activeChipTokens.length <= 10 &&
+        !window.JuniorsHintsDict.shouldTreatTokensAsArrange({
+          instruction: questionText,
+          hasBlankTemplate: Boolean(blankTemplate),
+          tokenTexts: rawTokenTexts,
+          hasQuotedWord: Boolean(questionCls.quoted),
+          isExplicitRadioGroup: false,
+        })
+      ) {
         const inlineChoices = rawTokenTexts.slice(0, 10);
-        const blankCount = window.JuniorsHintsDict.countTemplateBlanks(blankTemplate);
+        const blankCount = blankTemplate ? window.JuniorsHintsDict.countTemplateBlanks(blankTemplate) : 1;
+        const promptForBlank = blankTemplate || questionText || 'Completa la frase';
         const resolvedDirection = resolveEffectiveDirection({
-          prompt: blankTemplate,
+          prompt: blankTemplate || storyContext.slice(-3).join(' ') || promptForBlank,
+          instruction: questionText,
           choices: inlineChoices,
         });
         return {
@@ -7783,10 +7981,10 @@ function buildContentJs(defaultApiEndpoint: string): string {
             blankCount >= 2
               ? 'Mode Story · Lengkapi Kalimat (' + blankCount + ' Isian)'
               : 'Mode Story · Lengkapi Kalimat',
-          promptText: blankTemplate,
-          blankTemplate,
+          promptText: promptForBlank,
+          blankTemplate: blankTemplate || undefined,
           storyContext,
-          storyContextHint: 'Lengkapi: ' + blankTemplate,
+          storyContextHint: blankTemplate ? 'Lengkapi: ' + blankTemplate : 'Soal: ' + promptForBlank,
           resolvedDirection,
           isTextInput: false,
           answer: '',
@@ -8926,6 +9124,17 @@ function buildContentJs(defaultApiEndpoint: string): string {
     });
   }
 
+  function isEditableShadowNode(node) {
+    if (!node) return false;
+    const tag = String(node.tagName || '').toUpperCase();
+    return (
+      tag === 'INPUT' ||
+      tag === 'TEXTAREA' ||
+      node.id === 'pd-correct-input' ||
+      node.id === 'pd-bug-note-input'
+    );
+  }
+
   function ensureOverlay() {
     let host = document.getElementById(HOST_ID);
     if (!host) {
@@ -8935,6 +9144,31 @@ function buildContentJs(defaultApiEndpoint: string): string {
       host.style.zIndex = '2147483647';
       document.body.appendChild(host);
       host.attachShadow({ mode: 'open' });
+    }
+    if (host.dataset && host.dataset.jhKeyShielded !== '1') {
+      host.dataset.jhKeyShielded = '1';
+      // Perisai keyboard fase bubble di shadow host: cegah retargeted keystroke dari Shadow DOM
+      // bocor ke shortcut global Duolingo (angka 1-9, spasi, Enter, backspace) saat mengetik koreksi/bug.
+      const shieldEvents = [
+        'keydown',
+        'keyup',
+        'keypress',
+        'beforeinput',
+        'input',
+        'compositionstart',
+        'compositionend',
+        'mousedown',
+        'pointerdown',
+        'click',
+      ];
+      shieldEvents.forEach((evtName) => {
+        host.addEventListener(evtName, (ev) => {
+          const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [];
+          if (isUserTypingCorrection() || path.some((n) => isEditableShadowNode(n))) {
+            ev.stopPropagation();
+          }
+        });
+      });
     }
     applyOverlayPosition();
     return host.shadowRoot;
@@ -9133,10 +9367,45 @@ function buildContentJs(defaultApiEndpoint: string): string {
         document.body;
       if (storiesRoot) {
         const storyScope = findActiveStoryScope(storiesRoot);
-        if (storyScope && storyScope.activeEl) {
-          return storyScope.activeEl;
+        const activeEl = storyScope && storyScope.activeEl ? storyScope.activeEl : null;
+        if (activeEl && activeEl !== storiesRoot) {
+          const hasInsideControls =
+            hasActiveInteractiveControls(activeEl) ||
+            getStoryInteractiveChipButtons(activeEl).length > 0;
+          if (hasInsideControls) {
+            return activeEl;
+          }
         }
-        return storiesRoot;
+        // Jika kontrol aktif berada di wadah terpisah di luar stories-element,
+        // cari wadah aktif terakhir (tidak diikuti dialog baru di bawahnya) agar tidak pernah menyentuh soal lama!
+        const activeGroup = findActiveStoryChoiceGroup(storiesRoot, storiesRoot);
+        if (activeGroup && activeGroup.container) {
+          return activeGroup.container;
+        }
+        const trailingTokens = getStoryInteractiveChipButtons(storiesRoot).filter(
+          (item) => !hasFollowingDialogueElement(storiesRoot, item.el)
+        );
+        if (trailingTokens.length > 0 && trailingTokens[0].el) {
+          return (
+            trailingTokens[0].el.closest('[data-test="word-bank"], [data-test*="challenge"], [data-test*="stories"]') ||
+            trailingTokens[0].el.parentElement ||
+            storiesRoot
+          );
+        }
+        const trailingInput = Array.from(
+          storiesRoot.querySelectorAll('input[type="text"], input:not([type]), textarea')
+        ).find(
+          (inp) =>
+            !inp.closest('#' + HOST_ID) &&
+            isElementVisible(inp) &&
+            !isButtonDisabled(inp) &&
+            !inp.readOnly &&
+            !hasFollowingDialogueElement(storiesRoot, inp)
+        );
+        if (trailingInput) {
+          return trailingInput.parentElement || storiesRoot;
+        }
+        return activeEl || storiesRoot;
       }
     }
     return (
@@ -9785,6 +10054,8 @@ function buildContentJs(defaultApiEndpoint: string): string {
         gaveUp: true,
         dislikeCount: session.dislikeCount,
         screenshotCaptured: Boolean(state.captureScreenshotOnDislike),
+        focusCorrection: true,
+        forceRerender: true,
       });
       return;
     }
@@ -9801,20 +10072,34 @@ function buildContentJs(defaultApiEndpoint: string): string {
     attachScreenshotLater(saved && saved.id);
     session.reevaluating = true;
 
-    const freshDetected = detectChallenge() || data;
+    const freshDetected = detectChallenge();
+    // Jangan pernah turunkan soal aktif (khususnya story_line dari 'Terjemahkan Dialog Ini') menjadi story_standby!
+    const keepCurrentData =
+      !freshDetected ||
+      freshDetected.type === 'story_standby' ||
+      freshDetected.type === 'unsupported_course' ||
+      (data.type === 'story_line' && freshDetected.type !== 'story_line');
+    const baseTarget = keepCurrentData ? data : freshDetected;
     const mergedTarget = {
-      ...freshDetected,
-      answer: data.answer || freshDetected.answer,
-      fullSentence: data.fullSentence || freshDetected.fullSentence,
-      blankParts: data.blankParts || freshDetected.blankParts,
-      wordOrder: data.wordOrder || freshDetected.wordOrder,
+      ...baseTarget,
+      answer: data.answer || baseTarget.answer,
+      fullSentence: data.fullSentence || baseTarget.fullSentence,
+      blankParts: data.blankParts || baseTarget.blankParts,
+      wordOrder: data.wordOrder || baseTarget.wordOrder,
       choiceIndex:
-        typeof data.choiceIndex === 'number' ? data.choiceIndex : freshDetected.choiceIndex,
+        typeof data.choiceIndex === 'number' ? data.choiceIndex : baseTarget.choiceIndex,
       resolvedDirection:
-        freshDetected.resolvedDirection || data.resolvedDirection || 'en-it',
+        baseTarget.resolvedDirection || data.resolvedDirection || 'en-it',
     };
     const domSummary = buildDomSummaryText(saved.domSnapshot);
     const activeSig = state.lastSignature;
+
+    renderPopup(mergedTarget, {
+      loadingAi: true,
+      retryAttempt: session.dislikeCount,
+      focusCorrection: true,
+      forceRerender: true,
+    });
 
     try {
       await triggerAiSolve(mergedTarget, activeSig, true, {
@@ -9846,6 +10131,35 @@ function buildContentJs(defaultApiEndpoint: string): string {
 
     const shadow = ensureOverlay();
     const effectiveTheme = resolveEffectiveTheme();
+
+    // KRUSIAL: tangkap status fokus, posisi kursor, & draf ketikan SEBELUM shadow.innerHTML disentuh!
+    const prevCorrectInput = shadow.getElementById('pd-correct-input');
+    const prevBugNoteInput = shadow.getElementById('pd-bug-note-input');
+    const prevActive = shadow.activeElement;
+    const wasCorrectInputFocused = Boolean(prevCorrectInput && prevActive === prevCorrectInput);
+    const wasBugNoteFocused = Boolean(prevBugNoteInput && prevActive === prevBugNoteInput);
+    const prevCorrectSelStart =
+      wasCorrectInputFocused && typeof prevCorrectInput.selectionStart === 'number'
+        ? prevCorrectInput.selectionStart
+        : null;
+    const prevCorrectSelEnd =
+      wasCorrectInputFocused && typeof prevCorrectInput.selectionEnd === 'number'
+        ? prevCorrectInput.selectionEnd
+        : null;
+    const prevBugSelStart =
+      wasBugNoteFocused && typeof prevBugNoteInput.selectionStart === 'number'
+        ? prevBugNoteInput.selectionStart
+        : null;
+    const prevBugSelEnd =
+      wasBugNoteFocused && typeof prevBugNoteInput.selectionEnd === 'number'
+        ? prevBugNoteInput.selectionEnd
+        : null;
+    if (prevCorrectInput && typeof prevCorrectInput.value === 'string') {
+      session.correctionDraft = prevCorrectInput.value;
+    }
+    if (prevBugNoteInput && typeof prevBugNoteInput.value === 'string') {
+      session.bugNoteDraft = prevBugNoteInput.value;
+    }
 
     const getExtensionIconUrl = (file) =>
       typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.getURL === 'function'
@@ -10010,6 +10324,73 @@ function buildContentJs(defaultApiEndpoint: string): string {
     const dirCore = activeDir === 'en-it' ? 'Inggris -> Italia' : 'Italia -> Inggris';
     const dirLabel = state.direction === 'auto' ? 'Otomatis (' + dirCore + ')' : dirCore;
     const posLabel = POSITION_LABELS[state.popupPosition] || 'Kanan Bawah';
+
+    // Jika pengguna sedang aktif mengetik di kotak koreksi manual atau modal Lapor Bug,
+    // perbarui isi saran di tempat (in-place) TANPA menghapus shadow.innerHTML agar fokus & ketikan tidak pernah putus!
+    if (
+      (wasCorrectInputFocused || wasBugNoteFocused) &&
+      !opts.forceRerender &&
+      shadow.getElementById('pd-card') &&
+      shadow.getElementById('pd-answer')
+    ) {
+      const attemptElLive = shadow.getElementById('pd-attempt');
+      if (attemptElLive && (dislikeCount > 0 || isGaveUp)) {
+        attemptElLive.style.display = 'inline-block';
+        attemptElLive.textContent =
+          'Percobaan ' + Math.min(MAX_DISLIKES, dislikeCount + 1) + '/' + MAX_DISLIKES;
+      }
+      const metaElLive = shadow.getElementById('pd-meta');
+      if (metaElLive && data.type !== 'story_standby' && data.type !== 'unsupported_course') {
+        const srcSuf = data.source ? ' · ' + data.source : '';
+        metaElLive.textContent = data.typeLabel + ' · ' + dirLabel + srcSuf;
+      }
+      const ansElLive = shadow.getElementById('pd-answer');
+      if (ansElLive && data.type !== 'story_standby' && data.type !== 'unsupported_course') {
+        if (opts.loadingAi && retryAttempt > 0) {
+          ansElLive.className = 'answer answer-hint';
+          ansElLive.textContent =
+            'Mengevaluasi ulang halaman (percobaan ' +
+            Math.min(MAX_DISLIKES, retryAttempt + 1) +
+            '/' +
+            MAX_DISLIKES +
+            ')...';
+        } else if (data.answer) {
+          ansElLive.className =
+            data.confidenceLevel === 'low' ? 'answer answer-low-confidence' : 'answer';
+          ansElLive.textContent =
+            (data.type === 'multiple_choice' || data.type === 'story_mode') &&
+            typeof data.choiceIndex === 'number'
+              ? 'Opsi ' + (data.choiceIndex + 1) + ' · ' + data.answer
+              : data.answer;
+        }
+      }
+      const noteElLive = shadow.getElementById('pd-note');
+      if (noteElLive && data.type !== 'story_standby' && data.type !== 'unsupported_course') {
+        if (opts.loadingAi) {
+          noteElLive.className = 'note';
+          noteElLive.textContent =
+            retryAttempt > 0
+              ? 'Memindai ulang struktur halaman & mencari jawaban berbeda dari yang ditolak...'
+              : 'Sedang meminta Fallback AI...';
+        } else if (opts.aiError) {
+          noteElLive.className = 'note note-err';
+          noteElLive.textContent = opts.aiError;
+        } else if (state.showGrammar && data.note) {
+          noteElLive.className = 'note';
+          noteElLive.textContent = data.note;
+        }
+      }
+      const fbLabelLive = shadow.querySelector('#pd-feedback .feedback-label');
+      if (fbLabelLive) {
+        if (opts.feedbackMsg) {
+          fbLabelLive.textContent = opts.feedbackMsg;
+        } else if (!opts.loadingAi) {
+          fbLabelLive.textContent =
+            activeVote === 'like' ? 'Ditandai benar · Tersimpan' : 'Jawaban tepat?';
+        }
+      }
+      return;
+    }
 
     const cardWidth = state.popupWidth || POPUP_DEFAULT_WIDTH;
     const cardHeightCss = state.popupHeight ? 'height: ' + state.popupHeight + 'px;' : '';
@@ -10553,6 +10934,136 @@ function buildContentJs(defaultApiEndpoint: string): string {
         }
         .card[data-theme="dark"] .chip-btn:hover,
         .card[data-theme="dark"] .btn-correct-open:hover { background: #264252; }
+        .btn-bug {
+          flex: 0 0 auto;
+          border: 1px solid #cbd5e1;
+          background: transparent;
+          color: #64748b;
+          border-radius: 6px;
+          padding: 2px 6px;
+          font-size: 10px;
+          font-weight: 600;
+          cursor: pointer;
+          white-space: nowrap;
+        }
+        .btn-bug:hover { background: #fff7ed; border-color: #fdba74; color: #c2410c; }
+        .btn-bug[aria-expanded="true"] { background: #fff7ed; border-color: #fb923c; color: #9a3412; }
+        .card[data-theme="dark"] .btn-bug {
+          border-color: #365364;
+          color: #94a3b8;
+        }
+        .card[data-theme="dark"] .btn-bug:hover,
+        .card[data-theme="dark"] .btn-bug[aria-expanded="true"] {
+          background: #3b2216;
+          border-color: #f97316;
+          color: #fdba74;
+        }
+        .bug-modal {
+          margin-top: 8px;
+          padding: 9px 10px;
+          border-radius: 10px;
+          background: #fffbeb;
+          border: 1px solid #fcd34d;
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+        }
+        .bug-modal-head {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 6px;
+        }
+        .bug-modal-title {
+          font-size: 11px;
+          font-weight: 700;
+          color: #92400e;
+        }
+        .bug-modal-sub {
+          font-size: 10px;
+          color: #78350f;
+          line-height: 1.35;
+          margin: 0;
+        }
+        .bug-textarea {
+          width: 100%;
+          min-height: 58px;
+          resize: vertical;
+          border: 1px solid #f59e0b;
+          border-radius: 7px;
+          padding: 6px 8px;
+          font-size: 12px;
+          font-family: inherit;
+          background: #ffffff;
+          color: #0f172a;
+          outline: none;
+        }
+        .bug-textarea:focus {
+          border-color: #d97706;
+          box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.22);
+        }
+        .bug-modal-actions {
+          display: flex;
+          justify-content: flex-end;
+          gap: 6px;
+        }
+        .btn-bug-cancel {
+          border: 1px solid #cbd5e1;
+          background: #ffffff;
+          color: #475569;
+          border-radius: 7px;
+          padding: 5px 9px;
+          font-size: 11px;
+          font-weight: 600;
+          cursor: pointer;
+        }
+        .btn-bug-cancel:hover { background: #f1f5f9; }
+        .btn-bug-send {
+          border: none;
+          background: #d97706;
+          color: #ffffff;
+          border-radius: 7px;
+          padding: 5px 10px;
+          font-size: 11px;
+          font-weight: 700;
+          cursor: pointer;
+        }
+        .btn-bug-send:hover { background: #b45309; }
+        .bug-saved {
+          margin-top: 7px;
+          padding: 6px 9px;
+          border-radius: 8px;
+          background: #fffbeb;
+          border: 1px solid #fcd34d;
+          color: #92400e;
+          font-size: 11px;
+          font-weight: 600;
+          overflow-wrap: anywhere;
+          word-break: break-word;
+        }
+        .card[data-theme="dark"] .bug-modal {
+          background: #271e12;
+          border-color: #b45309;
+        }
+        .card[data-theme="dark"] .bug-modal-title { color: #fcd34d; }
+        .card[data-theme="dark"] .bug-modal-sub { color: #fde68a; }
+        .card[data-theme="dark"] .bug-textarea {
+          background: #1a242c;
+          border-color: #b45309;
+          color: #f8fafc;
+        }
+        .card[data-theme="dark"] .bug-textarea::placeholder { color: #94a3b8; }
+        .card[data-theme="dark"] .btn-bug-cancel {
+          background: #20333e;
+          border-color: #365364;
+          color: #cbd5e1;
+        }
+        .card[data-theme="dark"] .btn-bug-cancel:hover { background: #2c4351; }
+        .card[data-theme="dark"] .bug-saved {
+          background: #271e12;
+          border-color: #b45309;
+          color: #fde68a;
+        }
         .btn-collapse {
           flex: 0 0 auto;
           display: inline-flex;
@@ -10617,6 +11128,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
           <div class="head-right">
             <span class="attempt-tag" id="pd-attempt" style="display:none"></span>
             <button type="button" class="btn-pos" id="pd-cycle-pos" title="Klik untuk ganti posisi popup">\${posLabel}</button>
+            <button type="button" class="btn-bug" id="pd-open-bug-modal" aria-expanded="\${session.showBugReportModal ? 'true' : 'false'}" aria-controls="pd-bug-modal" title="Tulis catatan atau laporan bug (tidak mengubah Auto-Learn)">Lapor Bug</button>
             <button type="button" class="btn-settings" id="pd-open-options">Pengaturan</button>
             <button type="button" class="btn-collapse" id="pd-collapse-btn" aria-label="Lipat popup jadi ikon" title="Lipat jadi ikon (Mode Belajar Mandiri)">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/></svg>
@@ -10630,6 +11142,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
           <p class="note" id="pd-note"></p>
           <div class="feedback-bar" id="pd-feedback" style="display:none"></div>
           <div id="pd-correction-slot"></div>
+          <div id="pd-bug-modal-slot"></div>
         </div>
         <div class="actions" id="pd-actions"></div>
         <div class="resize-handle resize-e" data-resize="e" title="Seret untuk atur lebar (klik 2x untuk reset)"></div>
@@ -10692,15 +11205,140 @@ function buildContentJs(defaultApiEndpoint: string): string {
     const noteEl = shadow.getElementById('pd-note');
     const feedbackEl = shadow.getElementById('pd-feedback');
     const correctionSlot = shadow.getElementById('pd-correction-slot');
+    const bugModalSlot = shadow.getElementById('pd-bug-modal-slot');
     const actions = shadow.getElementById('pd-actions');
+    const openBugBtn = shadow.getElementById('pd-open-bug-modal');
 
-    const prevCorrectInput = shadow.getElementById('pd-correct-input');
-    const wasCorrectInputFocused = Boolean(
-      prevCorrectInput && shadow.activeElement === prevCorrectInput
-    );
-    if (prevCorrectInput && typeof prevCorrectInput.value === 'string') {
-      session.correctionDraft = prevCorrectInput.value;
+    function mountBugReportModal(focusOnOpen) {
+      if (!bugModalSlot) return;
+      bugModalSlot.textContent = '';
+      if (openBugBtn) {
+        openBugBtn.setAttribute('aria-expanded', session.showBugReportModal ? 'true' : 'false');
+      }
+      if (!session.showBugReportModal) {
+        if (session.userNote) {
+          const savedBug = document.createElement('div');
+          savedBug.className = 'bug-saved';
+          savedBug.id = 'pd-bug-saved';
+          savedBug.textContent = 'Catatan bug tersimpan: ' + session.userNote;
+          bugModalSlot.appendChild(savedBug);
+        }
+        return;
+      }
+
+      const modal = document.createElement('div');
+      modal.className = 'bug-modal';
+      modal.id = 'pd-bug-modal';
+      modal.setAttribute('role', 'region');
+      modal.setAttribute('aria-label', 'Catatan / Laporan Bug');
+
+      const head = document.createElement('div');
+      head.className = 'bug-modal-head';
+      const title = document.createElement('span');
+      title.className = 'bug-modal-title';
+      title.textContent = 'Catatan / Laporan Bug';
+      head.appendChild(title);
+      modal.appendChild(head);
+
+      const sub = document.createElement('p');
+      sub.className = 'bug-modal-sub';
+      sub.textContent = 'Masuk ke log analisis untuk debugging (tidak mengubah Auto-Learn).';
+      modal.appendChild(sub);
+
+      const textarea = document.createElement('textarea');
+      textarea.id = 'pd-bug-note-input';
+      textarea.className = 'bug-textarea';
+      textarea.rows = 3;
+      textarea.placeholder = 'Tulis komentar atau bug yang terjadi di halaman ini...';
+      if (session.bugNoteDraft) {
+        textarea.value = session.bugNoteDraft;
+      }
+      textarea.addEventListener('input', (ev) => {
+        ev.stopPropagation();
+        session.bugNoteDraft = textarea.value;
+      });
+      ['keypress', 'keyup', 'beforeinput', 'compositionstart', 'compositionend', 'mousedown', 'pointerdown', 'click'].forEach(
+        (evtName) => {
+          textarea.addEventListener(evtName, (ev) => {
+            ev.stopPropagation();
+          });
+        }
+      );
+      textarea.addEventListener('keydown', (ev) => {
+        ev.stopPropagation();
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          session.showBugReportModal = false;
+          mountBugReportModal(false);
+          window.requestAnimationFrame(() => applyOverlayPosition());
+          return;
+        }
+        if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter' && textarea.value.trim()) {
+          ev.preventDefault();
+          handleBugReportSubmit(data, textarea.value);
+        }
+      });
+      modal.addEventListener('keydown', (ev) => ev.stopPropagation());
+      modal.addEventListener('keyup', (ev) => ev.stopPropagation());
+      modal.addEventListener('keypress', (ev) => ev.stopPropagation());
+
+      const btnRow = document.createElement('div');
+      btnRow.className = 'bug-modal-actions';
+
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.id = 'pd-bug-cancel';
+      cancelBtn.className = 'btn-bug-cancel';
+      cancelBtn.textContent = 'Batal';
+      cancelBtn.addEventListener('click', () => {
+        session.showBugReportModal = false;
+        mountBugReportModal(false);
+        window.requestAnimationFrame(() => applyOverlayPosition());
+      });
+
+      const sendBtn = document.createElement('button');
+      sendBtn.type = 'button';
+      sendBtn.id = 'pd-bug-send';
+      sendBtn.className = 'btn-bug-send';
+      sendBtn.textContent = 'Kirim Catatan';
+      sendBtn.addEventListener('click', () => {
+        if (textarea.value.trim()) {
+          handleBugReportSubmit(data, textarea.value);
+        }
+      });
+
+      btnRow.appendChild(cancelBtn);
+      btnRow.appendChild(sendBtn);
+      modal.appendChild(textarea);
+      modal.appendChild(btnRow);
+      bugModalSlot.appendChild(modal);
+
+      if (wasBugNoteFocused || focusOnOpen) {
+        const applyBugFocus = () => {
+          if (!textarea.isConnected) return;
+          textarea.focus();
+          const len = textarea.value.length;
+          const s = wasBugNoteFocused && prevBugSelStart !== null ? Math.min(prevBugSelStart, len) : len;
+          const e = wasBugNoteFocused && prevBugSelEnd !== null ? Math.min(prevBugSelEnd, len) : len;
+          try { textarea.setSelectionRange(s, e); } catch {}
+        };
+        applyBugFocus();
+        window.requestAnimationFrame(() => {
+          if (shadow.activeElement !== textarea) applyBugFocus();
+        });
+      }
     }
+
+    if (openBugBtn) {
+      openBugBtn.addEventListener('click', () => {
+        session.showBugReportModal = !session.showBugReportModal;
+        mountBugReportModal(session.showBugReportModal);
+        window.requestAnimationFrame(() => applyOverlayPosition());
+      });
+    }
+
+    // Pasang modal Lapor Bug (tersembunyi secara bawaan) sebelum early-return story_standby / unsupported_course
+    mountBugReportModal(false);
 
     function mountCorrectionUi(forceOpen) {
       if (!correctionSlot) return;
@@ -10782,13 +11420,24 @@ function buildContentJs(defaultApiEndpoint: string): string {
       row.appendChild(saveBtn);
       box.appendChild(row);
       correctionSlot.appendChild(box);
-      if (wasCorrectInputFocused || forceOpen) {
+      if (wasCorrectInputFocused || forceOpen || opts.focusCorrection) {
+        const applyCorrectFocus = () => {
+          if (!input.isConnected) return;
+          input.focus();
+          const len = input.value.length;
+          const s =
+            wasCorrectInputFocused && prevCorrectSelStart !== null
+              ? Math.min(prevCorrectSelStart, len)
+              : len;
+          const e =
+            wasCorrectInputFocused && prevCorrectSelEnd !== null
+              ? Math.min(prevCorrectSelEnd, len)
+              : len;
+          try { input.setSelectionRange(s, e); } catch {}
+        };
+        applyCorrectFocus();
         window.requestAnimationFrame(() => {
-          if (input.isConnected) {
-            input.focus();
-            const len = input.value.length;
-            try { input.setSelectionRange(len, len); } catch {}
-          }
+          if (shadow.activeElement !== input) applyCorrectFocus();
         });
       }
     }
@@ -11483,8 +12132,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
     try {
       const host = document.getElementById(HOST_ID);
       if (!host || !host.shadowRoot) return false;
-      const active = host.shadowRoot.activeElement;
-      return Boolean(active && active.id === 'pd-correct-input');
+      return isEditableShadowNode(host.shadowRoot.activeElement);
     } catch {
       return false;
     }
@@ -14760,6 +15408,13 @@ document.addEventListener('DOMContentLoaded', () => {
         corrEl.className = 'fb-correction';
         corrEl.textContent = 'Koreksi benar: ' + item.userCorrectAnswer;
         body.appendChild(corrEl);
+      }
+
+      if (item.userNote) {
+        const noteBugEl = document.createElement('div');
+        noteBugEl.className = 'fb-correction';
+        noteBugEl.textContent = 'Catatan bug: ' + item.userNote;
+        body.appendChild(noteBugEl);
       }
 
       const meta = document.createElement('div');

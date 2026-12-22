@@ -1094,6 +1094,51 @@ export const BILINGUAL_LEXICON: LexiconEntry[] = [
     category: 'Sehari-hari',
     grammarNote: 'Dalam bahasa Italia jumlah jamak memakai "sono" ("Sono solo quaranta pagine").',
   },
+  {
+    id: 'al-93',
+    en: 'a realistic style',
+    it: 'uno stile realistico',
+    category: 'Sehari-hari',
+    grammarNote: 'Kata benda maskulin yang diawali "s + konsonan" ("stile") memakai artikel tak tentu "uno".',
+  },
+  {
+    id: 'al-94',
+    en: 'a unique moment',
+    it: 'un momento unico',
+    category: 'Sehari-hari',
+    grammarNote: 'Kata sifat "unico" diletakkan setelah kata benda ("un momento unico") untuk makna unik/istimewa.',
+  },
+  {
+    id: 'al-95',
+    en: 'a terrible flaw',
+    it: 'un terribile difetto',
+    alternativesEn: ['a terrible defect'],
+    category: 'Sehari-hari',
+    grammarNote: '"Difetto" berarti cacat/kekurangan (flaw/defect), berjenis maskulin tunggal ("un difetto").',
+  },
+  {
+    id: 'al-96',
+    en: 'the worst flaw',
+    it: 'il difetto peggiore',
+    alternativesEn: ['the worst defect'],
+    category: 'Sehari-hari',
+    grammarNote: '"Peggiore" adalah bentuk komparatif/superlatif tidak beraturan dari "cattivo" (terburuk).',
+  },
+  {
+    id: 'al-97',
+    en: 'a realistic movie',
+    it: 'un film realistico',
+    alternativesEn: ['a realistic film'],
+    category: 'Sehari-hari',
+    grammarNote: '"Film" dalam bahasa Italia adalah kata benda maskulin yang tidak berubah bentuknya.',
+  },
+  {
+    id: 'al-98',
+    en: 'The story was unique and original.',
+    it: 'La storia era unica e originale.',
+    category: 'Sehari-hari',
+    grammarNote: 'Imperfetto "era" dipakai untuk mendeskripsikan sifat/keadaan di masa lampau.',
+  },
 ];
 
 export const WORD_GLOSSARY_EN_TO_IT: Record<string, string> = {
@@ -1374,6 +1419,19 @@ export const WORD_GLOSSARY_EN_TO_IT: Record<string, string> = {
   long: 'lungo',
   short: 'breve',
   passed: 'passato',
+  defect: 'difetto',
+  flaw: 'difetto',
+  crop: 'raccolto',
+  talent: 'talento',
+  scene: 'scena',
+  gifted: 'dotato',
+  realistic: 'realistico',
+  unique: 'unico',
+  tear: 'lacrima',
+  assess: 'valutare',
+  evaluate: 'valutare',
+  ending: 'finale',
+  moment: 'momento',
 };
 
 export const WORD_GLOSSARY_IT_TO_EN: Record<string, string> = Object.fromEntries(
