@@ -2774,13 +2774,13 @@ test('v2.6.16 fixes match_pairs auto-answer, manual correction keyboard shield, 
     'const matchPairs =',
     'Array.isArray(data.matchedPairs)',
     'const pairsToInsert =',
-    'function isUserTypingCorrection()',
-    'compositionend',
+    'juniors-hints-feedback-portal',
+    'openFeedbackPortal',
     "data.type === 'unsupported_course'",
     'classifyStoryInstruction(',
     'stripGluedWordBankSlotFromPrompt',
   ]) {
-    assert.ok(contentJs.includes(snippet), `content.js missing v2.6.16 snippet: ${snippet}`);
+    assert.ok(contentJs.includes(snippet), `content.js missing v2.6.16+ snippet: ${snippet}`);
   }
 });
 

@@ -90,7 +90,7 @@ export function classifyStoryInstruction(instructionText: string): StoryInstruct
 
   if (
     /___+/.test(raw) ||
-    /\b(fill in the blank|missing phrase|missing word|complete the sentence|complete the dialogue|completing|completa la frase|completa il dialogo|parola mancante|frase mancante|riempi .* spazi|lengkapi kalimat)\b/i.test(
+    /\b(fill in the blank|missing phrase|missing word|complete the (?:next )?(?:sentence|phrase|dialogue)|completing|completa la (?:prossima )?frase|completa il dialogo|parola mancante|frase mancante|riempi .* spazi|lengkapi kalimat)\b/i.test(
       lower
     )
   ) {
@@ -122,11 +122,24 @@ export function shouldTreatTokensAsArrange(input: StoryArrangeCheckInput): boole
     : [];
   if (tokens.length < 2) return false;
 
-  const cls = classifyStoryInstruction(input.instruction || '');
+  const instrRaw = String(input.instruction || '').trim();
+  const cls = classifyStoryInstruction(instrRaw);
   if (cls.kind === 'tap_word_meaning' || input.hasQuotedWord) return false;
   if (cls.kind === 'match_pairs') return false;
   if (cls.kind === 'arrange_words') return true;
   if (cls.kind === 'comprehension') return false;
+  if (cls.kind === 'fill_blank') {
+    const isBareDropZoneOnly =
+      /___+/.test(instrRaw) &&
+      instrRaw
+        .replace(/___+/g, ' ')
+        .replace(/^[^:]{1,24}:\s*/, '')
+        .replace(/[^a-zA-ZÀ-ÿ0-9\s]/g, ' ')
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean).length < 2;
+    if (!isBareDropZoneOnly) return false;
+  }
 
   // Only treat blankTemplate as a real fill-in-the-blank cloze when there are >= 2 fixed words around the blank.
   // A standalone drop-zone ("___" or "Vikram: ___") with 0-1 fixed words is a sentence-arrange slot!

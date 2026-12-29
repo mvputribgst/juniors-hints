@@ -30,6 +30,7 @@ const TRACKED_FILES = [
   'src/core/logSyncPayload.ts',
   'src/core/popupLayout.ts',
   'src/core/solverEngine.ts',
+  'src/core/storyHelpers.ts',
   'src/core/zipBuilder.ts',
 ];
 

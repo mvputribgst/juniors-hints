@@ -1267,6 +1267,35 @@ export const BILINGUAL_LEXICON: LexiconEntry[] = [
     category: 'Sehari-hari',
     grammarNote: '"Arrivare" memakai kata bantu "essere" sehingga partisipnya menyesuaikan subjek ("è arrivato").',
   },
+  {
+    id: 'al-116',
+    en: 'The performer sings very well.',
+    it: "L'interprete canta molto bene.",
+    alternativesEn: ['The artist sings very well.'],
+    category: 'Sehari-hari',
+    grammarNote: '"L\'interprete" dipakai untuk penampil/penyanyi; artikel "l\'" mengalami elisi di depan huruf vokal.',
+  },
+  {
+    id: 'al-117',
+    en: 'That young performer plays the piano.',
+    it: 'Quel giovane interprete suona il pianoforte.',
+    category: 'Sehari-hari',
+    grammarNote: '"Suonare il pianoforte" berarti bermain piano; "interprete" berarti penampil.',
+  },
+  {
+    id: 'al-118',
+    en: 'a travel agency',
+    it: "un'agenzia di viaggi",
+    category: 'Perjalanan',
+    grammarNote: '"Un\'agenzia" memakai tanda petik (elisi) karena "agenzia" adalah kata benda feminin berawalan vokal.',
+  },
+  {
+    id: 'al-119',
+    en: "The event is fantastic, especially tonight's concert.",
+    it: 'La manifestazione è fantastica, soprattutto il concerto di stasera.',
+    category: 'Sehari-hari',
+    grammarNote: '"Soprattutto" berarti terutama; "di stasera" berarti malam ini.',
+  },
 ];
 
 export const WORD_GLOSSARY_EN_TO_IT: Record<string, string> = {

@@ -13,6 +13,10 @@ const EXTENSION_FILES = new Map(
 const DICT_JS = EXTENSION_FILES.get('dictionary.js') || '';
 const CONTENT_JS = EXTENSION_FILES.get('content.js') || '';
 const BG_JS = EXTENSION_FILES.get('background.js') || '';
+const FEEDBACK_MODAL_HTML = EXTENSION_FILES.get('feedback-modal.html') || '';
+const FEEDBACK_MODAL_JS = EXTENSION_FILES.get('feedback-modal.js') || '';
+const FEEDBACK_MODAL_CSS = EXTENSION_FILES.get('feedback-modal.css') || '';
+const MANIFEST_JSON = JSON.parse(EXTENSION_FILES.get('manifest.json') || '{}');
 
 // ============================================================================
 // Lightweight Faithful DOM + Shadow DOM + Event Propagation Harness
@@ -104,6 +108,13 @@ class MockClassList {
   }
   contains(token: string) {
     return this.set.has(token);
+  }
+  toggle(token: string, force?: boolean) {
+    const shouldAdd = typeof force === 'boolean' ? force : !this.set.has(token);
+    if (shouldAdd) this.set.add(token);
+    else this.set.delete(token);
+    this.el._attrs.set('class', [...this.set].join(' '));
+    return shouldAdd;
   }
 }
 
@@ -495,6 +506,8 @@ class MockElement extends MockNode {
   rows = 2;
   disabled = false;
   readOnly = false;
+  hidden = false;
+  contentWindow: any = null;
   selectionStart: number | null = 0;
   selectionEnd: number | null = 0;
 
@@ -943,6 +956,78 @@ function createContentRuntime(initialPath = '/lesson') {
     return host.shadowRoot;
   }
 
+  function dispatchMessageEvent(targetWinNode: MockNode, data: any, source: any) {
+    const ev: any = new MockEvent('message', { bubbles: false, composed: false });
+    ev.data = data;
+    ev.source = source;
+    targetWinNode.dispatchEvent(ev);
+  }
+
+  function mountPortalIframe() {
+    const portal = doc.getElementById('juniors-hints-feedback-portal');
+    assert.ok(portal, '#juniors-hints-feedback-portal must be mounted on documentElement');
+    const frame = doc.getElementById('juniors-hints-feedback-frame');
+    assert.ok(frame && frame.tagName === 'IFRAME', '#juniors-hints-feedback-frame must be an <iframe>');
+    const src = frame.getAttribute('src') || '';
+    const qIdx = src.indexOf('?');
+    const search = qIdx >= 0 ? src.slice(qIdx) : '';
+
+    // Completely separate isolated Document + Window (simulates chrome-extension:// iframe origin)
+    const iframeWinNode = new MockNode();
+    const iframeDoc = new MockDocument(iframeWinNode);
+    iframeWinNode.ownerDocument = iframeDoc;
+
+    const bodyMatch = FEEDBACK_MODAL_HTML.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+    iframeDoc.body.innerHTML = bodyMatch ? bodyMatch[1] : FEEDBACK_MODAL_HTML;
+
+    const iframeWindowObj: Record<string, any> = {
+      document: iframeDoc,
+      location: {
+        href: src || 'chrome-extension://test/feedback-modal.html',
+        search,
+        pathname: '/feedback-modal.html',
+      },
+      URLSearchParams,
+      requestAnimationFrame: (cb: () => void) => {
+        cb();
+        return 1;
+      },
+      addEventListener: iframeWinNode.addEventListener.bind(iframeWinNode),
+      removeEventListener: iframeWinNode.removeEventListener.bind(iframeWinNode),
+      dispatchEvent: iframeWinNode.dispatchEvent.bind(iframeWinNode),
+      postMessage: (data: any) => {
+        dispatchMessageEvent(iframeWinNode, data, windowObj);
+      },
+      parent: {
+        postMessage: (data: any) => {
+          dispatchMessageEvent(winNode, data, iframeWindowObj);
+        },
+      },
+      console,
+      Object,
+      Array,
+      String,
+      Number,
+      Boolean,
+    };
+    iframeWindowObj.window = iframeWindowObj;
+    iframeWindowObj.self = iframeWindowObj;
+    iframeWindowObj.globalThis = iframeWindowObj;
+    frame.contentWindow = iframeWindowObj;
+
+    const iframeCtx = vm.createContext(iframeWindowObj);
+    vm.runInContext(FEEDBACK_MODAL_JS, iframeCtx);
+    frame.dispatchEvent(new MockEvent('load', { bubbles: false, composed: false }));
+
+    return {
+      portal,
+      frame,
+      iframeDoc,
+      iframeWindowObj,
+      sendFakePageMessage: (data: any) => dispatchMessageEvent(winNode, data, windowObj),
+    };
+  }
+
   return {
     doc,
     windowObj,
@@ -958,6 +1043,7 @@ function createContentRuntime(initialPath = '/lesson') {
     triggerHeartbeats,
     typeTextInto,
     getShadow,
+    mountPortalIframe,
   };
 }
 
@@ -965,53 +1051,44 @@ function createContentRuntime(initialPath = '/lesson') {
 // LAYER 1: Static Structural Regression Guards on Generated Extension Code
 // ============================================================================
 
-test('STATIC INVARIANT: renderPopup captures focus & drafts strictly BEFORE shadow.innerHTML wipe', () => {
-  const fnStart = CONTENT_JS.indexOf('function renderPopup(data, options)');
-  assert.ok(fnStart !== -1, 'renderPopup must exist in content.js');
-  const fnEnd = CONTENT_JS.indexOf('const aiCache = new Map();', fnStart);
-  assert.ok(fnEnd > fnStart, 'renderPopup end boundary must exist');
-  const fnSlice = CONTENT_JS.slice(fnStart, fnEnd);
-
-  const prevCorrectIdx = fnSlice.indexOf("shadow.getElementById('pd-correct-input')");
-  const prevBugIdx = fnSlice.indexOf("shadow.getElementById('pd-bug-note-input')");
-  const inPlaceGuardIdx = fnSlice.indexOf('(wasCorrectInputFocused || wasBugNoteFocused)');
-  const cardInnerHtmlIdx = fnSlice.indexOf('<div class="card" id="pd-card"');
-
-  assert.ok(prevCorrectIdx !== -1, 'renderPopup must snapshot #pd-correct-input before re-render');
-  assert.ok(prevBugIdx !== -1, 'renderPopup must snapshot #pd-bug-note-input before re-render');
-  assert.ok(inPlaceGuardIdx !== -1, 'renderPopup must have an in-place update guard while typing');
-  assert.ok(cardInnerHtmlIdx !== -1, 'renderPopup must render #pd-card template');
-
-  assert.ok(
-    prevCorrectIdx < cardInnerHtmlIdx,
-    'REGRESSION: #pd-correct-input MUST be read BEFORE shadow.innerHTML wipes the Shadow DOM!'
-  );
-  assert.ok(
-    prevBugIdx < cardInnerHtmlIdx,
-    'REGRESSION: #pd-bug-note-input MUST be read BEFORE shadow.innerHTML wipes the Shadow DOM!'
-  );
-  assert.ok(
-    inPlaceGuardIdx < cardInnerHtmlIdx,
-    'REGRESSION: in-place typing guard MUST return BEFORE shadow.innerHTML wipes the Shadow DOM!'
-  );
-
-  // Ensure no dead duplicate post-innerHTML lookup re-shadows prevCorrectInput
-  const afterHtml = fnSlice.slice(cardInnerHtmlIdx);
+test('STATIC INVARIANT: Typing inputs are 100% separated out of Shadow DOM into isolated chrome-extension:// iframe portal', () => {
+  // 1. ZERO inline typing inputs inside #juniors-hints-shadow-host
   assert.equal(
-    afterHtml.includes('const prevCorrectInput ='),
+    CONTENT_JS.includes('id="pd-correct-input"'),
     false,
-    'REGRESSION: dead post-innerHTML prevCorrectInput lookup must never be reintroduced'
+    'REGRESSION: #pd-correct-input must NEVER be rendered inline inside Shadow DOM again!'
   );
+  assert.equal(
+    CONTENT_JS.includes('id="pd-bug-note-input"'),
+    false,
+    'REGRESSION: #pd-bug-note-input must NEVER be rendered inline inside Shadow DOM again!'
+  );
+
+  // 2. Standalone portal assets exist, parse cleanly, and are declared in manifest web_accessible_resources
+  assert.ok(FEEDBACK_MODAL_HTML.includes('id="fm-correct-input"'), 'feedback-modal.html must contain #fm-correct-input');
+  assert.ok(FEEDBACK_MODAL_HTML.includes('id="fm-bug-input"'), 'feedback-modal.html must contain #fm-bug-input');
+  assert.ok(FEEDBACK_MODAL_CSS.includes('.fm-shell'), 'feedback-modal.css must define .fm-shell');
+  assert.doesNotThrow(() => new Function(FEEDBACK_MODAL_JS), 'feedback-modal.js must parse as valid JavaScript');
+
+  const war = MANIFEST_JSON.web_accessible_resources?.[0]?.resources || [];
+  assert.ok(war.includes('feedback-modal.html'), 'manifest.json must expose feedback-modal.html');
+  assert.ok(war.includes('feedback-modal.js'), 'manifest.json must expose feedback-modal.js');
+  assert.ok(war.includes('feedback-modal.css'), 'manifest.json must expose feedback-modal.css');
+
+  // 3. content.js mounts isolated portal on documentElement & validates instanceId + ev.source
+  assert.ok(CONTENT_JS.includes("const PORTAL_ID = 'juniors-hints-feedback-portal';"));
+  assert.ok(CONTENT_JS.includes('function openFeedbackPortal(mode, data)'));
+  assert.ok(CONTENT_JS.includes('ev.source !== activeFeedbackPortal.frameEl.contentWindow'));
+  assert.ok(CONTENT_JS.includes('msg.instanceId !== activeFeedbackPortal.instanceId'));
+  assert.ok(FEEDBACK_MODAL_JS.includes('JH_MODAL_READY'));
+  assert.ok(FEEDBACK_MODAL_JS.includes('JH_MODAL_INIT'));
+  assert.ok(FEEDBACK_MODAL_JS.includes('JH_MODAL_SUBMIT'));
+  assert.ok(FEEDBACK_MODAL_JS.includes('JH_MODAL_CLOSE'));
 });
 
-test('STATIC INVARIANT: Shadow host shields keyboard/pointer events and handles both correction & bug inputs', () => {
-  assert.ok(CONTENT_JS.includes('jhKeyShielded'), 'ensureOverlay must install host-level keyboard shield');
-  assert.ok(CONTENT_JS.includes('function isEditableShadowNode(node)'), 'isEditableShadowNode helper must exist');
-  assert.ok(CONTENT_JS.includes("node.id === 'pd-correct-input'"), 'must protect #pd-correct-input');
-  assert.ok(CONTENT_JS.includes("node.id === 'pd-bug-note-input'"), 'must protect #pd-bug-note-input');
+test('STATIC INVARIANT: handleBugReportSubmit NEVER writes to Auto-Learn or overwrites userCorrectAnswer', () => {
   assert.ok(CONTENT_JS.includes('function handleBugReportSubmit(data, rawNote)'), 'handleBugReportSubmit must exist');
 
-  // Verify handleBugReportSubmit NEVER writes to Auto-Learn (persistLearnedEntry) or userCorrectAnswer
   const bugStart = CONTENT_JS.indexOf('function handleBugReportSubmit(data, rawNote)');
   const bugEnd = CONTENT_JS.indexOf('function persistLearnedEntry(', bugStart);
   assert.ok(bugStart !== -1 && bugEnd > bugStart);
@@ -1029,13 +1106,12 @@ test('STATIC INVARIANT: Shadow host shields keyboard/pointer events and handles 
 });
 
 // ============================================================================
-// LAYER 2: Real Runtime Shadow DOM + Event Shield + Async AI Race Tests
+// LAYER 2: Real Isolated Iframe Portal + Shadow DOM + Async AI Race Tests
 // ============================================================================
 
-test('RUNTIME 1: Isi Benar opens focused input, blocks ALL Duolingo keystroke leaks, and submits on Enter', () => {
+test('RUNTIME 1: Isi Benar opens isolated iframe portal completely immune to CAPTURE-phase Duolingo keyboard traps and submits on Enter', () => {
   const rt = createContentRuntime('/lesson');
 
-  // Mount a realistic Duolingo translate challenge + a hostile Duolingo global shortcut listener
   rt.doc.body.innerHTML = `
     <div id="root">
       <div data-test="challenge challenge-translate">
@@ -1048,17 +1124,16 @@ test('RUNTIME 1: Isi Benar opens focused input, blocks ALL Duolingo keystroke le
 
   const duoTextarea = rt.doc.getElementById('duo-textarea')!;
   const leakedEvents: string[] = [];
-  const hostileShortcutHandler = (ev: MockEvent) => {
-    // Simulates Duolingo global bubble handler checking target.tagName (which is retargeted to DIV for Shadow DOM!)
-    if ((ev.target as MockElement)?.tagName !== 'TEXTAREA' && (ev.target as MockElement)?.tagName !== 'INPUT') {
-      leakedEvents.push(`${ev.type}:${ev.key}`);
-      duoTextarea.focus(); // Steals focus just like Duolingo!
-    }
+  const hostileCaptureHandler = (ev: MockEvent) => {
+    // Even the most hostile CAPTURE-phase listener on Duolingo window/document!
+    leakedEvents.push(`${ev.type}:${ev.key}`);
+    ev.preventDefault();
+    duoTextarea.focus();
   };
-  rt.doc.addEventListener('keydown', hostileShortcutHandler);
-  rt.doc.addEventListener('keyup', hostileShortcutHandler);
-  rt.doc.addEventListener('keypress', hostileShortcutHandler);
-  rt.windowObj.addEventListener('keydown', hostileShortcutHandler);
+  rt.doc.addEventListener('keydown', hostileCaptureHandler, true);
+  rt.doc.addEventListener('keyup', hostileCaptureHandler, true);
+  rt.doc.addEventListener('keypress', hostileCaptureHandler, true);
+  rt.windowObj.addEventListener('keydown', hostileCaptureHandler, true);
 
   rt.bootExtension();
 
@@ -1067,15 +1142,24 @@ test('RUNTIME 1: Isi Benar opens focused input, blocks ALL Duolingo keystroke le
   assert.ok(openBtn, 'Isi Benar button must render');
   openBtn.click();
 
-  const input = shadow.getElementById('pd-correct-input');
-  assert.ok(input, '#pd-correct-input must mount when Isi Benar is clicked');
-  assert.equal(shadow.activeElement, input, '#pd-correct-input must receive focus immediately');
+  // Isolated portal mounts OUTSIDE #juniors-hints-shadow-host on documentElement
+  const { portal, iframeDoc, sendFakePageMessage } = rt.mountPortalIframe();
+  assert.equal(shadow.getElementById('pd-correct-input'), null, 'Shadow DOM must have ZERO inline correction inputs');
+  assert.equal(portal.parentElement, rt.doc.documentElement, 'Portal must live directly on documentElement');
+
+  const input = iframeDoc.getElementById('fm-correct-input');
+  assert.ok(input, '#fm-correct-input must exist inside isolated iframe');
+  assert.equal(iframeDoc.activeElement, input, '#fm-correct-input must receive focus on open');
+
+  // Spoofed message from page window must be ignored
+  sendFakePageMessage({ type: 'JH_MODAL_SUBMIT', instanceId: 'fake', mode: 'correction', text: 'spoofed' });
+  assert.equal(rt.localStore.feedbackLogs.length, 0, 'Spoofed page postMessage must be rejected');
 
   // Type keys including Duolingo shortcut triggers (digits 1-3, space, letters)
   rt.typeTextInto(input, 'un momento unico 123');
 
   assert.equal(leakedEvents.length, 0, `Expected 0 leaked keyboard events to Duolingo, got: ${leakedEvents.join(', ')}`);
-  assert.equal(shadow.activeElement, input, 'Focus must remain inside #pd-correct-input (never stolen by Duolingo)');
+  assert.equal(iframeDoc.activeElement, input, 'Focus must remain inside isolated iframe input');
   assert.equal(input.value, 'un momento unico 123');
 
   // Press Enter to submit
@@ -1086,11 +1170,15 @@ test('RUNTIME 1: Isi Benar opens focused input, blocks ALL Duolingo keystroke le
   assert.equal(rt.localStore.feedbackLogs[0].userCorrectAnswer, 'un momento unico 123');
   assert.ok(
     shadow.getElementById('pd-correction-slot')?.textContent.includes('Koreksi tersimpan: un momento unico 123'),
-    'Saved confirmation banner must render after submit'
+    'Saved confirmation banner must render on main card after submit'
   );
+
+  // Auto-close timer closes portal cleanly
+  rt.flushTimeouts();
+  assert.equal(rt.doc.getElementById('juniors-hints-feedback-portal'), null, 'Portal must close after save');
 });
 
-test('RUNTIME 2: Mid-typing async AI completion updates popup IN-PLACE without destroying input or losing focus', async () => {
+test('RUNTIME 2: Mid-typing async AI completion & DOM mutations NEVER disturb isolated iframe portal typing', async () => {
   const rt = createContentRuntime('/lesson');
   rt.doc.body.innerHTML = `
     <div id="root">
@@ -1107,25 +1195,24 @@ test('RUNTIME 2: Mid-typing async AI completion updates popup IN-PLACE without d
   const dislikeBtn = shadow.getElementById('pd-dislike');
   assert.ok(dislikeBtn, 'Dislike button must exist');
 
-  // Click Dislike -> starts async AI retry (deferred in pendingAiCalls)
+  // Click Dislike -> starts async AI retry & shows isolated portal trigger button
   dislikeBtn.click();
+  const openPanelBtn = shadow.getElementById('pd-open-correct-panel');
+  assert.ok(openPanelBtn, 'Buka Panel Koreksi Terpisah button must appear on Dislike');
+  openPanelBtn.click();
 
-  const inputBefore = shadow.getElementById('pd-correct-input');
-  assert.ok(inputBefore, '#pd-correct-input must mount immediately (0ms) on Dislike');
-  assert.equal(shadow.activeElement, inputBefore, '#pd-correct-input must be focused immediately on Dislike');
+  const { iframeDoc } = rt.mountPortalIframe();
+  const inputBefore = iframeDoc.getElementById('fm-correct-input')!;
+  assert.equal(iframeDoc.activeElement, inputBefore);
 
   // User starts typing while AI is still thinking
   rt.typeTextInto(inputBefore, 'uno stile real');
   assert.equal(inputBefore.value, 'uno stile real');
-  assert.equal(inputBefore.selectionStart, 14);
 
-  // Now simulate Duolingo DOM mutations AND heartbeat ticks while user is typing!
+  // Duolingo DOM mutations, heartbeats, AND full main-card re-render when AI resolves!
   rt.triggerMutation();
   rt.triggerHeartbeats();
-  assert.equal(shadow.getElementById('pd-correct-input'), inputBefore, 'Mutation/heartbeat must NOT replace input');
-  assert.equal(shadow.activeElement, inputBefore, 'Mutation/heartbeat must NOT steal focus');
 
-  // Now resolve the async AI retry response right in the middle of typing!
   assert.ok(rt.pendingAiCalls.length >= 1, 'AI retry request should be in-flight');
   const aiCall = rt.pendingAiCalls.pop()!;
   aiCall.resolve({
@@ -1139,24 +1226,11 @@ test('RUNTIME 2: Mid-typing async AI completion updates popup IN-PLACE without d
   });
   await new Promise((r) => setImmediate(r));
 
-  // CRITICAL ASSERTIONS: DOM node identity, focus, caret, and draft MUST all survive!
-  assert.equal(
-    shadow.getElementById('pd-correct-input'),
-    inputBefore,
-    'REGRESSION: Async AI completion destroyed #pd-correct-input mid-typing!'
-  );
-  assert.equal(shadow.activeElement, inputBefore, 'REGRESSION: Async AI completion stole focus mid-typing!');
-  assert.equal(inputBefore.value, 'uno stile real', 'REGRESSION: Async AI completion wiped typed text!');
-  assert.equal(
-    shadow.getElementById('pd-answer')?.textContent,
-    'uno stile verosimile',
-    'Suggestion box should still update in-place while typing'
-  );
-  assert.equal(
-    shadow.querySelector('#pd-feedback .feedback-label')?.textContent,
-    'Jawaban tepat?',
-    'Stale AI-loading feedback label should clear in-place once AI finishes'
-  );
+  // Main card updated cleanly while isolated iframe input was 100% untouched!
+  assert.equal(shadow.getElementById('pd-answer')?.textContent, 'uno stile verosimile');
+  assert.equal(iframeDoc.getElementById('fm-correct-input'), inputBefore);
+  assert.equal(iframeDoc.activeElement, inputBefore);
+  assert.equal(inputBefore.value, 'uno stile real');
 
   // User finishes typing and presses Enter
   rt.typeTextInto(inputBefore, 'istico');
@@ -1166,7 +1240,7 @@ test('RUNTIME 2: Mid-typing async AI completion updates popup IN-PLACE without d
   assert.equal(rt.localStore.feedbackLogs[0].userCorrectAnswer, 'uno stile realistico');
 });
 
-test('RUNTIME 3: Draft is preserved across full re-render if user temporarily blurs input (e.g. to copy text)', async () => {
+test('RUNTIME 3: Frozen snapshot inside isolated portal survives even if Duolingo advances to next exercise mid-typing', async () => {
   const rt = createContentRuntime('/lesson');
   rt.doc.body.innerHTML = `
     <div id="root">
@@ -1180,33 +1254,37 @@ test('RUNTIME 3: Draft is preserved across full re-render if user temporarily bl
 
   rt.bootExtension();
   const shadow = rt.getShadow();
-  shadow.getElementById('pd-dislike')!.click();
-
-  const input = shadow.getElementById('pd-correct-input')!;
+  shadow.getElementById('pd-open-correct')!.click();
+  const { iframeDoc } = rt.mountPortalIframe();
+  const input = iframeDoc.getElementById('fm-correct-input')!;
   rt.typeTextInto(input, 'il difetto peggiore');
-  // User clicks outside input (blur)
-  input.blur();
-  assert.equal(shadow.activeElement, null);
 
-  // AI retry resolves and triggers a full re-render
-  const aiCall = rt.pendingAiCalls.pop()!;
-  aiCall.resolve({
-    ok: true,
-    data: { primaryAnswer: 'il problema peggiore', grammarNote: 'Alt.', source: 'Fallback AI' },
-  });
-  await Promise.resolve();
-  await Promise.resolve();
+  // Duolingo advances to a brand new exercise while user is still typing in the isolated panel!
+  const rootEl = rt.doc.getElementById('root')!;
+  rootEl.innerHTML = `
+    <div data-test="challenge challenge-translate">
+      <h1 data-test="challenge-header">Write this in Italian</h1>
+      <span data-test="hint-sentence" dir="ltr">She feels terrible.</span>
+      <textarea data-test="challenge-translate-input"></textarea>
+    </div>
+  `;
+  rt.triggerMutation(rootEl);
+  await new Promise((r) => setImmediate(r));
 
-  const inputAfter = shadow.getElementById('pd-correct-input');
-  assert.ok(inputAfter, 'Correction box must stay open after full re-render');
-  assert.equal(
-    inputAfter.value,
-    'il difetto peggiore',
-    'REGRESSION: Typed draft was lost during full re-render after blur!'
-  );
+  // Main card moved to new exercise AND isolated panel stayed open with frozen draft!
+  assert.ok(shadow.getElementById('pd-answer')?.textContent.toLowerCase().includes('terribile'));
+  assert.equal(input.value, 'il difetto peggiore');
+
+  // Submitting saves correction to the ORIGINAL frozen exercise ("The worst flaw"), NOT "She feels terrible."!
+  iframeDoc.getElementById('fm-correct-save')!.click();
+  assert.equal(rt.localStore.feedbackLogs.length, 1);
+  assert.equal(rt.localStore.feedbackLogs[0].promptText, 'The worst flaw');
+  assert.equal(rt.localStore.feedbackLogs[0].userCorrectAnswer, 'il difetto peggiore');
+  // Main card still displays the new exercise (not clobbered by old card)
+  assert.ok(shadow.getElementById('pd-answer')?.textContent.toLowerCase().includes('terribile'));
 });
 
-test('RUNTIME 4: Story Mode Dislike on story_line NEVER downgrades to story_standby and keeps typing working', async () => {
+test('RUNTIME 4: Story Mode Dislike on story_line NEVER downgrades to story_standby and isolated portal saves cleanly', async () => {
   const rt = createContentRuntime('/lesson');
   rt.doc.body.innerHTML = `
     <div id="root">
@@ -1252,12 +1330,14 @@ test('RUNTIME 4: Story Mode Dislike on story_line NEVER downgrades to story_stan
   assert.equal(
     shadow.getElementById('pd-meta')?.textContent.includes('Mode Story · Siaga'),
     false,
-    'REGRESSION: Dislike on story_line downgraded card back to story_standby and deleted correction input!'
+    'REGRESSION: Dislike on story_line downgraded card back to story_standby!'
   );
-  const input = shadow.getElementById('pd-correct-input');
-  assert.ok(input, '#pd-correct-input must remain mounted after Dislike on story_line');
-  assert.equal(shadow.activeElement, input, '#pd-correct-input must be focused on story_line Dislike');
+  const openPanelBtn = shadow.getElementById('pd-open-correct-panel');
+  assert.ok(openPanelBtn, 'Buka Panel Koreksi Terpisah button must appear on story_line Dislike');
+  openPanelBtn.click();
 
+  const { iframeDoc } = rt.mountPortalIframe();
+  const input = iframeDoc.getElementById('fm-correct-input')!;
   rt.typeTextInto(input, 'This story was really unique!');
   // Resolve retry AI mid-typing -> must NOT wipe input
   rt.pendingAiCalls.pop()?.resolve({
@@ -1266,14 +1346,12 @@ test('RUNTIME 4: Story Mode Dislike on story_line NEVER downgrades to story_stan
   });
   await new Promise((r) => setImmediate(r));
 
-  assert.equal(shadow.getElementById('pd-correct-input'), input);
   assert.equal(input.value, 'This story was really unique!');
-
-  shadow.getElementById('pd-correct-save')!.click();
+  iframeDoc.getElementById('fm-correct-save')!.click();
   assert.equal(rt.localStore.feedbackLogs[0].userCorrectAnswer, 'This story was really unique!');
 });
 
-test('RUNTIME 5: Hidden Lapor Bug modal opens only on click (even on Story Standby), shields typing, and NEVER pollutes Auto-Learn', () => {
+test('RUNTIME 5: Hidden Lapor Bug opens isolated iframe on Bug tab (even on Story Standby), blocks ALL leaks, and NEVER pollutes Auto-Learn', () => {
   const rt = createContentRuntime('/lesson');
   rt.doc.body.innerHTML = `
     <div id="root">
@@ -1285,57 +1363,52 @@ test('RUNTIME 5: Hidden Lapor Bug modal opens only on click (even on Story Stand
   `;
 
   const leaked: string[] = [];
-  rt.doc.addEventListener('keydown', (ev: MockEvent) => leaked.push(ev.key));
-  rt.windowObj.addEventListener('keydown', (ev: MockEvent) => leaked.push(ev.key));
+  rt.doc.addEventListener('keydown', (ev: MockEvent) => leaked.push(ev.key), true);
+  rt.windowObj.addEventListener('keydown', (ev: MockEvent) => leaked.push(ev.key), true);
 
   rt.bootExtension();
   const shadow = rt.getShadow();
 
-  // Hidden by default
-  assert.equal(shadow.getElementById('pd-bug-modal'), null, 'Bug modal must be hidden by default');
+  // Portal hidden by default
+  assert.equal(rt.doc.getElementById('juniors-hints-feedback-portal'), null, 'Portal must be hidden by default');
   const openBugBtn = shadow.getElementById('pd-open-bug-modal');
   assert.ok(openBugBtn, 'Lapor Bug button must be available on Mode Story · Siaga');
-  assert.equal(openBugBtn.getAttribute('aria-expanded'), 'false');
 
-  // Click Lapor Bug -> modal mounts and focuses textarea
+  // Click Lapor Bug -> opens isolated portal directly on Bug tab & focuses #fm-bug-input
   openBugBtn.click();
-  assert.equal(openBugBtn.getAttribute('aria-expanded'), 'true');
-  const textarea = shadow.getElementById('pd-bug-note-input');
-  assert.ok(textarea, '#pd-bug-note-input must open when Lapor Bug is clicked');
-  assert.equal(shadow.activeElement, textarea, '#pd-bug-note-input must receive focus on open');
+  const { iframeDoc } = rt.mountPortalIframe();
+  const textarea = iframeDoc.getElementById('fm-bug-input');
+  assert.ok(textarea, '#fm-bug-input must exist inside isolated iframe');
+  assert.equal(iframeDoc.getElementById('fm-panel-bug')?.hidden, false, 'Bug tab panel must be visible');
+  assert.equal(iframeDoc.getElementById('fm-panel-correction')?.hidden, true, 'Correction tab panel must be hidden');
+  assert.equal(iframeDoc.activeElement, textarea, '#fm-bug-input must receive focus on open');
 
-  // Type bug comment including shortcut keys
+  // Type bug comment including shortcut keys -> 0 leaks even with capture listeners!
   rt.typeTextInto(textarea, 'Soal pilihan story tidak terdeteksi di baris 3');
-  assert.equal(leaked.length, 0, 'Keystrokes inside Bug Report modal must NEVER leak to Duolingo');
+  assert.equal(leaked.length, 0, 'Keystrokes inside isolated Bug Report iframe must NEVER leak to Duolingo');
 
-  // Heartbeat & MutationObserver must NOT disturb typing in Bug Report modal
+  // Heartbeat & MutationObserver must NOT disturb typing
   rt.triggerMutation();
   rt.triggerHeartbeats();
-  assert.equal(shadow.getElementById('pd-bug-note-input'), textarea);
-  assert.equal(shadow.activeElement, textarea);
+  assert.equal(iframeDoc.activeElement, textarea);
 
-  // Escape closes modal without losing draft
-  textarea.dispatchEvent(new MockEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
-  assert.equal(shadow.getElementById('pd-bug-modal'), null, 'Escape must close Bug Report modal');
-
-  // Re-open -> draft still preserved -> submit via Ctrl+Enter
-  shadow.getElementById('pd-open-bug-modal')!.click();
-  const textarea2 = shadow.getElementById('pd-bug-note-input')!;
-  assert.equal(textarea2.value, 'Soal pilihan story tidak terdeteksi di baris 3');
-  textarea2.dispatchEvent(
+  // Submit via Ctrl+Enter
+  textarea.dispatchEvent(
     new MockEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, composed: true })
   );
 
-  assert.equal(shadow.getElementById('pd-bug-modal'), null, 'Modal must close after submit');
   assert.ok(
     shadow.getElementById('pd-bug-saved')?.textContent.includes('Soal pilihan story tidak terdeteksi di baris 3'),
-    'Saved bug note badge must render'
+    'Saved bug note badge must render on main card'
   );
   assert.equal(rt.localStore.feedbackLogs.length, 1);
   assert.equal(rt.localStore.feedbackLogs[0].userNote, 'Soal pilihan story tidak terdeteksi di baris 3');
   assert.ok(rt.localStore.feedbackLogs[0].promptText.length > 0, 'Fallback promptText must be populated for sync');
   assert.equal(rt.localStore.feedbackLogs[0].userCorrectAnswer, undefined, 'Bug note must not set userCorrectAnswer');
   assert.equal(rt.localStore.learnedEntries.length, 0, 'REGRESSION: Bug Report polluted Auto-Learn!');
+
+  rt.flushTimeouts();
+  assert.equal(rt.doc.getElementById('juniors-hints-feedback-portal'), null, 'Portal must close cleanly after submit');
 });
 
 test('RUNTIME 6: Real Duolingo /lesson Story DOM detects trailing sibling widgets outside stories-element & ignores answered ones above', () => {
@@ -1407,7 +1480,7 @@ test('RUNTIME 7: background.js userNote serialization & sanitizeCompactLogRecord
   assert.ok((sanitized.domSummary?.length || 0) > 950, 'domSummary must allow up to 1200 chars (not old 900)');
 });
 
-test('RUNTIME 8: 3x Dislike (gaveUp) mounts focused correction box, survives stray mutations/heartbeats, and saves cleanly', async () => {
+test('RUNTIME 8: 3x Dislike (gaveUp) shows Buka Panel Koreksi Terpisah, opens isolated iframe, and saves cleanly', async () => {
   const rt = createContentRuntime('/lesson');
   rt.doc.body.innerHTML = `
     <div id="root">
@@ -1445,26 +1518,25 @@ test('RUNTIME 8: 3x Dislike (gaveUp) mounts focused correction box, survives str
     '3rd Dislike must enter gaveUp state'
   );
 
-  const input = shadow.getElementById('pd-correct-input');
-  assert.ok(input, 'gaveUp state must mount #pd-correct-input immediately');
-  assert.equal(shadow.activeElement, input, 'gaveUp state must auto-focus #pd-correct-input');
+  const openPanelBtn = shadow.getElementById('pd-open-correct-panel');
+  assert.ok(openPanelBtn, 'gaveUp state must show Buka Panel Koreksi Terpisah trigger');
+  openPanelBtn.click();
 
+  const { iframeDoc } = rt.mountPortalIframe();
+  const input = iframeDoc.getElementById('fm-correct-input')!;
   rt.typeTextInto(input, 'un momento unico');
-  // Stray mutations & heartbeats while typing in gaveUp state must NOT destroy input!
   rt.triggerMutation();
   rt.triggerHeartbeats();
-  assert.equal(shadow.getElementById('pd-correct-input'), input);
-  assert.equal(shadow.activeElement, input);
   assert.equal(input.value, 'un momento unico');
 
-  shadow.getElementById('pd-correct-save')!.click();
+  iframeDoc.getElementById('fm-correct-save')!.click();
   assert.equal(rt.localStore.feedbackLogs[0].userCorrectAnswer, 'un momento unico');
   assert.ok(
     shadow.getElementById('pd-correction-slot')?.textContent.includes('Koreksi tersimpan: un momento unico')
   );
 });
 
-test('RUNTIME 9 (#510): After Dislike auto-focuses empty #pd-correct-input, advancing to next exercise IMMEDIATELY updates popup', async () => {
+test('RUNTIME 9 (#510): After Dislike, advancing to next exercise IMMEDIATELY updates main popup without freezing', async () => {
   const rt = createContentRuntime('/lesson');
   rt.doc.body.innerHTML = `
     <div id="root">
@@ -1476,58 +1548,17 @@ test('RUNTIME 9 (#510): After Dislike auto-focuses empty #pd-correct-input, adva
       <button id="duo-continue" data-test="continue-btn">Continue</button>
     </div>
   `;
-
   rt.bootExtension();
   const shadow = rt.getShadow();
-
-  // Click Dislike -> auto-focuses empty #pd-correct-input
   shadow.getElementById('pd-dislike')!.click();
-  const input = shadow.getElementById('pd-correct-input');
-  assert.ok(input && shadow.activeElement === input, 'Empty #pd-correct-input is focused after Dislike');
-  assert.equal(input.value, '');
-
-  // Resolve in-flight AI retry so session.reevaluating clears
   rt.pendingAiCalls.pop()?.resolve({
     ok: true,
     data: { primaryAnswer: 'un attimo unico', grammarNote: 'Alt.', source: 'Fallback AI' },
   });
   await new Promise((r) => setImmediate(r));
 
-  // User does NOT type into #pd-correct-input; instead Duolingo advances to Exercise 2!
-  rt.doc.body.innerHTML = `
-    <div id="root">
-      <div data-test="challenge challenge-translate">
-        <h1 data-test="challenge-header">Write this in Italian</h1>
-        <span data-test="hint-sentence" dir="ltr">She feels terrible.</span>
-        <textarea data-test="challenge-translate-input"></textarea>
-      </div>
-    </div>
-  `;
-  // Note: body.innerHTML replaced root & detached old shadow host in MockDocument, so test realistic SPA mutation on #root!
-  // Let's re-run with realistic React #root innerHTML replacement so #juniors-hints-shadow-host stays mounted on body!
-  const rt2 = createContentRuntime('/lesson');
-  rt2.doc.body.innerHTML = `
-    <div id="root">
-      <div data-test="challenge challenge-translate">
-        <h1 data-test="challenge-header">Write this in Italian</h1>
-        <span data-test="hint-sentence" dir="ltr">A unique moment</span>
-        <textarea data-test="challenge-translate-input"></textarea>
-      </div>
-      <button id="duo-continue" data-test="continue-btn">Continue</button>
-    </div>
-  `;
-  rt2.bootExtension();
-  const shadow2 = rt2.getShadow();
-  shadow2.getElementById('pd-dislike')!.click();
-  rt2.pendingAiCalls.pop()?.resolve({
-    ok: true,
-    data: { primaryAnswer: 'un attimo unico', grammarNote: 'Alt.', source: 'Fallback AI' },
-  });
-  await new Promise((r) => setImmediate(r));
-  assert.equal(shadow2.activeElement?.id, 'pd-correct-input');
-
-  // Simulate React updating #root to next exercise (without even clicking Continue — pure DOM transition!)
-  const rootEl = rt2.doc.getElementById('root')!;
+  // Simulate React updating #root to next exercise
+  const rootEl = rt.doc.getElementById('root')!;
   rootEl.innerHTML = `
     <div data-test="challenge challenge-translate">
       <h1 data-test="challenge-header">Write this in Italian</h1>
@@ -1535,17 +1566,16 @@ test('RUNTIME 9 (#510): After Dislike auto-focuses empty #pd-correct-input, adva
       <textarea data-test="challenge-translate-input"></textarea>
     </div>
   `;
-  rt2.triggerMutation(rootEl);
+  rt.triggerMutation(rootEl);
   await new Promise((r) => setImmediate(r));
 
   assert.ok(
-    shadow2.getElementById('pd-answer')?.textContent.toLowerCase().includes('terribile'),
-    `REGRESSION (#510): Popup stayed frozen on old exercise after moving to next challenge! Got: "${shadow2.getElementById('pd-answer')?.textContent}"`
+    shadow.getElementById('pd-answer')?.textContent.toLowerCase().includes('terribile'),
+    `REGRESSION (#510): Popup stayed frozen on old exercise after moving to next challenge! Got: "${shadow.getElementById('pd-answer')?.textContent}"`
   );
-  assert.equal(shadow2.activeElement, null, 'Empty old correction input must be blurred on exercise transition');
 });
 
-test('RUNTIME 10 (#525): Leaving /lesson to /learn IMMEDIATELY closes popup even when #pd-correct-input is focused', () => {
+test('RUNTIME 10 (#525): Leaving /lesson to /learn IMMEDIATELY closes main popup while isolated portal stays open to finish submitting', () => {
   const rt = createContentRuntime('/lesson');
   rt.doc.body.innerHTML = `
     <div id="root">
@@ -1560,9 +1590,9 @@ test('RUNTIME 10 (#525): Leaving /lesson to /learn IMMEDIATELY closes popup even
   rt.bootExtension();
   const shadow = rt.getShadow();
   shadow.getElementById('pd-open-correct')!.click();
-  const input = shadow.getElementById('pd-correct-input')!;
-  rt.typeTextInto(input, 'draft lama');
-  assert.equal(shadow.activeElement, input);
+  const { iframeDoc } = rt.mountPortalIframe();
+  const input = iframeDoc.getElementById('fm-correct-input')!;
+  rt.typeTextInto(input, 'un momento unico');
 
   // User navigates SPA-style from /lesson -> /learn (Duolingo Home, no challenge DOM)
   rt.windowObj.location.pathname = '/learn';
@@ -1570,13 +1600,22 @@ test('RUNTIME 10 (#525): Leaving /lesson to /learn IMMEDIATELY closes popup even
   const rootEl = rt.doc.getElementById('root')!;
   rootEl.innerHTML = `<main><h1>Section 5, Unit 2</h1><a href="/lesson">START</a></main>`;
 
-  // Heartbeat or mutation fires -> overlay MUST be completely removed!
+  // Heartbeat fires -> main overlay MUST be removed immediately while isolated portal stays open!
   rt.triggerHeartbeats();
   assert.equal(
     rt.doc.getElementById('juniors-hints-shadow-host'),
     null,
-    'REGRESSION (#525): Popup stayed stuck open after leaving /lesson to /learn!'
+    'REGRESSION (#525): Main popup stayed stuck open after leaving /lesson to /learn!'
   );
+  assert.ok(
+    rt.doc.getElementById('juniors-hints-feedback-portal'),
+    'Isolated feedback portal must stay open until user submits or closes'
+  );
+
+  // User finishes submitting frozen snapshot even after leaving /lesson!
+  iframeDoc.getElementById('fm-correct-save')!.click();
+  assert.equal(rt.localStore.feedbackLogs.length, 1);
+  assert.equal(rt.localStore.feedbackLogs[0].userCorrectAnswer, 'un momento unico');
 });
 
 test('RUNTIME 11 (#523): Dislike when Duolingo official answer is already visible skips AI retry completely', async () => {
@@ -1718,12 +1757,12 @@ test('RUNTIME 14 (#566, #569): Story card holds answered question & open Dislike
     'Active Story tap-word question must not be in standby'
   );
 
-  // User clicks Dislike -> opens #pd-correct-input
+  // User clicks Dislike -> shows #pd-open-correct-panel
   const dislikeBtn = shadow.getElementById('pd-dislike');
   assert.ok(dislikeBtn, 'Dislike button must be visible on active Story question');
   dislikeBtn.click();
-  const corrInput = shadow.getElementById('pd-correct-input');
-  assert.ok(corrInput, '#pd-correct-input must open on Dislike');
+  const openPanelBtn = shadow.getElementById('pd-open-correct-panel');
+  assert.ok(openPanelBtn, '#pd-open-correct-panel must appear on Dislike');
 
   // Now user taps "Nessuno" on Duolingo!
   // Duolingo disables all story tokens & enables Continue, while stories-element count STAYS 3!
@@ -1732,13 +1771,11 @@ test('RUNTIME 14 (#566, #569): Story card holds answered question & open Dislike
   for (const tok of tokens) tok.setAttribute('disabled', 'true');
   const contBtn = rt.doc.getElementById('duo-cont')!;
   contBtn.removeAttribute('disabled');
-  // User clicked outside shadow DOM onto Duolingo button -> blur correction input
-  corrInput.blur();
 
   rt.triggerMutation(rootEl);
   rt.triggerHeartbeats();
 
-  // CRITICAL (#566, #569): Card MUST STAY on the answered Story question with Dislike & #pd-correct-input intact!
+  // CRITICAL (#566, #569): Card MUST STAY on the answered Story question with Dislike & #pd-open-correct-panel intact!
   assert.equal(
     shadow.getElementById('pd-meta')?.textContent.includes('Mode Story · Siaga'),
     false,
@@ -1749,8 +1786,8 @@ test('RUNTIME 14 (#566, #569): Story card holds answered question & open Dislike
     'REGRESSION (#566): Dislike button vanished immediately after answering Story question!'
   );
   assert.ok(
-    shadow.getElementById('pd-correct-input'),
-    'REGRESSION (#569): Open correction input closed immediately when user tapped the answer on Duolingo!'
+    shadow.getElementById('pd-open-correct-panel'),
+    'REGRESSION (#569): Correction panel trigger vanished immediately when user tapped the answer on Duolingo!'
   );
 
   // Now user clicks Continue and Duolingo appends stories-element #4 (count 3 -> 4)!
@@ -1898,6 +1935,60 @@ test('RUNTIME 17 (#552): Word-bank capitalization prefers capitalized tile at se
     dictMatch.answer,
     'He said he had finished',
     `REGRESSION (#552): dictionary.js produced wrong capitalization "${dictMatch.answer}"`
+  );
+});
+
+test('RUNTIME 18 (#576, #590, #638): Word-bank synonym/article alignment & Story "Complete the next phrase" classification', () => {
+  // #576: "interpreter" rescues "performer" tile when prompt is "L'interprete canta molto bene."
+  const perfAligned = alignWordBankToTiles(
+    'The interpreter sings very well.',
+    ['little', 'night', 'sings', 'well', 'performer', 'at', 'The', 'very'],
+    "L'interprete canta molto bene."
+  );
+  assert.deepEqual(
+    perfAligned.wordOrder,
+    ['The', 'performer', 'sings', 'very', 'well'],
+    `REGRESSION (#576): Expected ["The","performer","sings","very","well"], got ${JSON.stringify(perfAligned.wordOrder)}`
+  );
+
+  // #590: Italian indefinite article "un'" rescues missing "a" tile ("a travel agency")
+  const agencyAligned = alignWordBankToTiles(
+    'travel agency',
+    ['a', 'February', 'travel', 'am', 'know', 'agency'],
+    "un'agenzia di viaggi"
+  );
+  assert.deepEqual(
+    agencyAligned.wordOrder,
+    ['a', 'travel', 'agency'],
+    `REGRESSION (#590): Expected ["a","travel","agency"], got ${JSON.stringify(agencyAligned.wordOrder)}`
+  );
+
+  // #638: Story "Complete the next phrase" with 5 distractor chips MUST NOT classify as word_bank (arrange)
+  const rt = createContentRuntime('/lesson');
+  rt.doc.body.innerHTML = `
+    <div id="root">
+      <div data-test="stories-element">
+        <span>Bea: We should plan a fun weekend!</span>
+      </div>
+      <div data-test="stories-element">
+        <span>Complete the next phrase</span>
+      </div>
+      <div class="outer-story-choices">
+        <button type="button" data-test="drive-challenge-tap-token">drive</button>
+        <button type="button" data-test="engine-challenge-tap-token">engine</button>
+        <button type="button" data-test="bake-challenge-tap-token">bake</button>
+        <button type="button" data-test="river-challenge-tap-token">river</button>
+        <button type="button" data-test="party-challenge-tap-token">party</button>
+      </div>
+      <button data-test="stories-player-continue" disabled>Continue</button>
+    </div>
+  `;
+  rt.bootExtension();
+  assert.ok(rt.pendingAiCalls.length >= 1, 'Story #638 question must request AI/fallback');
+  assert.notEqual(
+    rt.pendingAiCalls[0].payload.challengeType,
+    'word_bank',
+    'REGRESSION (#638): "Complete the next phrase" must NOT be classified as word_bank (Susun Kata)!'
   );
 });
 

@@ -28,7 +28,9 @@ test('classifyStoryInstruction: recognizes arrange_words, match_pairs, fill_blan
   assert.equal(classifyStoryInstruction('Tap the matching pairs').kind, 'match_pairs');
   assert.equal(classifyStoryInstruction('Abbina le coppie').kind, 'match_pairs');
   assert.equal(classifyStoryInstruction('Select the missing phrase').kind, 'fill_blank');
+  assert.equal(classifyStoryInstruction('Complete the next phrase').kind, 'fill_blank');
   assert.equal(classifyStoryInstruction('Completa la frase').kind, 'fill_blank');
+  assert.equal(classifyStoryInstruction('Completa la prossima frase').kind, 'fill_blank');
   assert.equal(classifyStoryInstruction('Why is Junior excited?').kind, 'comprehension');
 });
 
@@ -122,6 +124,17 @@ test('shouldTreatTokensAsArrange: detects unlabelled Italian Story word-arrange 
     false
   );
 
+  // Real log #638: Story "Complete the next phrase" with 5 distractor word chips must stay fill_blank, NOT arrange_words
+  assert.equal(
+    shouldTreatTokensAsArrange({
+      tokenTexts: ['drive', 'engine', 'bake', 'river', 'party'],
+      instruction: 'Complete the next phrase',
+      hasBlankTemplate: false,
+      isExplicitRadioGroup: false,
+    }),
+    false
+  );
+
   // Long comprehension sentences must NOT be classified as arrange
   assert.equal(
     shouldTreatTokensAsArrange({
@@ -206,17 +219,31 @@ test('generated extension scripts include Story Mode Option 1 contracts and pars
   const contentJs = byPath.get('content.js') || '';
   const popupJs = byPath.get('popup.js') || '';
   const optionsJs = byPath.get('options.js') || '';
+  const feedbackModalJs = byPath.get('feedback-modal.js') || '';
+  const feedbackModalHtml = byPath.get('feedback-modal.html') || '';
+  const feedbackModalCss = byPath.get('feedback-modal.css') || '';
+  const manifestJson = JSON.parse(byPath.get('manifest.json') || '{}');
 
-  // Syntax check all 5 scripts
+  // Syntax check all 6 scripts
   for (const [name, src] of [
     ['dictionary.js', dictJs],
     ['background.js', bgJs],
     ['content.js', contentJs],
     ['popup.js', popupJs],
     ['options.js', optionsJs],
+    ['feedback-modal.js', feedbackModalJs],
   ]) {
     assert.doesNotThrow(() => new Function(src), `${name} must parse as valid JavaScript`);
   }
+
+  // Isolated feedback-modal assets are exposed via web_accessible_resources
+  const war = manifestJson.web_accessible_resources?.[0]?.resources || [];
+  assert.ok(war.includes('feedback-modal.html'));
+  assert.ok(war.includes('feedback-modal.js'));
+  assert.ok(war.includes('feedback-modal.css'));
+  assert.ok(feedbackModalHtml.includes('id="fm-correct-input"'));
+  assert.ok(feedbackModalHtml.includes('id="fm-bug-input"'));
+  assert.ok(feedbackModalCss.includes('.fm-shell'));
 
   // dictionary.js exports Story helpers
   assert.ok(dictJs.includes('classifyStoryInstruction'));
@@ -226,7 +253,7 @@ test('generated extension scripts include Story Mode Option 1 contracts and pars
   // background.js forwards storySkeleton in summarizeDomSnapshotForUpload
   assert.ok(bgJs.includes('snap.storySkeleton'));
 
-  // content.js implements Option 1 contracts + sibling-widget Story detection + Bug Report modal
+  // content.js implements Option 1 contracts + sibling-widget Story detection + Isolated Feedback Portal
   assert.ok(contentJs.includes('function findActiveStoryScope(root)'));
   assert.ok(contentJs.includes('function captureStoryDiagnosticSkeleton(detected)'));
   assert.ok(contentJs.includes('function getStoryInteractiveChipButtons(container)'));
@@ -235,13 +262,19 @@ test('generated extension scripts include Story Mode Option 1 contracts and pars
   assert.ok(contentJs.includes("borderBottomStyle === 'solid'"));
   assert.ok(contentJs.includes('isTrailingActiveNode'));
   assert.ok(contentJs.includes('pd-open-bug-modal'));
-  assert.ok(contentJs.includes('pd-bug-note-input'));
+  assert.ok(contentJs.includes('juniors-hints-feedback-portal'));
+  assert.ok(contentJs.includes('function openFeedbackPortal(mode, data)'));
   assert.ok(contentJs.includes('handleBugReportSubmit'));
+  // Zero inline typing inputs inside Shadow DOM!
+  assert.equal(contentJs.includes('id="pd-correct-input"'), false);
+  assert.equal(contentJs.includes('id="pd-bug-note-input"'), false);
 
-  // dictionary.js includes v2.6.18 vocabulary gap fixes
+  // dictionary.js includes vocabulary gap fixes
   assert.ok(dictJs.includes('difetto'));
   assert.ok(dictJs.includes('raccolto'));
   assert.ok(dictJs.includes('uno stile realistico'));
   assert.ok(dictJs.includes('un momento unico'));
+  assert.ok(dictJs.includes("L'interprete canta molto bene."));
+  assert.ok(dictJs.includes("un'agenzia di viaggi"));
 });
 

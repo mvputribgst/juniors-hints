@@ -1507,6 +1507,29 @@ export function alignWordBankToTiles(
       }
     }
 
+    // 4.5. Curated high-confidence EN/IT word-bank synonym match (e.g. "interpreter"/"artist" -> tile "performer")
+    if (matchedIdx === -1) {
+      const WB_SYNONYMS: Record<string, string[]> = {
+        interpreter: ['performer', 'artist'],
+        artist: ['performer', 'interprete'],
+        performer: ['interpreter', 'artist', 'interprete'],
+        interprete: ['artista', 'performer'],
+        artista: ['interprete', 'performer'],
+        host: ['presenter'],
+        announcer: ['presenter'],
+        advertisement: ['ad', 'announcement'],
+        commercial: ['ad'],
+        tune: ['melody'],
+      };
+      const syns = WB_SYNONYMS[normTokenKey(tok)];
+      if (syns) {
+        for (const syn of syns) {
+          matchedIdx = findBestCaseTileIndex(syn, t);
+          if (matchedIdx !== -1) break;
+        }
+      }
+    }
+
     if (matchedIdx !== -1) {
       usedIndices.add(matchedIdx);
       slots.push({ tileIdx: matchedIdx, origToken: tok, inflectedAs });
@@ -1586,12 +1609,28 @@ export function alignWordBankToTiles(
   if (promptStartsWithItDefinite && slots.length > 0 && slots[0].tileIdx !== null) {
     const firstNorm = normTokenKey(cleanTiles[slots[0].tileIdx]);
     if (!['the', 'a', 'an', 'my', 'your', 'his', 'her', 'our', 'their', 'this', 'that', 'these', 'those'].includes(firstNorm)) {
-      const theIdx = cleanTiles.findIndex(
-        (tile, idx) => !usedIndices.has(idx) && normTokenKey(tile) === 'the'
-      );
+      const theIdx = findBestCaseTileIndex('the', 0);
       if (theIdx !== -1) {
         usedIndices.add(theIdx);
         slots.unshift({ tileIdx: theIdx, origToken: cleanTiles[theIdx] });
+      }
+    }
+  }
+
+  // Preserve indefinite article "a"/"an" when Italian sourcePrompt starts with un/una/un'/uno
+  // and candidate omitted it while "a"/"an" is an unused tile in wordBank (e.g. "un'agenzia di viaggi" -> "a travel agency")
+  const promptStartsWithItIndefinite = /^\s*(un'|un|una|uno)\b/i.test(sourcePrompt);
+  if (promptStartsWithItIndefinite && slots.length > 0 && slots[0].tileIdx !== null) {
+    const firstNorm = normTokenKey(cleanTiles[slots[0].tileIdx]);
+    if (!['the', 'a', 'an', 'one', 'my', 'your', 'his', 'her', 'our', 'their', 'this', 'that'].includes(firstNorm)) {
+      const preferredIndef = /^[aeiou]/i.test(firstNorm) ? ['an', 'a'] : ['a', 'an'];
+      for (const art of preferredIndef) {
+        const artIdx = findBestCaseTileIndex(art, 0);
+        if (artIdx !== -1) {
+          usedIndices.add(artIdx);
+          slots.unshift({ tileIdx: artIdx, origToken: cleanTiles[artIdx] });
+          break;
+        }
       }
     }
   }
