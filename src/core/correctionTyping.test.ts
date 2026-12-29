@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import vm from 'node:vm';
 import { getExtensionSourceFiles } from './extensionGenerator';
 import { sanitizeCompactLogRecord } from './logSyncPayload';
-import { extractMissingBlankParts } from './solverEngine';
+import { extractMissingBlankParts, alignWordBankToTiles } from './solverEngine';
 
 const EXTENSION_FILES = new Map(
   getExtensionSourceFiles('https://juniors-hints.test').map((f) => [f.path, f.content])
@@ -1676,5 +1678,228 @@ test('RUNTIME 13 (#518): fill_blank extracts ONLY missing span when optional pro
     'background.js must include fill_blank full-sentence safety net'
   );
 });
+
+test('RUNTIME 14 (#566, #569): Story card holds answered question & open Dislike correction box at same element count until Continue adds next element', async () => {
+  const rt = createContentRuntime('/lesson');
+  rt.doc.body.innerHTML = `
+    <div id="root">
+      <div data-test="stories-element"><span>Vikram: È una festa fantastica!</span></div>
+      <div data-test="stories-element"><span>Lin: Dove sono tutti?</span></div>
+      <div data-test="stories-element">
+        <span>Tocca la parola che significa "zero persone".</span>
+        <div>
+          <button type="button" data-test="stories-token">mezzo</button>
+          <button type="button" data-test="stories-token">Nessuno</button>
+          <button type="button" data-test="stories-token">cornetto</button>
+        </div>
+      </div>
+      <button id="duo-cont" data-test="stories-player-continue" disabled>Continue</button>
+    </div>
+  `;
+
+  rt.bootExtension();
+  const shadow = rt.getShadow();
+
+  // Resolve initial AI call for the active Story tap-word question
+  assert.ok(rt.pendingAiCalls.length >= 1, 'Active Story question must request AI/fallback');
+  rt.pendingAiCalls.pop()!.resolve({
+    ok: true,
+    data: {
+      primaryAnswer: 'zero people',
+      grammarNote: 'Terjemahan.',
+      source: 'Terjemahan Daring',
+    },
+  });
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(
+    shadow.getElementById('pd-meta')?.textContent.includes('Mode Story · Siaga'),
+    false,
+    'Active Story tap-word question must not be in standby'
+  );
+
+  // User clicks Dislike -> opens #pd-correct-input
+  const dislikeBtn = shadow.getElementById('pd-dislike');
+  assert.ok(dislikeBtn, 'Dislike button must be visible on active Story question');
+  dislikeBtn.click();
+  const corrInput = shadow.getElementById('pd-correct-input');
+  assert.ok(corrInput, '#pd-correct-input must open on Dislike');
+
+  // Now user taps "Nessuno" on Duolingo!
+  // Duolingo disables all story tokens & enables Continue, while stories-element count STAYS 3!
+  const rootEl = rt.doc.getElementById('root')!;
+  const tokens = rootEl.querySelectorAll('[data-test="stories-token"]');
+  for (const tok of tokens) tok.setAttribute('disabled', 'true');
+  const contBtn = rt.doc.getElementById('duo-cont')!;
+  contBtn.removeAttribute('disabled');
+  // User clicked outside shadow DOM onto Duolingo button -> blur correction input
+  corrInput.blur();
+
+  rt.triggerMutation(rootEl);
+  rt.triggerHeartbeats();
+
+  // CRITICAL (#566, #569): Card MUST STAY on the answered Story question with Dislike & #pd-correct-input intact!
+  assert.equal(
+    shadow.getElementById('pd-meta')?.textContent.includes('Mode Story · Siaga'),
+    false,
+    'REGRESSION (#566/#569): Answering Story question wiped active card back to Mode Story · Siaga before Continue!'
+  );
+  assert.ok(
+    shadow.getElementById('pd-dislike'),
+    'REGRESSION (#566): Dislike button vanished immediately after answering Story question!'
+  );
+  assert.ok(
+    shadow.getElementById('pd-correct-input'),
+    'REGRESSION (#569): Open correction input closed immediately when user tapped the answer on Duolingo!'
+  );
+
+  // Now user clicks Continue and Duolingo appends stories-element #4 (count 3 -> 4)!
+  const nextEl = rt.doc.createElement('div');
+  nextEl.setAttribute('data-test', 'stories-element');
+  nextEl.innerHTML = '<span>Lin: Davvero nessuno è venuto.</span>';
+  rootEl.appendChild(nextEl);
+  rt.triggerMutation(rootEl);
+
+  // Now it MUST cleanly release into Mode Story · Siaga for the new passive dialogue line!
+  assert.ok(
+    shadow.getElementById('pd-meta')?.textContent.includes('Mode Story · Siaga'),
+    `After Continue appends element #4, popup must transition cleanly to Mode Story · Siaga (got: "${shadow.getElementById('pd-meta')?.textContent}")`
+  );
+});
+
+test('RUNTIME 15 (#567): Story 4-word arrange ["Vik,", "la", "gente", "se ne va"] with empty drop-zone classifies as word_bank, NOT 1-word fill_blank', () => {
+  const rt = createContentRuntime('/lesson');
+  rt.doc.body.innerHTML = `
+    <div id="root">
+      <div data-test="stories-element">
+        <span>Vikram: Aspetta un secondo!</span>
+      </div>
+      <div data-test="stories-element">
+        <span>Lin:</span>
+        <span data-test="stories-blank">___</span>
+      </div>
+      <div class="story-arrange-bank">
+        <button type="button" data-test="vik-challenge-tap-token">Vik,</button>
+        <button type="button" data-test="la-challenge-tap-token">la</button>
+        <button type="button" data-test="gente-challenge-tap-token">gente</button>
+        <button type="button" data-test="se-ne-va-challenge-tap-token">se ne va</button>
+      </div>
+      <button data-test="stories-player-continue" disabled>Continue</button>
+    </div>
+  `;
+
+  rt.bootExtension();
+  const shadow = rt.getShadow();
+  const metaText = shadow.getElementById('pd-meta')?.textContent || '';
+
+  assert.ok(
+    metaText.includes('Susun Kata'),
+    `REGRESSION (#567): 4-word Story arrange with empty drop-zone must classify as Mode Story · Susun Kata (word_bank), got: "${metaText}"`
+  );
+  assert.ok(rt.pendingAiCalls.length >= 1, 'Story arrange challenge must send word_bank payload to AI');
+  const payload = rt.pendingAiCalls[0].payload;
+  assert.equal(payload.challengeType, 'word_bank', 'Payload challengeType must be word_bank, NOT fill_blank');
+  assert.deepEqual(Array.from(payload.wordBank), ['Vik,', 'la', 'gente', 'se ne va']);
+});
+
+test('RUNTIME 16 (#564, #568, #570): Story speaker avatars, 36-line full context, deduplicated inline choices, and storyEvidence-first schema', () => {
+  const rt = createContentRuntime('/lesson');
+  // Build 20 dialogue lines using avatar <img alt="Speaker"> (no data-test="speaker-name" text!)
+  // Line 1 has the decisive plot fact ("E ho anche assunto un pianista.") far earlier than the old 14-line cutoff!
+  const lines: string[] = [
+    `<div data-test="stories-element"><img alt="Vikram" src="/avatars/vikram.svg" /><span>E ho anche assunto un pianista per la festa!</span></div>`,
+  ];
+  for (let i = 2; i <= 19; i++) {
+    const speaker = i % 2 === 0 ? 'Lin' : 'Vikram';
+    lines.push(
+      `<div data-test="stories-element"><img alt="${speaker}" src="/avatars/${speaker.toLowerCase()}.svg" /><span>Dialogo numero ${i} della festa in casa.</span></div>`
+    );
+  }
+  // Element #20: inline tap-word choice with DUPLICATE "mezzo" button
+  lines.push(`
+    <div data-test="stories-element">
+      <span>Tocca la parola che significa "zero persone".</span>
+      <div>
+        <button type="button" data-test="stories-token">mezzo</button>
+        <button type="button" data-test="stories-token">Nessuno</button>
+        <button type="button" data-test="stories-token">mezzo</button>
+        <button type="button" data-test="stories-token">cornetto</button>
+      </div>
+    </div>
+  `);
+
+  rt.doc.body.innerHTML = `
+    <div id="root">
+      ${lines.join('\n')}
+      <button data-test="stories-player-continue" disabled>Continue</button>
+    </div>
+  `;
+
+  rt.bootExtension();
+  assert.ok(rt.pendingAiCalls.length >= 1, 'Story question must invoke AI with full context');
+  const payload = rt.pendingAiCalls[0].payload;
+
+  // 1. Full story context > 16 lines (keeps early plot line #1!)
+  assert.ok(
+    Array.isArray(payload.storyContext) && payload.storyContext.length >= 19,
+    `REGRESSION (#564/#570): storyContext truncated too early (got ${payload.storyContext?.length} lines, expected >= 19)`
+  );
+  assert.ok(
+    payload.storyContext[0].includes('Vikram:') && payload.storyContext[0].includes('assunto un pianista'),
+    `REGRESSION (#564): Early speaker/line from avatar alt missing in storyContext[0]: "${payload.storyContext[0]}"`
+  );
+  assert.ok(
+    payload.storyContext[1].startsWith('Lin:'),
+    `REGRESSION (#570): Speaker name from <img alt="Lin"> missing in storyContext[1]: "${payload.storyContext[1]}"`
+  );
+
+  // 2. Deduplicated inline choices (#568: ["mezzo", "Nessuno", "mezzo", "cornetto"] -> 3 unique)
+  assert.deepEqual(
+    Array.from(payload.choices),
+    ['mezzo', 'Nessuno', 'cornetto'],
+    'REGRESSION (#568): Duplicate Story inline choices were not deduplicated!'
+  );
+
+  // 3. Server /api/solve responseSchema must require storyEvidence BEFORE primaryAnswer
+  const serverSource = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  const storyEvidenceIdx = serverSource.indexOf('storyEvidence: {');
+  const primaryAnswerIdx = serverSource.indexOf('primaryAnswer: {', storyEvidenceIdx);
+  assert.ok(storyEvidenceIdx !== -1, 'server.ts must define storyEvidence in Story responseSchema');
+  assert.ok(
+    primaryAnswerIdx > storyEvidenceIdx,
+    'REGRESSION (#564/#570): storyEvidence MUST appear BEFORE primaryAnswer in Story responseSchema!'
+  );
+});
+
+test('RUNTIME 17 (#552): Word-bank capitalization prefers capitalized tile at sentence start and lowercase mid-sentence', () => {
+  const tiles = ['begin', 'children', 'he', 'tonight', 'finished', 'said', 'had', 'how disgusting', 'He'];
+
+  // 1. Core solverEngine alignWordBankToTiles
+  const aligned = alignWordBankToTiles('He said he had finished', tiles, 'Diceva che ha finito.');
+  assert.deepEqual(
+    aligned.wordOrder,
+    ['He', 'said', 'he', 'had', 'finished'],
+    `REGRESSION (#552): Expected ["He","said","he","had","finished"], got ${JSON.stringify(aligned.wordOrder)}`
+  );
+
+  // 2. Generated dictionary.js matchWordBankLocally
+  const ctx: Record<string, any> = { window: {} };
+  ctx.window = ctx;
+  vm.runInNewContext(DICT_JS, ctx);
+  const dictMatch = ctx.JuniorsHintsDict.matchWordBankLocally(
+    'Diceva che ha finito.',
+    'it-en',
+    tiles,
+    [],
+    [{ en: 'He said he had finished.', it: 'Diceva che ha finito.' }]
+  );
+  assert.ok(dictMatch, 'dictionary.js must match word-bank locally');
+  assert.equal(
+    dictMatch.answer,
+    'He said he had finished',
+    `REGRESSION (#552): dictionary.js produced wrong capitalization "${dictMatch.answer}"`
+  );
+});
+
 
 

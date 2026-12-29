@@ -1116,18 +1116,37 @@ function alignWordBankToTiles(candidateSentence, wordBank, sourcePrompt, reverse
   const usedIndices = new Set();
   const slots = [];
 
+  const findBestCaseTileIndex = (targetTok, tokenPos) => {
+    const matches = [];
+    for (let idx = 0; idx < cleanTiles.length; idx++) {
+      if (!usedIndices.has(idx) && looseEqual(cleanTiles[idx], targetTok)) {
+        matches.push(idx);
+      }
+    }
+    if (matches.length <= 1) return matches.length === 1 ? matches[0] : -1;
+    if (tokenPos === 0) {
+      const capIdx = matches.find((idx) => /^[A-ZÀ-ÖØ-Þ]/.test(cleanTiles[idx]));
+      if (capIdx !== undefined) return capIdx;
+    } else {
+      const exactIdx = matches.find((idx) => cleanTiles[idx].trim() === String(targetTok || '').trim());
+      if (exactIdx !== undefined) return exactIdx;
+      const expectsUpper = targetTok === 'I' || /^[A-ZÀ-ÖØ-Þ]/.test(String(targetTok || ''));
+      if (!expectsUpper) {
+        const lowerIdx = matches.find((idx) => /^[a-zà-öø-ÿ]/.test(cleanTiles[idx]));
+        if (lowerIdx !== undefined) return lowerIdx;
+      }
+    }
+    return matches[0];
+  };
+
   for (let t = 0; t < rawTokens.length; t++) {
     const tok = rawTokens[t];
-    let matchedIdx = cleanTiles.findIndex(
-      (tile, idx) => !usedIndices.has(idx) && looseEqual(tile, tok)
-    );
+    let matchedIdx = findBestCaseTileIndex(tok, t);
     let inflectedAs = null;
 
     if (matchedIdx === -1 && t + 1 < rawTokens.length) {
       const merged = tok + "'" + rawTokens[t + 1];
-      matchedIdx = cleanTiles.findIndex(
-        (tile, idx) => !usedIndices.has(idx) && looseEqual(tile, merged)
-      );
+      matchedIdx = findBestCaseTileIndex(merged, t);
       if (matchedIdx !== -1) {
         usedIndices.add(matchedIdx);
         slots.push({ tileIdx: matchedIdx, origToken: tok + ' ' + rawTokens[t + 1] });
@@ -1580,7 +1599,7 @@ async function queryPublicTranslationFallback(payload) {
       ? payload.wordBank.map((w) => String(w || '').trim()).filter(Boolean).slice(0, 24)
       : [];
     const cleanStoryContext = Array.isArray(payload.storyContext)
-      ? payload.storyContext.map((l) => String(l || '').trim().slice(0, 220)).filter(Boolean).slice(0, 16)
+      ? payload.storyContext.map((l) => String(l || '').trim().slice(0, 260)).filter(Boolean).slice(-36)
       : [];
     const blankTemplate =
       typeof payload.blankTemplate === 'string' && /___+/.test(payload.blankTemplate)
@@ -2004,6 +2023,47 @@ async function queryPublicTranslationFallback(payload) {
           }
         }
       }
+      // Jika pilihan & soal berbahasa SAMA (mis. Story "Seleziona l'opzione che significa 'zero persone'" -> ["mezzo", "Nessuno", "cornetto"]),
+      // terjemahkan tiap pilihan dengan arah yang SAMA seperti soal lalu cocokkan makna/sinonimnya!
+      if (!bestReverse) {
+        const sameLangChoiceLists = await Promise.all(
+          cleanChoices.slice(0, 6).map((choice) =>
+            fetchOnlineCandidates(choice, direction, controller.signal)
+          )
+        );
+        const expandSemanticTerms = (txt) => {
+          const norm = normalizeText(txt);
+          const out = new Set([norm]);
+          if (/\\b(zero people|no people|zero persons|no person|no one|nobody|none)\\b/.test(norm)) {
+            out.add('nobody');
+            out.add('no one');
+            out.add('zero people');
+          }
+          if (/\\b(music|melody|tune)\\b/.test(norm)) {
+            out.add('music');
+            out.add('melody');
+          }
+          return Array.from(out);
+        };
+        const expandedPromptTerms = new Set();
+        for (const fc of forwardCandidates.slice(0, 8)) {
+          for (const t of expandSemanticTerms(fc)) expandedPromptTerms.add(t);
+        }
+        for (let i = 0; i < sameLangChoiceLists.length; i++) {
+          if (isRejectedAnswer(cleanChoices[i], rejectedList)) continue;
+          const choiceTrans = sameLangChoiceLists[i] || [];
+          for (const ct of choiceTrans) {
+            for (const cTerm of expandSemanticTerms(ct)) {
+              for (const pTerm of expandedPromptTerms) {
+                const sc = scoreTranslationMatch(cTerm, pTerm);
+                if (sc >= 65 && (!bestReverse || sc > bestReverse.score)) {
+                  bestReverse = { index: i, text: cleanChoices[i], score: sc, rev: ct };
+                }
+              }
+            }
+          }
+        }
+      }
       // Jika pencocokan arti balik langsung belum tembus, bandingkan juga lewat stem/kognat terhadap kandidat forward
       if (!bestReverse) {
         for (let i = 0; i < cleanChoices.length; i++) {
@@ -2106,7 +2166,7 @@ async function queryGeminiServer(endpoint, payload) {
     ? payload.rightColumn.map(cleanChoiceText).filter(Boolean).slice(0, 10)
     : [];
   const cleanStoryContext = Array.isArray(payload.storyContext)
-    ? payload.storyContext.map((l) => String(l || '').trim().slice(0, 220)).filter(Boolean).slice(0, 16)
+    ? payload.storyContext.map((l) => String(l || '').trim().slice(0, 260)).filter(Boolean).slice(-36)
     : [];
   const cleanRejected = Array.isArray(payload.rejectedAnswers)
     ? payload.rejectedAnswers.map((r) => String(r || '').trim().slice(0, 220)).filter(Boolean).slice(0, 8)
@@ -3681,12 +3741,32 @@ window.JuniorsHintsDict = (() => {
       const pool = [...wordBank];
       const ordered = [];
       let allFound = true;
+      const pickPoolIndex = (targetTok, tokenPos) => {
+        const matches = [];
+        for (let i = 0; i < pool.length; i++) {
+          if (looseEqual(pool[i], targetTok)) matches.push(i);
+        }
+        if (matches.length <= 1) return matches.length === 1 ? matches[0] : -1;
+        if (tokenPos === 0) {
+          const capIdx = matches.find((i) => /^[A-ZÀ-ÖØ-Þ]/.test(pool[i]));
+          if (capIdx !== undefined) return capIdx;
+        } else {
+          const exactIdx = matches.find((i) => pool[i].trim() === String(targetTok || '').trim());
+          if (exactIdx !== undefined) return exactIdx;
+          const expectsUpper = targetTok === 'I' || /^[A-ZÀ-ÖØ-Þ]/.test(String(targetTok || ''));
+          if (!expectsUpper) {
+            const lowerIdx = matches.find((i) => /^[a-zà-öø-ÿ]/.test(pool[i]));
+            if (lowerIdx !== undefined) return lowerIdx;
+          }
+        }
+        return matches[0];
+      };
       for (let t = 0; t < tokens.length; t++) {
         const tok = tokens[t];
-        let idx = pool.findIndex((tile) => looseEqual(tile, tok));
+        let idx = pickPoolIndex(tok, t);
         if (idx === -1 && t + 1 < tokens.length) {
           const merged = tok + "'" + tokens[t + 1];
-          idx = pool.findIndex((tile) => looseEqual(tile, merged));
+          idx = pickPoolIndex(merged, t);
           if (idx !== -1) {
             ordered.push(pool[idx]);
             pool.splice(idx, 1);
@@ -4529,7 +4609,6 @@ window.JuniorsHintsDict = (() => {
 
   function shouldTreatTokensAsArrange(input) {
     if (!input || input.isExplicitRadioGroup) return false;
-    if (input.hasBlankTemplate) return false;
     const tokens = Array.isArray(input.tokenTexts)
       ? input.tokenTexts.map((t) => String(t || '').trim()).filter(Boolean)
       : [];
@@ -4541,17 +4620,26 @@ window.JuniorsHintsDict = (() => {
     if (cls.kind === 'arrange_words') return true;
     if (cls.kind === 'comprehension') return false;
 
+    const hasRealClozeTemplate =
+      Boolean(input.hasBlankTemplate) &&
+      (typeof input.blankFixedWordCount === 'number' ? input.blankFixedWordCount >= 2 : true);
+    if (hasRealClozeTemplate) return false;
+
     if (tokens.length < 3) return false;
     const wordCounts = tokens.map((t) => t.split(/\\s+/).filter(Boolean).length);
     const singleWordCount = wordCounts.filter((c) => c === 1).length;
+    const shortFragmentCount = wordCounts.filter((c) => c <= 2).length;
     const maxWords = Math.max(...wordCounts);
     const maxLen = Math.max(...tokens.map((t) => t.length));
     const sentenceLikeCount = tokens.filter(
       (t) => /[.!?]$/.test(t) && t.split(/\\s+/).length >= 3
     ).length;
     if (sentenceLikeCount >= 2) return false;
-    if (maxWords > 3 || maxLen > 24) return false;
-    return singleWordCount / tokens.length >= 0.6;
+    if (maxWords > 4 || maxLen > 28) return false;
+    return (
+      singleWordCount / tokens.length >= 0.6 ||
+      (singleWordCount / tokens.length >= 0.5 && shortFragmentCount / tokens.length >= 0.75)
+    );
   }
 
   function formatStoryDiagnosticSkeleton(blocks, meta) {
@@ -6911,7 +6999,33 @@ function buildContentJs(defaultApiEndpoint: string): string {
     if (!bodyText || bodyText.length < 2) return '';
 
     const speakerEl = el.querySelector('[data-test*="speaker-name"], [data-test*="character-name"]');
-    const speaker = speakerEl && speakerEl.textContent ? speakerEl.textContent.trim() : '';
+    let speaker = speakerEl && speakerEl.textContent ? speakerEl.textContent.trim() : '';
+    if (!speaker) {
+      const avatarNode = el.querySelector('img[alt], [aria-label], [data-character]');
+      const rawHint = avatarNode
+        ? String(
+            avatarNode.getAttribute('data-character') ||
+              avatarNode.getAttribute('alt') ||
+              avatarNode.getAttribute('aria-label') ||
+              ''
+          ).trim()
+        : '';
+      const charMatch = rawHint.match(
+        /\\b(vikram|lin|eddy|junior|bea|zari|lily|oscar|lucy|falstaff|vik|lucia|marco|sofia)\\b/i
+      );
+      if (charMatch && charMatch[1]) {
+        speaker = charMatch[1].charAt(0).toUpperCase() + charMatch[1].slice(1).toLowerCase();
+      } else {
+        const imgNode = el.querySelector('img[src]');
+        const srcStr = imgNode ? String(imgNode.getAttribute('src') || '') : '';
+        const srcMatch = srcStr.match(
+          /(?:^|[^a-z])(vikram|lin|eddy|junior|bea|zari|lily|oscar|lucy|falstaff)(?:[^a-z]|$)/i
+        );
+        if (srcMatch && srcMatch[1]) {
+          speaker = srcMatch[1].charAt(0).toUpperCase() + srcMatch[1].slice(1).toLowerCase();
+        }
+      }
+    }
     if (speaker && speaker.length <= 24 && !bodyText.toLowerCase().startsWith(speaker.toLowerCase())) {
       return speaker + ': ' + bodyText;
     }
@@ -7577,7 +7691,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
       }
     }
 
-    return lines.slice(-14);
+    return lines.slice(-36);
   }
 
   function getStoryTapTokenButtons(container) {
@@ -7789,6 +7903,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
       return {
         type: 'match_pairs',
         storySubtype: 'match_pairs',
+        storyElementCount: storyElements.length,
         typeLabel: 'Mode Story · Pasangkan Kata',
         promptText: 'Cocokkan pasangan kata Story',
         resolvedDirection,
@@ -7817,6 +7932,15 @@ function buildContentJs(defaultApiEndpoint: string): string {
     let activeStoryInputs = filterActiveTextInputs(activeEl);
     if (activeStoryInputs.length === 0) {
       activeStoryInputs = filterActiveTextInputs(root).filter((inp) => isTrailingActiveNode(inp));
+    }
+    // Jika blok aktif punya >= 3 chip kata (mis. susun kata 4 kepingan [Vik,] [la] [gente] [se ne va]) dan input hanya ada di luar blok aktif,
+    // jangan biarkan input di luar blok membajak soal susun kata menjadi isian 1 kata!
+    if (
+      activeStoryInputs.length > 0 &&
+      activeChipTokens.length >= 3 &&
+      activeStoryInputs.every((inp) => !activeEl.contains(inp))
+    ) {
+      activeStoryInputs = [];
     }
 
     if (activeStoryInputs.length > 0) {
@@ -7849,6 +7973,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
       return {
         type: 'fill_blank',
         storySubtype: 'fill_blank_input',
+        storyElementCount: storyElements.length,
         typeLabel:
           blankCount >= 2
             ? 'Mode Story · Lengkapi Kalimat (' + blankCount + ' Isian)'
@@ -7926,6 +8051,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
           return {
             type: 'multiple_choice',
             storySubtype: 'tap_word_meaning',
+            storyElementCount: storyElements.length,
             typeLabel: 'Mode Story · Pilih Kata',
             promptText: quoted,
             storyContext,
@@ -7946,6 +8072,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
         return {
           type: 'multiple_choice',
           storySubtype: 'tap_word_meaning',
+          storyElementCount: storyElements.length,
           typeLabel: 'Mode Story · Pilih Kata',
           promptText: quoted,
           storyContext,
@@ -7972,6 +8099,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
           return {
             type: 'story_mode',
             storySubtype: 'comprehension',
+            storyElementCount: storyElements.length,
             typeLabel: 'Mode Story · Pemahaman',
             promptText: questionText,
             storyContext,
@@ -7992,6 +8120,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
       return {
         type: 'story_mode',
         storySubtype: effectiveBlank ? 'fill_blank_choice' : 'comprehension',
+        storyElementCount: storyElements.length,
         typeLabel: effectiveBlank
           ? blankCount >= 2
             ? 'Mode Story · Lengkapi Kalimat (' + blankCount + ' Isian)'
@@ -8035,11 +8164,22 @@ function buildContentJs(defaultApiEndpoint: string): string {
           ? extractStoryQuestionText(tokenHostContainer)
           : '');
       const questionCls = window.JuniorsHintsDict.classifyStoryInstruction(questionText);
+      const dedupeChoices = (arr) => {
+        const seen = new Set();
+        const out = [];
+        for (const item of arr) {
+          const k = window.JuniorsHintsDict.normalize(item);
+          if (!k || seen.has(k)) continue;
+          seen.add(k);
+          out.push(item);
+        }
+        return out;
+      };
 
       // Sub-kasus 4a: "Tap the option that means ..." / "Seleziona l'opzione che significa ..."
       // JANGAN pernah menarik blankTemplate dari blok dialog sebelumnya!
       if (questionCls.kind === 'tap_word_meaning' && questionCls.quoted) {
-        const inlineChoices = activeChipTokens.map((b) => b.text).slice(0, 8);
+        const inlineChoices = dedupeChoices(activeChipTokens.map((b) => b.text)).slice(0, 8);
         const storyContext = extractStoryContextLines(root, activeEl, [activeEl, tokenHostContainer], questionText);
         const resolvedDirection = resolveEffectiveDirection({
           prompt: questionCls.quoted,
@@ -8057,6 +8197,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
           return {
             type: 'multiple_choice',
             storySubtype: 'inline_tap_word',
+            storyElementCount: storyElements.length,
             typeLabel: 'Mode Story · Pilih Kata',
             promptText: questionCls.quoted,
             storyContext,
@@ -8074,6 +8215,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
         return {
           type: 'multiple_choice',
           storySubtype: 'inline_tap_word',
+          storyElementCount: storyElements.length,
           typeLabel: 'Mode Story · Pilih Kata',
           promptText: questionCls.quoted,
           storyContext,
@@ -8110,6 +8252,17 @@ function buildContentJs(defaultApiEndpoint: string): string {
         }
       }
 
+      const blankFixedWordCount = blankTemplate
+        ? blankTemplate
+            .replace(/___+/g, ' ')
+            .replace(/^[^:]{1,24}:\\s*/, '')
+            .replace(/[^a-zA-ZÀ-ÿ0-9\\s]/g, ' ')
+            .trim()
+            .split(/\\s+/)
+            .filter(Boolean).length
+        : 0;
+      const hasRealClozeTemplate = Boolean(blankTemplate) && blankFixedWordCount >= 2;
+
       const storyContext = extractStoryContextLines(
         root,
         blankSourceEl || activeEl,
@@ -8117,38 +8270,41 @@ function buildContentJs(defaultApiEndpoint: string): string {
         questionText
       );
       const rawTokenTexts = activeChipTokens.map((b) => b.text);
+      const treatAsArrange = window.JuniorsHintsDict.shouldTreatTokensAsArrange({
+        instruction: questionText,
+        hasBlankTemplate: Boolean(blankTemplate),
+        blankFixedWordCount,
+        tokenTexts: rawTokenTexts,
+        hasQuotedWord: Boolean(questionCls.quoted),
+        isExplicitRadioGroup: false,
+      });
 
-      // Sub-kasus 4b: Lengkapi Kalimat dengan pilihan kata/token (atau instruksi eksplisit "Completa la prossima frase"!)
+      // Sub-kasus 4b: Lengkapi Kalimat dengan pilihan kata/token (HANYA jika benar-benar cloze dengan >= 2 kata tetap, bukan slot susun kalimat kosong!)
       if (
-        (blankTemplate || questionCls.kind === 'fill_blank') &&
+        (hasRealClozeTemplate || (questionCls.kind === 'fill_blank' && !treatAsArrange)) &&
         activeChipTokens.length <= 10 &&
-        !window.JuniorsHintsDict.shouldTreatTokensAsArrange({
-          instruction: questionText,
-          hasBlankTemplate: Boolean(blankTemplate),
-          tokenTexts: rawTokenTexts,
-          hasQuotedWord: Boolean(questionCls.quoted),
-          isExplicitRadioGroup: false,
-        })
+        !treatAsArrange
       ) {
-        const inlineChoices = rawTokenTexts.slice(0, 10);
-        const blankCount = blankTemplate ? window.JuniorsHintsDict.countTemplateBlanks(blankTemplate) : 1;
-        const promptForBlank = blankTemplate || questionText || 'Completa la frase';
+        const inlineChoices = dedupeChoices(rawTokenTexts).slice(0, 10);
+        const blankCount = hasRealClozeTemplate ? window.JuniorsHintsDict.countTemplateBlanks(blankTemplate) : 1;
+        const promptForBlank = (hasRealClozeTemplate ? blankTemplate : '') || questionText || 'Completa la frase';
         const resolvedDirection = resolveEffectiveDirection({
-          prompt: blankTemplate || storyContext.slice(-3).join(' ') || promptForBlank,
+          prompt: (hasRealClozeTemplate ? blankTemplate : '') || storyContext.slice(-3).join(' ') || promptForBlank,
           instruction: questionText,
           choices: inlineChoices,
         });
         return {
           type: 'story_mode',
           storySubtype: 'fill_blank_tokens',
+          storyElementCount: storyElements.length,
           typeLabel:
             blankCount >= 2
               ? 'Mode Story · Lengkapi Kalimat (' + blankCount + ' Isian)'
               : 'Mode Story · Lengkapi Kalimat',
           promptText: promptForBlank,
-          blankTemplate: blankTemplate || undefined,
+          blankTemplate: hasRealClozeTemplate ? blankTemplate : undefined,
           storyContext,
-          storyContextHint: blankTemplate ? 'Lengkapi: ' + blankTemplate : 'Soal: ' + promptForBlank,
+          storyContextHint: hasRealClozeTemplate ? 'Lengkapi: ' + blankTemplate : 'Soal: ' + promptForBlank,
           resolvedDirection,
           isTextInput: false,
           answer: '',
@@ -8163,22 +8319,17 @@ function buildContentJs(defaultApiEndpoint: string): string {
         };
       }
 
-      // Sub-kasus 4c: Susun Kata (Arrange / Put the words in order) — termasuk tanpa data-test tap-token!
+      // Sub-kasus 4c: Susun Kata (Arrange / Put the words in order) — termasuk tanpa data-test tap-token atau dengan slot kosong "___"!
       const isArrangeChallenge =
-        activeChipTokens.some((b) => b.explicitToken) ||
-        window.JuniorsHintsDict.shouldTreatTokensAsArrange({
-          instruction: questionText,
-          hasBlankTemplate: false,
-          tokenTexts: rawTokenTexts,
-          hasQuotedWord: Boolean(questionCls.quoted),
-          isExplicitRadioGroup: false,
-        });
+        treatAsArrange ||
+        activeChipTokens.some((b) => b.explicitToken);
 
       if (isArrangeChallenge) {
         const rawStoryWordBank = rawTokenTexts.slice(0, 24);
         const hasRealNonHeaderPrompt =
           Boolean(questionText) &&
           questionCls.kind !== 'arrange_words' &&
+          questionCls.kind !== 'fill_blank' &&
           questionText.length >= 4;
         const promptForArrange = hasRealNonHeaderPrompt
           ? questionText
@@ -8204,6 +8355,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
         return {
           type: 'word_bank',
           storySubtype: 'arrange_words',
+          storyElementCount: storyElements.length,
           typeLabel: 'Mode Story · Susun Kata',
           promptText: promptForArrange,
           storyContext,
@@ -8223,7 +8375,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
 
       // Sub-kasus 4d: Tombol pilihan inline lain saat tombol Lanjutkan sedang terkunci (menunggu jawaban)
       if (getStoryContinueState() === 'disabled') {
-        const inlineChoices = rawTokenTexts.slice(0, 8);
+        const inlineChoices = dedupeChoices(rawTokenTexts).slice(0, 8);
         const qTextFinal = questionText || 'Pilih jawaban yang tepat sesuai cerita';
         const resolvedDirection = resolveEffectiveDirection({
           prompt: qTextFinal,
@@ -8232,6 +8384,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
         return {
           type: 'story_mode',
           storySubtype: 'inline_choice',
+          storyElementCount: storyElements.length,
           typeLabel: 'Mode Story · Pilihan',
           promptText: qTextFinal,
           storyContext,
@@ -8265,6 +8418,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
     return {
       type: 'story_standby',
       storySubtype: 'standby',
+      storyElementCount: storyElements.length,
       typeLabel: 'Mode Story · Membaca Dialog',
       promptText: strippedLine || 'Mode Story aktif',
       originalLine: latestFullLine,
@@ -12476,6 +12630,19 @@ function buildContentJs(defaultApiEndpoint: string): string {
         return;
       }
       const peek = detectChallenge();
+      const shouldHoldAnsweredStory = Boolean(
+        state.lastRenderedData &&
+          ((state.lastRenderedData.storySubtype && state.lastRenderedData.type !== 'story_standby') ||
+            state.lastRenderedData.type === 'story_line') &&
+          peek &&
+          peek.type === 'story_standby' &&
+          typeof state.lastRenderedData.storyElementCount === 'number' &&
+          typeof peek.storyElementCount === 'number' &&
+          peek.storyElementCount <= state.lastRenderedData.storyElementCount
+      );
+      if (shouldHoldAnsweredStory) {
+        return;
+      }
       const prevKey = state.lastRenderedData ? makeFeedbackKey(state.lastRenderedData) : '';
       const nextKey = peek ? makeFeedbackKey(peek) : '';
       if (peek && prevKey && nextKey === prevKey) {
@@ -12511,6 +12678,20 @@ function buildContentJs(defaultApiEndpoint: string): string {
       return;
     }
     const detected = detectChallenge();
+    // Mode Story: saat pengguna baru saja menjawab soal interaktif (tombol Continue berubah aktif, jumlah blok cerita belum bertambah),
+    // TAHAN kartu soal beserta tombol Like/Dislike/Koreksi agar tidak mendadak kembali ke Mode Story · Siaga!
+    if (
+      state.lastRenderedData &&
+      ((state.lastRenderedData.storySubtype && state.lastRenderedData.type !== 'story_standby') ||
+        state.lastRenderedData.type === 'story_line') &&
+      detected &&
+      detected.type === 'story_standby' &&
+      typeof state.lastRenderedData.storyElementCount === 'number' &&
+      typeof detected.storyElementCount === 'number' &&
+      detected.storyElementCount <= state.lastRenderedData.storyElementCount
+    ) {
+      return;
+    }
     if (detected && detected.type === 'unsupported_course') {
       const unsupportedSig = JSON.stringify([
         'unsupported_course',

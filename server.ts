@@ -221,7 +221,7 @@ async function startServer() {
 
   // Compact text-only batch log uploads allow up to 128kb (still blocks heavy screenshots)
   app.use('/api/logs/upload', express.json({ limit: '128kb' }));
-  app.use(express.json({ limit: '16kb' }));
+  app.use(express.json({ limit: '32kb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -650,7 +650,7 @@ async function startServer() {
     const wordBank = sanitizeStringList(body?.wordBank, 24);
     const leftColumn = sanitizeStringList(body?.leftColumn, 12);
     const rightColumn = sanitizeStringList(body?.rightColumn, 12);
-    const storyContext = sanitizeStringList(body?.storyContext, 16, 220);
+    const storyContext = sanitizeStringList(body?.storyContext, 36, 260);
     const rejectedAnswers = sanitizeStringList(body?.rejectedAnswers, 8, 220);
     const retryAttempt =
       typeof body?.retryAttempt === 'number' && Number.isFinite(body.retryAttempt)
@@ -684,7 +684,7 @@ async function startServer() {
             wordBank ?? [],
             leftColumn ?? [],
             rightColumn ?? [],
-            storyContext?.slice(-6) ?? [],
+            storyContext?.slice(-12) ?? [],
             blankTemplate ?? '',
           ])
         : '';
@@ -697,14 +697,21 @@ async function startServer() {
       }
     }
 
-    const userMessageLines = [
-      `Course direction: ${sourceLang} to ${targetLang}`,
-      `Duolingo challenge type: ${challengeType}`,
-      `Prompt: "${prompt}"`,
-    ];
+    const isStoryComprehensionOrQuiz =
+      Boolean(storyContext?.length) && challengeType !== 'story_line';
+    const userMessageLines = isStoryComprehensionOrQuiz
+      ? [
+          `Duolingo challenge type: ${challengeType} (Story Mode — read the full transcript carefully before answering)`,
+          `Prompt / Question: "${prompt}"`,
+        ]
+      : [
+          `Course direction: ${sourceLang} to ${targetLang}`,
+          `Duolingo challenge type: ${challengeType}`,
+          `Prompt: "${prompt}"`,
+        ];
     if (storyContext?.length) {
       userMessageLines.push(
-        `Preceding Duolingo Story dialogue (in chronological order):\n${storyContext.map((line, i) => `${i + 1}. ${line}`).join('\n')}`
+        `Full Duolingo Story transcript so far (in exact chronological order, line 1 to latest):\n${storyContext.map((line, i) => `${i + 1}. ${line}`).join('\n')}`
       );
       if (challengeType === 'story_line') {
         userMessageLines.push(
@@ -712,7 +719,10 @@ async function startServer() {
         );
       } else {
         userMessageLines.push(
-          'MANDATORY: This is a Duolingo Story Mode question. Base your answer strictly on the preceding story dialogue above (whether it is a comprehension question, fill-in-the-blank dialogue completion, Yes/No true-false check, inline tap-the-word question, or word-order prompt).'
+          'MANDATORY STORY MODE ANALYSIS: Read ALL lines chronologically and track WHO is speaking on each turn (dialogue turns alternate between characters even if a speaker label is omitted).',
+          'STEP 1 (storyEvidence): First quote the exact decisive line from the transcript above that proves the factual answer (or state the exact synonym/meaning relationship if this is a "Select the option that means ..." question).',
+          'STEP 2 (Anti-Trap Check): Do NOT fall for keyword-matching distractors! Verify WHO said what (e.g. "Secondo Lin..." requires checking what LIN observed, not what another character said earlier) and verify facts (e.g. "ho assunto un pianista" means a hired/paid musician, NOT the cafe owner himself).',
+          'STEP 3: Only after verifying against the transcript, output the exact winning choice in primaryAnswer and its 0-based choiceIndex.'
         );
       }
     }
@@ -739,7 +749,9 @@ async function startServer() {
     } else if (choices?.length) {
       userMessageLines.push(
         `Choices (0-indexed): ${JSON.stringify(choices)}`,
-        'MANDATORY: You MUST choose the single best answer exclusively from the Choices array above (even if another synonym exists). Copy the chosen option verbatim into primaryAnswer and set choiceIndex to its exact 0-based index.'
+        isStoryComprehensionOrQuiz
+          ? 'MANDATORY: You MUST choose the single factually correct option exclusively from the Choices array above. If Prompt and Choices are in the SAME language, this is EITHER a reading-comprehension sentence completion (complete the statement truthfully based on the Story transcript) OR a same-language synonym/definition match (e.g. "zero persone" -> "Nessuno", "musica" -> "melodia"). Do NOT translate into the other language. Copy the chosen option verbatim into primaryAnswer and set choiceIndex to its exact 0-based index.'
+          : 'MANDATORY: You MUST choose the single best answer exclusively from the Choices array above (even if another synonym exists). Copy the chosen option verbatim into primaryAnswer and set choiceIndex to its exact 0-based index.'
       );
     }
     if (wordBank?.length && blankTemplate && !choices?.length) {
@@ -797,6 +809,15 @@ async function startServer() {
     const responseSchema = {
       type: Type.OBJECT,
       properties: {
+        ...(isStoryComprehensionOrQuiz
+          ? {
+              storyEvidence: {
+                type: Type.STRING,
+                description:
+                  'Quote the exact decisive line from the Story transcript (and who said it) or explain the exact synonym match BEFORE selecting primaryAnswer.',
+              },
+            }
+          : {}),
         primaryAnswer: {
           type: Type.STRING,
           description:
@@ -809,7 +830,7 @@ async function startServer() {
         },
         grammarNote: {
           type: Type.STRING,
-          description: 'Concise 1-2 sentence grammar note in Indonesian.',
+          description: 'Concise 1-2 sentence explanation or grammar note in Indonesian.',
         },
         choiceIndex: {
           type: Type.INTEGER,
@@ -842,7 +863,9 @@ async function startServer() {
           description: 'Exact 1-to-1 pairs from leftColumn and rightColumn when match_pairs is provided.',
         },
       },
-      required: ['primaryAnswer', 'alternatives', 'grammarNote'],
+      required: isStoryComprehensionOrQuiz
+        ? ['storyEvidence', 'primaryAnswer', 'alternatives', 'grammarNote']
+        : ['primaryAnswer', 'alternatives', 'grammarNote'],
     };
 
     try {

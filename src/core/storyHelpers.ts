@@ -18,6 +18,7 @@ export interface StoryInstructionClassification {
 export interface StoryArrangeCheckInput {
   instruction?: string;
   hasBlankTemplate?: boolean;
+  blankFixedWordCount?: number;
   tokenTexts: string[];
   hasQuotedWord?: boolean;
   isExplicitRadioGroup?: boolean;
@@ -115,7 +116,6 @@ export function classifyStoryInstruction(instructionText: string): StoryInstruct
  */
 export function shouldTreatTokensAsArrange(input: StoryArrangeCheckInput): boolean {
   if (!input || input.isExplicitRadioGroup) return false;
-  if (input.hasBlankTemplate) return false;
 
   const tokens = Array.isArray(input.tokenTexts)
     ? input.tokenTexts.map((t) => String(t || '').trim()).filter(Boolean)
@@ -128,23 +128,35 @@ export function shouldTreatTokensAsArrange(input: StoryArrangeCheckInput): boole
   if (cls.kind === 'arrange_words') return true;
   if (cls.kind === 'comprehension') return false;
 
-  // Heuristic for unlabelled Story arrange trays (e.g., ["pagine", "Sono", "solo", "quaranta"]):
-  // - At least 3 tokens (arrange sentences have >= 3 word chips; binary Yes/No has 2)
-  // - Majority of tokens are single words (or short 1-2 word fragments), never full multi-word sentences
-  // - Not all tokens end with sentence-final punctuation (comprehension options usually do)
+  // Only treat blankTemplate as a real fill-in-the-blank cloze when there are >= 2 fixed words around the blank.
+  // A standalone drop-zone ("___" or "Vikram: ___") with 0-1 fixed words is a sentence-arrange slot!
+  const hasRealClozeTemplate =
+    Boolean(input.hasBlankTemplate) &&
+    (typeof input.blankFixedWordCount === 'number' ? input.blankFixedWordCount >= 2 : true);
+  if (hasRealClozeTemplate) return false;
+
+  // Heuristic for unlabelled Story arrange trays (e.g., ["pagine", "Sono", "solo", "quaranta"]
+  // or ["Vik,", "la", "gente", "se ne va"]):
+  // - At least 3 tokens (arrange sentences have >= 3 word/phrase chips; binary Yes/No has 2)
+  // - Majority of tokens are 1-2 word fragments (never full multi-word sentence choices)
+  // - Not all tokens end with sentence-final punctuation
   if (tokens.length < 3) return false;
 
   const wordCounts = tokens.map((t) => t.split(/\s+/).filter(Boolean).length);
   const singleWordCount = wordCounts.filter((c) => c === 1).length;
+  const shortFragmentCount = wordCounts.filter((c) => c <= 2).length;
   const maxWords = Math.max(...wordCounts);
   const maxLen = Math.max(...tokens.map((t) => t.length));
   const sentenceLikeCount = tokens.filter((t) => /[.!?]$/.test(t) && t.split(/\s+/).length >= 3).length;
 
   if (sentenceLikeCount >= 2) return false;
-  if (maxWords > 3 || maxLen > 24) return false;
+  if (maxWords > 4 || maxLen > 28) return false;
 
-  // At least 60% single-word tokens and no full-sentence choices -> word-order arrange tray!
-  return singleWordCount / tokens.length >= 0.6;
+  // At least 60% single-word tokens OR (at least 50% single-word AND 75%+ short 1-2 word fragments) -> arrange tray!
+  return (
+    singleWordCount / tokens.length >= 0.6 ||
+    (singleWordCount / tokens.length >= 0.5 && shortFragmentCount / tokens.length >= 0.75)
+  );
 }
 
 /**

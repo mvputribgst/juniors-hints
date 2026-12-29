@@ -88,6 +88,40 @@ test('shouldTreatTokensAsArrange: detects unlabelled Italian Story word-arrange 
     false
   );
 
+  // Real log #567: 4-word Story arrange with standalone empty drop-zone ("___" / "Lin: ___", blankFixedWordCount < 2)
+  assert.equal(
+    shouldTreatTokensAsArrange({
+      tokenTexts: ['Vik,', 'la', 'gente', 'se ne va'],
+      instruction: 'Metti le parole nell\'ordine giusto',
+      hasBlankTemplate: true,
+      blankFixedWordCount: 0,
+      isExplicitRadioGroup: false,
+    }),
+    true
+  );
+  assert.equal(
+    shouldTreatTokensAsArrange({
+      tokenTexts: ['Vik,', 'la', 'gente', 'se ne va'],
+      instruction: '',
+      hasBlankTemplate: true,
+      blankFixedWordCount: 1,
+      isExplicitRadioGroup: false,
+    }),
+    true
+  );
+
+  // Real cloze with >= 2 fixed words must still stay false (fill_blank)
+  assert.equal(
+    shouldTreatTokensAsArrange({
+      tokenTexts: ['un', 'una', 'il', 'lo'],
+      instruction: 'Completa la frase',
+      hasBlankTemplate: true,
+      blankFixedWordCount: 4,
+      isExplicitRadioGroup: false,
+    }),
+    false
+  );
+
   // Long comprehension sentences must NOT be classified as arrange
   assert.equal(
     shouldTreatTokensAsArrange({

@@ -1440,20 +1440,40 @@ export function alignWordBankToTiles(
   const usedIndices = new Set<number>();
   const slots: Array<{ tileIdx: number | null; origToken: string; inflectedAs?: 'ing' | 'ed' | 's' }> = [];
 
+  const findBestCaseTileIndex = (targetTok: string, tokenPos: number): number => {
+    const matches: number[] = [];
+    for (let idx = 0; idx < cleanTiles.length; idx++) {
+      if (!usedIndices.has(idx) && isLooseMatch(cleanTiles[idx], targetTok)) {
+        matches.push(idx);
+      }
+    }
+    if (matches.length <= 1) return matches.length === 1 ? matches[0] : -1;
+    // 1. Prefer exact case match when available (unless start-of-sentence needs capitalization and target was lowercase)
+    if (tokenPos === 0) {
+      const capIdx = matches.find((idx) => /^[A-ZÀ-ÖØ-Þ]/.test(cleanTiles[idx]));
+      if (capIdx !== undefined) return capIdx;
+    } else {
+      const exactIdx = matches.find((idx) => cleanTiles[idx].trim() === targetTok.trim());
+      if (exactIdx !== undefined) return exactIdx;
+      const expectsUpper = targetTok === 'I' || /^[A-ZÀ-ÖØ-Þ]/.test(targetTok);
+      if (!expectsUpper) {
+        const lowerIdx = matches.find((idx) => /^[a-zà-öø-ÿ]/.test(cleanTiles[idx]));
+        if (lowerIdx !== undefined) return lowerIdx;
+      }
+    }
+    return matches[0];
+  };
+
   for (let t = 0; t < rawTokens.length; t++) {
     const tok = rawTokens[t];
-    // 1. Direct tile match
-    let matchedIdx = cleanTiles.findIndex(
-      (tile, idx) => !usedIndices.has(idx) && isLooseMatch(tile, tok)
-    );
+    // 1. Direct tile match (capitalization-aware)
+    let matchedIdx = findBestCaseTileIndex(tok, t);
     let inflectedAs: 'ing' | 'ed' | 's' | undefined;
 
     // 2. Merged elision tile (e.g. "Una" + "idea" or "Un" + "idea" -> tile "Un'idea")
     if (matchedIdx === -1 && t + 1 < rawTokens.length) {
       const merged = `${tok}'${rawTokens[t + 1]}`;
-      matchedIdx = cleanTiles.findIndex(
-        (tile, idx) => !usedIndices.has(idx) && isLooseMatch(tile, merged)
-      );
+      matchedIdx = findBestCaseTileIndex(merged, t);
       if (matchedIdx !== -1) {
         usedIndices.add(matchedIdx);
         slots.push({ tileIdx: matchedIdx, origToken: `${tok} ${rawTokens[t + 1]}` });
