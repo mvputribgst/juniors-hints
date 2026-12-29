@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { getExtensionSourceFiles } from './extensionGenerator';
 import { sanitizeCompactLogRecord } from './logSyncPayload';
+import { extractMissingBlankParts } from './solverEngine';
 
 const EXTENSION_FILES = new Map(
   getExtensionSourceFiles('https://juniors-hints.test').map((f) => [f.path, f.content])
@@ -164,6 +165,19 @@ class MockNode {
 
   remove() {
     if (this.parentNode) this.parentNode.removeChild(this);
+  }
+
+  insertAdjacentElement(position: string, el: MockElement): MockElement {
+    if (position === 'afterend' && this.parentNode) {
+      const idx = this.parentNode.childNodes.indexOf(this);
+      if (idx !== -1) {
+        if (el.parentNode) el.parentNode.removeChild(el);
+        el.parentNode = this.parentNode;
+        el.ownerDocument = this.ownerDocument;
+        this.parentNode.childNodes.splice(idx + 1, 0, el);
+      }
+    }
+    return el;
   }
 
   contains(other: MockNode | null): boolean {
@@ -428,7 +442,12 @@ function parseHtmlInto(container: MockNode, html: string, doc: MockDocument) {
     const parent = stack[stack.length - 1];
     if (m[3] !== undefined) {
       const txt = m[3];
-      if (txt) parent.appendChild(new MockTextNode(txt, doc));
+      if (txt) {
+        parent.appendChild(new MockTextNode(txt, doc));
+        if (parent instanceof MockElement && parent.tagName === 'TEXTAREA') {
+          parent.value += txt;
+        }
+      }
       continue;
     }
     const raw = m[0];
@@ -1442,4 +1461,220 @@ test('RUNTIME 8: 3x Dislike (gaveUp) mounts focused correction box, survives str
     shadow.getElementById('pd-correction-slot')?.textContent.includes('Koreksi tersimpan: un momento unico')
   );
 });
+
+test('RUNTIME 9 (#510): After Dislike auto-focuses empty #pd-correct-input, advancing to next exercise IMMEDIATELY updates popup', async () => {
+  const rt = createContentRuntime('/lesson');
+  rt.doc.body.innerHTML = `
+    <div id="root">
+      <div data-test="challenge challenge-translate">
+        <h1 data-test="challenge-header">Write this in Italian</h1>
+        <span data-test="hint-sentence" dir="ltr">A unique moment</span>
+        <textarea data-test="challenge-translate-input"></textarea>
+      </div>
+      <button id="duo-continue" data-test="continue-btn">Continue</button>
+    </div>
+  `;
+
+  rt.bootExtension();
+  const shadow = rt.getShadow();
+
+  // Click Dislike -> auto-focuses empty #pd-correct-input
+  shadow.getElementById('pd-dislike')!.click();
+  const input = shadow.getElementById('pd-correct-input');
+  assert.ok(input && shadow.activeElement === input, 'Empty #pd-correct-input is focused after Dislike');
+  assert.equal(input.value, '');
+
+  // Resolve in-flight AI retry so session.reevaluating clears
+  rt.pendingAiCalls.pop()?.resolve({
+    ok: true,
+    data: { primaryAnswer: 'un attimo unico', grammarNote: 'Alt.', source: 'Fallback AI' },
+  });
+  await new Promise((r) => setImmediate(r));
+
+  // User does NOT type into #pd-correct-input; instead Duolingo advances to Exercise 2!
+  rt.doc.body.innerHTML = `
+    <div id="root">
+      <div data-test="challenge challenge-translate">
+        <h1 data-test="challenge-header">Write this in Italian</h1>
+        <span data-test="hint-sentence" dir="ltr">She feels terrible.</span>
+        <textarea data-test="challenge-translate-input"></textarea>
+      </div>
+    </div>
+  `;
+  // Note: body.innerHTML replaced root & detached old shadow host in MockDocument, so test realistic SPA mutation on #root!
+  // Let's re-run with realistic React #root innerHTML replacement so #juniors-hints-shadow-host stays mounted on body!
+  const rt2 = createContentRuntime('/lesson');
+  rt2.doc.body.innerHTML = `
+    <div id="root">
+      <div data-test="challenge challenge-translate">
+        <h1 data-test="challenge-header">Write this in Italian</h1>
+        <span data-test="hint-sentence" dir="ltr">A unique moment</span>
+        <textarea data-test="challenge-translate-input"></textarea>
+      </div>
+      <button id="duo-continue" data-test="continue-btn">Continue</button>
+    </div>
+  `;
+  rt2.bootExtension();
+  const shadow2 = rt2.getShadow();
+  shadow2.getElementById('pd-dislike')!.click();
+  rt2.pendingAiCalls.pop()?.resolve({
+    ok: true,
+    data: { primaryAnswer: 'un attimo unico', grammarNote: 'Alt.', source: 'Fallback AI' },
+  });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(shadow2.activeElement?.id, 'pd-correct-input');
+
+  // Simulate React updating #root to next exercise (without even clicking Continue — pure DOM transition!)
+  const rootEl = rt2.doc.getElementById('root')!;
+  rootEl.innerHTML = `
+    <div data-test="challenge challenge-translate">
+      <h1 data-test="challenge-header">Write this in Italian</h1>
+      <span data-test="hint-sentence" dir="ltr">She feels terrible.</span>
+      <textarea data-test="challenge-translate-input"></textarea>
+    </div>
+  `;
+  rt2.triggerMutation(rootEl);
+  await new Promise((r) => setImmediate(r));
+
+  assert.ok(
+    shadow2.getElementById('pd-answer')?.textContent.toLowerCase().includes('terribile'),
+    `REGRESSION (#510): Popup stayed frozen on old exercise after moving to next challenge! Got: "${shadow2.getElementById('pd-answer')?.textContent}"`
+  );
+  assert.equal(shadow2.activeElement, null, 'Empty old correction input must be blurred on exercise transition');
+});
+
+test('RUNTIME 10 (#525): Leaving /lesson to /learn IMMEDIATELY closes popup even when #pd-correct-input is focused', () => {
+  const rt = createContentRuntime('/lesson');
+  rt.doc.body.innerHTML = `
+    <div id="root">
+      <div data-test="challenge challenge-translate">
+        <h1 data-test="challenge-header">Write this in Italian</h1>
+        <span data-test="hint-sentence" dir="ltr">A unique moment</span>
+        <textarea data-test="challenge-translate-input"></textarea>
+      </div>
+    </div>
+  `;
+
+  rt.bootExtension();
+  const shadow = rt.getShadow();
+  shadow.getElementById('pd-open-correct')!.click();
+  const input = shadow.getElementById('pd-correct-input')!;
+  rt.typeTextInto(input, 'draft lama');
+  assert.equal(shadow.activeElement, input);
+
+  // User navigates SPA-style from /lesson -> /learn (Duolingo Home, no challenge DOM)
+  rt.windowObj.location.pathname = '/learn';
+  rt.windowObj.location.href = 'https://www.duolingo.com/learn';
+  const rootEl = rt.doc.getElementById('root')!;
+  rootEl.innerHTML = `<main><h1>Section 5, Unit 2</h1><a href="/lesson">START</a></main>`;
+
+  // Heartbeat or mutation fires -> overlay MUST be completely removed!
+  rt.triggerHeartbeats();
+  assert.equal(
+    rt.doc.getElementById('juniors-hints-shadow-host'),
+    null,
+    'REGRESSION (#525): Popup stayed stuck open after leaving /lesson to /learn!'
+  );
+});
+
+test('RUNTIME 11 (#523): Dislike when Duolingo official answer is already visible skips AI retry completely', async () => {
+  const rt = createContentRuntime('/lesson');
+  rt.doc.body.innerHTML = `
+    <div id="root">
+      <div data-test="challenge challenge-translate">
+        <h1 data-test="challenge-header">Write this in Italian</h1>
+        <span data-test="hint-sentence" dir="ltr">A unique moment</span>
+        <textarea data-test="challenge-translate-input">un momento speciale</textarea>
+      </div>
+    </div>
+  `;
+
+  rt.bootExtension();
+  const shadow = rt.getShadow();
+
+  // Duolingo Check banner appears with official correct solution
+  const rootEl = rt.doc.getElementById('root')!;
+  const banner = rt.doc.createElement('div');
+  banner.setAttribute('data-test', 'blame blame-incorrect');
+  banner.innerHTML = `<h2>Correct solution:</h2><span>Un momento unico.</span>`;
+  rootEl.appendChild(banner);
+  rt.triggerMutation(rootEl);
+
+  const aiCallsBefore = rt.pendingAiCalls.length;
+  shadow.getElementById('pd-dislike')!.click();
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(
+    rt.pendingAiCalls.length,
+    aiCallsBefore,
+    'REGRESSION (#523): Clicking Dislike after official solution appeared must NOT fire AI retry!'
+  );
+  assert.ok(
+    shadow.querySelector('#pd-feedback .feedback-label')?.textContent.includes('evaluasi ulang AI dilewati'),
+    'Feedback label must confirm AI retry was skipped because official answer is already available'
+  );
+  assert.ok(
+    shadow.getElementById('pd-context')?.textContent.includes('Solusi resmi Duolingo: Un momento unico.'),
+    'Official Duolingo solution must remain visible in popup'
+  );
+});
+
+test('RUNTIME 12 (#515): Duolingo blame-correct banner visibly renders Solusi resmi Duolingo in popup', () => {
+  const rt = createContentRuntime('/lesson');
+  rt.doc.body.innerHTML = `
+    <div id="root">
+      <div data-test="challenge challenge-translate">
+        <h1 data-test="challenge-header">Write this in Italian</h1>
+        <span data-test="hint-sentence" dir="ltr">A unique moment</span>
+        <textarea data-test="challenge-translate-input">Un momento unico.</textarea>
+      </div>
+    </div>
+  `;
+
+  rt.bootExtension();
+  const shadow = rt.getShadow();
+
+  // Duolingo Check banner appears with blame-correct
+  const rootEl = rt.doc.getElementById('root')!;
+  const banner = rt.doc.createElement('div');
+  banner.setAttribute('data-test', 'blame blame-correct');
+  banner.innerHTML = `<h2>Nice job!</h2><span>Another correct solution: Un attimo unico.</span>`;
+  rootEl.appendChild(banner);
+  rt.triggerMutation(rootEl);
+
+  const ctxText = shadow.getElementById('pd-context')?.textContent || '';
+  assert.ok(
+    ctxText.includes('Solusi resmi Duolingo:'),
+    `REGRESSION (#515): Official Duolingo answer must visibly display in #pd-context on blame-correct! Got: "${ctxText}"`
+  );
+});
+
+test('RUNTIME 13 (#518): fill_blank extracts ONLY missing span when optional pronoun/possessive differs & never leaks full sentence', () => {
+  // 1. Direct solverEngine check on real production case #518
+  const res = extractMissingBlankParts(
+    'Uso la sedia come meglio posso.',
+    'Io uso la mia sedia ___ che posso.'
+  );
+  assert.ok(res, 'Strategy 1.5 must extract missing span when optional Io/mia/che differ');
+  assert.equal(res.copyText, 'come meglio');
+  assert.deepEqual(res.missingParts, ['come meglio']);
+
+  // 2. Generated dictionary.js runtime check
+  const ctx: Record<string, any> = { window: {} };
+  ctx.window = ctx;
+  vm.runInNewContext(DICT_JS, ctx);
+  const dictRes = ctx.JuniorsHintsDict.extractMissingBlankParts(
+    'Uso la sedia come meglio posso.',
+    'Io uso la mia sedia ___ che posso.'
+  );
+  assert.ok(dictRes, 'dictionary.js extractMissingBlankParts must extract missing span');
+  assert.equal(dictRes.copyText, 'come meglio');
+
+  // 3. Static safety guard: background.js queryPublicTranslationFallback must never leak full sentence for fill_blank
+  assert.ok(
+    BG_JS.includes('Pengaman wajib fill_blank: JANGAN PERNAH mengembalikan kalimat utuh sebagai primaryAnswer!'),
+    'background.js must include fill_blank full-sentence safety net'
+  );
+});
+
 

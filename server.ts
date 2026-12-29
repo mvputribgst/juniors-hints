@@ -187,7 +187,9 @@ function isQuotaOrTransientError(err: unknown): boolean {
     msg.includes('RESOURCE_EXHAUSTED') ||
     msg.includes('503') ||
     msg.includes('UNAVAILABLE') ||
-    msg.includes('overloaded')
+    msg.includes('overloaded') ||
+    msg.includes('TIMEOUT') ||
+    msg.toLowerCase().includes('timed out')
   );
 }
 
@@ -850,27 +852,39 @@ async function startServer() {
 
       for (let i = 0; i < GEMINI_SOLVE_MODELS.length; i += 1) {
         const candidate = GEMINI_SOLVE_MODELS[i];
+        const perAttemptTimeoutMs = i < GEMINI_SOLVE_MODELS.length - 1 ? 10500 : 15000;
+        let attemptTimer: ReturnType<typeof setTimeout> | null = null;
         try {
-          response = await ai.models.generateContent({
-            model: candidate.model,
-            contents: userMessageLines.join('\n'),
-            config: {
-              thinkingConfig: { thinkingLevel: candidate.thinkingLevel },
-              systemInstruction,
-              responseMimeType: 'application/json',
-              responseSchema,
-            },
-          });
+          response = await Promise.race([
+            ai.models.generateContent({
+              model: candidate.model,
+              contents: userMessageLines.join('\n'),
+              config: {
+                thinkingConfig: { thinkingLevel: candidate.thinkingLevel },
+                systemInstruction,
+                responseMimeType: 'application/json',
+                responseSchema,
+              },
+            }),
+            new Promise<never>((_, reject) => {
+              attemptTimer = setTimeout(
+                () => reject(new Error(`GEMINI_TIMEOUT_${candidate.model}`)),
+                perAttemptTimeoutMs
+              );
+            }),
+          ]);
           modelUsed = candidate.model;
           lastErr = null;
           break;
         } catch (err) {
           lastErr = err;
           if (i < GEMINI_SOLVE_MODELS.length - 1 && isQuotaOrTransientError(err)) {
-            await new Promise((r) => setTimeout(r, 350));
+            await new Promise((r) => setTimeout(r, 250));
             continue;
           }
           throw err;
+        } finally {
+          if (attemptTimer) clearTimeout(attemptTimer);
         }
       }
 

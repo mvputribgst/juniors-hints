@@ -684,6 +684,73 @@ function extractMissingBlankParts(fullTranslation, blankTemplate) {
       }
     }
 
+    // Strategi 1.5: Boundary-Anchor Span Extraction (tahan variasi kata ganti opsional seperti "Io"/"mia" atau konektor "che")
+    const SHORT_CONNECTOR_RE = /^(che|di|a|da|in|su|per|con|tra|fra|e|o|to|of|at|on|as|by|for|the|and|that)$/i;
+    let spanStart = -1;
+    let spanEnd = -1;
+    let anchorMatches = 0;
+
+    if (prefixTokens.length > 0) {
+      const lastPrefixKey = normTokenKey(prefixTokens[prefixTokens.length - 1]);
+      const pIdx = fullTokens.findIndex((t) => normTokenKey(t) === lastPrefixKey);
+      if (pIdx !== -1) {
+        spanStart = pIdx + 1;
+        const prefixSet = new Set(prefixTokens.map(normTokenKey));
+        for (let i = 0; i <= pIdx; i++) {
+          if (prefixSet.has(normTokenKey(fullTokens[i]))) anchorMatches += 1;
+        }
+      }
+    } else {
+      spanStart = 0;
+    }
+
+    if (suffixTokens.length > 0 && spanStart >= 0) {
+      const firstSuffixKey = normTokenKey(suffixTokens[0]);
+      let sIdx = -1;
+      for (let i = spanStart; i < fullTokens.length; i++) {
+        if (normTokenKey(fullTokens[i]) === firstSuffixKey) {
+          sIdx = i;
+          break;
+        }
+      }
+      if (sIdx === -1 && suffixTokens.length >= 2 && SHORT_CONNECTOR_RE.test(suffixTokens[0])) {
+        const secondSuffixKey = normTokenKey(suffixTokens[1]);
+        for (let i = spanStart; i < fullTokens.length; i++) {
+          if (normTokenKey(fullTokens[i]) === secondSuffixKey) {
+            sIdx = i;
+            break;
+          }
+        }
+      }
+      if (sIdx !== -1) {
+        spanEnd = sIdx;
+        const suffixSet = new Set(suffixTokens.map(normTokenKey));
+        for (let i = sIdx; i < fullTokens.length; i++) {
+          if (suffixSet.has(normTokenKey(fullTokens[i]))) anchorMatches += 1;
+        }
+      }
+    } else if (suffixTokens.length === 0 && spanStart >= 0) {
+      spanEnd = fullTokens.length;
+    }
+
+    if (
+      spanStart >= 0 &&
+      spanEnd > spanStart &&
+      spanEnd - spanStart < fullTokens.length &&
+      spanEnd - spanStart <= Math.max(4, fullTokens.length - 2) &&
+      anchorMatches >= Math.min(2, fixedTokens.length)
+    ) {
+      const slice = fullTokens.slice(spanStart, spanEnd);
+      const missing = slice.join(' ').replace(/'\\s+/g, "'").trim();
+      if (missing) {
+        return {
+          missingParts: [missing],
+          copyText: missing,
+          filledSentence: fillBlankTemplate(cleanTemplate, [missing]),
+        };
+      }
+    }
+
     // Strategi multiset diff tahan pergeseran urutan kata (mis. "La scorsa settimana..." vs "La settimana ___...")
     const fixedCounts = new Map();
     for (const ft of fixedTokens) {
@@ -704,7 +771,12 @@ function extractMissingBlankParts(fullTranslation, blankTemplate) {
       }
     }
 
-    if (unmatched.length > 0 && matchedFixed >= Math.max(1, Math.ceil(fixedTokens.length * 0.6))) {
+    if (
+      unmatched.length > 0 &&
+      unmatched.length < fullTokens.length &&
+      (matchedFixed >= Math.max(1, Math.ceil(fixedTokens.length * 0.6)) ||
+        (matchedFixed >= 3 && unmatched.length <= 3))
+    ) {
       const missing = unmatched.join(' ').replace(/'\\s+/g, "'").trim();
       return {
         missingParts: [missing],
@@ -1826,6 +1898,21 @@ async function queryPublicTranslationFallback(payload) {
           };
         }
       }
+      // Pengaman wajib fill_blank: JANGAN PERNAH mengembalikan kalimat utuh sebagai primaryAnswer!
+      return {
+        ok: true,
+        data: {
+          primaryAnswer: '',
+          fullSentence: mainText,
+          alternatives: [],
+          confidenceLevel: 'low',
+          choiceMatched: false,
+          grammarNote:
+            'Soal Lengkapi Kalimat: ambil HANYA kata yang hilang dari kalimat rujukan berikut (jangan ketik seluruh kalimat): ' +
+            mainText,
+          source: 'Terjemahan Daring',
+        },
+      };
     }
 
     // 3. Susun Kata (word_bank): uji semua alternatif kalimat terhadap kepingan kata di layar & pilih cakupan tertinggi
@@ -3262,6 +3349,73 @@ window.JuniorsHintsDict = (() => {
         }
       }
 
+      // Strategi 1.5: Boundary-Anchor Span Extraction (tahan variasi kata ganti opsional / konektor)
+      const SHORT_CONNECTOR_RE = /^(che|di|a|da|in|su|per|con|tra|fra|e|o|to|of|at|on|as|by|for|the|and|that)$/i;
+      let spanStart = -1;
+      let spanEnd = -1;
+      let anchorMatches = 0;
+
+      if (prefixTokens.length > 0) {
+        const lastPrefixKey = normTokenKey(prefixTokens[prefixTokens.length - 1]);
+        const pIdx = fullTokens.findIndex((t) => normTokenKey(t) === lastPrefixKey);
+        if (pIdx !== -1) {
+          spanStart = pIdx + 1;
+          const prefixSet = new Set(prefixTokens.map(normTokenKey));
+          for (let i = 0; i <= pIdx; i++) {
+            if (prefixSet.has(normTokenKey(fullTokens[i]))) anchorMatches += 1;
+          }
+        }
+      } else {
+        spanStart = 0;
+      }
+
+      if (suffixTokens.length > 0 && spanStart >= 0) {
+        const firstSuffixKey = normTokenKey(suffixTokens[0]);
+        let sIdx = -1;
+        for (let i = spanStart; i < fullTokens.length; i++) {
+          if (normTokenKey(fullTokens[i]) === firstSuffixKey) {
+            sIdx = i;
+            break;
+          }
+        }
+        if (sIdx === -1 && suffixTokens.length >= 2 && SHORT_CONNECTOR_RE.test(suffixTokens[0])) {
+          const secondSuffixKey = normTokenKey(suffixTokens[1]);
+          for (let i = spanStart; i < fullTokens.length; i++) {
+            if (normTokenKey(fullTokens[i]) === secondSuffixKey) {
+              sIdx = i;
+              break;
+            }
+          }
+        }
+        if (sIdx !== -1) {
+          spanEnd = sIdx;
+          const suffixSet = new Set(suffixTokens.map(normTokenKey));
+          for (let i = sIdx; i < fullTokens.length; i++) {
+            if (suffixSet.has(normTokenKey(fullTokens[i]))) anchorMatches += 1;
+          }
+        }
+      } else if (suffixTokens.length === 0 && spanStart >= 0) {
+        spanEnd = fullTokens.length;
+      }
+
+      if (
+        spanStart >= 0 &&
+        spanEnd > spanStart &&
+        spanEnd - spanStart < fullTokens.length &&
+        spanEnd - spanStart <= Math.max(4, fullTokens.length - 2) &&
+        anchorMatches >= Math.min(2, fixedTokens.length)
+      ) {
+        const slice = fullTokens.slice(spanStart, spanEnd);
+        const missing = slice.join(' ').replace(/'\\s+/g, "'").trim();
+        if (missing) {
+          return {
+            missingParts: [missing],
+            copyText: missing,
+            filledSentence: fillBlankTemplate(cleanTemplate, [missing]),
+          };
+        }
+      }
+
       const fixedCounts = new Map();
       for (const ft of fixedTokens) {
         const k = normTokenKey(ft);
@@ -3281,7 +3435,12 @@ window.JuniorsHintsDict = (() => {
         }
       }
 
-      if (unmatched.length > 0 && matchedFixed >= Math.max(1, Math.ceil(fixedTokens.length * 0.6))) {
+      if (
+        unmatched.length > 0 &&
+        unmatched.length < fullTokens.length &&
+        (matchedFixed >= Math.max(1, Math.ceil(fixedTokens.length * 0.6)) ||
+          (matchedFixed >= 3 && unmatched.length <= 3))
+      ) {
         const missing = unmatched.join(' ').replace(/'\\s+/g, "'").trim();
         return {
           missingParts: [missing],
@@ -5411,7 +5570,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
       );
     for (let i = 0; i < lines.length; i++) {
       const m = lines[i].match(
-        /^(?:correct solution|another correct solution|soluzione corretta|meaning|significato)\\s*:\\s*(.+)$/i
+        /(?:correct solution|another correct solution|soluzione corretta|meaning|significato)\\s*:\\s*(.+)$/i
       );
       if (m && m[1] && m[1].trim().length >= 2) {
         return m[1].trim().slice(0, 320);
@@ -5425,7 +5584,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
     }
     // Pada banner benar (blame-correct), hindari mengambil pesan pujian acak jika bukan baris solusi/arti
     if (verdict === 'correct') {
-      const labelMatch = rawText.match(/(?:meaning|significato|another correct solution|correct solution)\\s*:?\\s*\\n+([^\\n]{2,320})/i);
+      const labelMatch = rawText.match(/(?:meaning|significato|another correct solution|correct solution)\\s*:?\\s*(?:\\n+|:\\s*)([^\\n]{2,320})/i);
       if (labelMatch && labelMatch[1]) {
         const candidate = labelMatch[1].trim();
         if (candidate && !/^(report|segnala|discuss|continue|continua)$/i.test(candidate)) {
@@ -5551,13 +5710,15 @@ function buildContentJs(defaultApiEndpoint: string): string {
         ? bannerAnswer
         : bannerAnswer || userSubmittedAnswer;
 
-    const bannerSig = fbKey + '|' + verdict + '|' + verifiedAnswer;
+    const recordedOfficialForSession =
+      verifiedAnswer || (verdict === 'correct' ? userSubmittedAnswer : '');
+    const bannerSig = fbKey + '|' + verdict + '|' + recordedOfficialForSession;
     if (bannerSig === state.lastCapturedBannerSig) return;
     state.lastCapturedBannerSig = bannerSig;
 
     session.duolingoVerdict = verdict;
-    if (verifiedAnswer) {
-      session.duolingoOfficialAnswer = verifiedAnswer;
+    if (recordedOfficialForSession) {
+      session.duolingoOfficialAnswer = recordedOfficialForSession;
     }
 
     const matchIdx = state.feedbackLogs.findIndex((rec) => {
@@ -5707,10 +5868,13 @@ function buildContentJs(defaultApiEndpoint: string): string {
       }
     }
 
-    // 4. Perbarui tampilan hanya jika popup sedang terbuka (jangan buka popup jika sedang terlipat/mati!)
-    if (state.enabled && !state.popupCollapsed && verdict === 'incorrect' && verifiedAnswer) {
+    // 4. Perbarui tampilan hanya jika popup sedang terbuka (baik saat benar maupun salah agar solusi resmi Duolingo selalu terlihat!)
+    if (state.enabled && !state.popupCollapsed && recordedOfficialForSession) {
       renderPopup(activeData, {
-        feedbackMsg: 'Solusi resmi Duolingo tertangkap otomatis & disimpan.',
+        feedbackMsg:
+          verdict === 'incorrect'
+            ? 'Solusi resmi Duolingo tertangkap otomatis & disimpan.'
+            : 'Jawaban benar terverifikasi Duolingo & disimpan.',
       });
     }
   }
@@ -9196,6 +9360,11 @@ function buildContentJs(defaultApiEndpoint: string): string {
 
   function blurExtensionHost() {
     try {
+      const host = document.getElementById(HOST_ID);
+      if (host && host.shadowRoot && host.shadowRoot.activeElement) {
+        const shadowActive = host.shadowRoot.activeElement;
+        if (typeof shadowActive.blur === 'function') shadowActive.blur();
+      }
       const active = document.activeElement;
       if (active && (active.id === HOST_ID || (active.closest && active.closest('#' + HOST_ID)))) {
         if (typeof active.blur === 'function') active.blur();
@@ -10038,6 +10207,40 @@ function buildContentJs(defaultApiEndpoint: string): string {
       });
     }
 
+    // Pastikan banner Check yang sudah muncul di layar sempat dipindai sebelum memutuskan apakah perlu evaluasi ulang AI
+    if (!session.duolingoOfficialAnswer && isCheckBannerVisible()) {
+      scanDuolingoCheckBanner();
+    }
+
+    // Jika solusi resmi Duolingo sudah muncul di layar/sesi, cukup catat Dislike & tampilkan kotak koreksi opsional TANPA evaluasi ulang AI!
+    const hasOfficialAlready = Boolean(session.duolingoOfficialAnswer) || isCheckBannerVisible();
+    if (hasOfficialAlready) {
+      session.reevaluating = false;
+      const savedOfficialDislike = persistFeedbackData(
+        data,
+        'dislike',
+        session.dislikeCount,
+        false,
+        session.rejectedAnswers,
+        {
+          ...(session.duolingoVerdict ? { duolingoVerdict: session.duolingoVerdict } : {}),
+          ...(session.duolingoOfficialAnswer
+            ? { duolingoOfficialAnswer: session.duolingoOfficialAnswer }
+            : {}),
+        }
+      );
+      attachScreenshotLater(savedOfficialDislike && savedOfficialDislike.id);
+      renderPopup(data, {
+        vote: 'dislike',
+        dislikeCount: session.dislikeCount,
+        screenshotCaptured: Boolean(state.captureScreenshotOnDislike),
+        feedbackMsg:
+          'Dislike dicatat — solusi resmi Duolingo sudah tersedia (evaluasi ulang AI dilewati).',
+        forceRerender: true,
+      });
+      return;
+    }
+
     // 3x Dislike -> berhenti total secara instan & tampilkan kotak koreksi manual
     if (session.dislikeCount >= MAX_DISLIKES) {
       session.gaveUp = true;
@@ -10362,6 +10565,19 @@ function buildContentJs(defaultApiEndpoint: string): string {
             typeof data.choiceIndex === 'number'
               ? 'Opsi ' + (data.choiceIndex + 1) + ' · ' + data.answer
               : data.answer;
+        }
+      }
+      if (session.duolingoOfficialAnswer) {
+        let contextElLive = shadow.getElementById('pd-context');
+        if (!contextElLive && ansElLive && ansElLive.parentNode) {
+          contextElLive = document.createElement('div');
+          contextElLive.id = 'pd-context';
+          contextElLive.className = 'context';
+          ansElLive.insertAdjacentElement('afterend', contextElLive);
+        }
+        if (contextElLive) {
+          contextElLive.textContent = 'Solusi resmi Duolingo: ' + session.duolingoOfficialAnswer;
+          contextElLive.classList.add('context-official');
         }
       }
       const noteElLive = shadow.getElementById('pd-note');
@@ -12128,27 +12344,146 @@ function buildContentJs(defaultApiEndpoint: string): string {
     }
   }
 
-  function isUserTypingCorrection() {
+  function isNodeShown(el) {
+    if (!el) return false;
     try {
-      const host = document.getElementById(HOST_ID);
-      if (!host || !host.shadowRoot) return false;
-      return isEditableShadowNode(host.shadowRoot.activeElement);
+      if (el.hasAttribute && el.hasAttribute('hidden')) return false;
+      if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') return false;
+      if (el.closest && el.closest('[hidden], [aria-hidden="true"]')) return false;
+      const style = window.getComputedStyle ? window.getComputedStyle(el) : null;
+      if (
+        style &&
+        (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) < 0.05)
+      ) {
+        return false;
+      }
+      const hasLayout = Boolean(
+        document.body &&
+          document.body.getBoundingClientRect &&
+          document.body.getBoundingClientRect().width > 0
+      );
+      if (hasLayout && el.getBoundingClientRect) {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      }
+      return true;
+    } catch {
+      return true;
+    }
+  }
+
+  function isCheckBannerVisible() {
+    try {
+      const nodes = document.querySelectorAll(
+        '[data-test="blame blame-correct"], [data-test*="blame-correct"], [data-test="blame blame-incorrect"], [data-test*="blame-incorrect"]'
+      );
+      for (let i = 0; i < nodes.length; i++) {
+        if (isNodeShown(nodes[i])) return true;
+      }
+      return false;
     } catch {
       return false;
     }
   }
 
+  function hasVisibleLessonDom() {
+    try {
+      const nodes = document.querySelectorAll(
+        '[data-test*="challenge"], [data-test="stories-element"]'
+      );
+      for (let i = 0; i < nodes.length; i++) {
+        if (isNodeShown(nodes[i])) return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  function isNonLessonDuolingoRoute() {
+    try {
+      const path = String((window.location && window.location.pathname) || '').toLowerCase();
+      // Rute latihan aktif Duolingo
+      if (
+        /^\\/(lesson|practice|skill|stories|alphabets|mistakes-review|placement|checkpoint|test)\\b/.test(
+          path
+        )
+      ) {
+        return false;
+      }
+      // Di luar rute latihan (mis. /learn, /shop, /profile, /leaderboard, /quests, /practice-hub, dll.)
+      // Jika tidak ada elemen challenge/story yang tampil di layar, pastikan popup segera ditutup!
+      return !hasVisibleLessonDom();
+    } catch {
+      return false;
+    }
+  }
+
+  function getFocusedShadowEditable() {
+    try {
+      const host = document.getElementById(HOST_ID);
+      if (!host || !host.shadowRoot) return null;
+      const active = host.shadowRoot.activeElement;
+      return isEditableShadowNode(active) ? active : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function isUserTypingCorrection() {
+    return Boolean(getFocusedShadowEditable());
+  }
+
+  let lastObservedHref = '';
+  try {
+    lastObservedHref = String((window.location && window.location.href) || '');
+  } catch {}
+
   async function scanAndRender() {
-    // Jangan pernah merombak ulang popup saat pengguna sedang aktif mengetik di kotak koreksi manual
-    // atau saat fitur Masukkan Jawaban sedang mengklik kepingan kata / mengetik secara berurutan.
-    if (isUserTypingCorrection() || isFillingAnswer) {
+    try {
+      lastObservedHref = String((window.location && window.location.href) || '');
+    } catch {}
+
+    // 0. Jika pengguna sudah keluar dari halaman latihan ke halaman non-latihan (mis. /learn, /shop, /profile),
+    // segera lepas fokus input, flush log sesi, dan tutup popup tanpa terblokir oleh fokus input lama!
+    if (isNonLessonDuolingoRoute()) {
+      checkLessonCompletionAndFlush(null);
+      blurExtensionHost();
+      cancelActiveFill();
+      state.lastSignature = '';
+      state.lastRenderedData = null;
+      state.pendingAiPayload = null;
+      removeOverlay();
       return;
     }
-    const checkBannerVisible = Boolean(
-      document.querySelector(
-        '[data-test="blame blame-correct"], [data-test*="blame-correct"], [data-test="blame blame-incorrect"], [data-test*="blame-incorrect"]'
-      )
-    );
+
+    const checkBannerVisible = isCheckBannerVisible();
+
+    // Jangan pernah merombak ulang popup saat pengguna sedang aktif mengetik di kotak koreksi manual
+    // atau saat fitur Masukkan Jawaban sedang mengklik kepingan kata / mengetik secara berurutan.
+    if (isFillingAnswer) {
+      return;
+    }
+    const focusedEditable = getFocusedShadowEditable();
+    if (focusedEditable) {
+      const hasTypedText = Boolean(String(focusedEditable.value || '').trim());
+      if (hasTypedText) {
+        return;
+      }
+      // Jika input terfokus MASIH KOSONG (mis. auto-focus pasca Dislike), cek apakah soal di layar sudah berpindah:
+      // bila masih soal yang sama (atau banner Check masih tampil), pertahankan fokus agar pengguna bisa mulai mengetik!
+      if (checkBannerVisible) {
+        return;
+      }
+      const peek = detectChallenge();
+      const prevKey = state.lastRenderedData ? makeFeedbackKey(state.lastRenderedData) : '';
+      const nextKey = peek ? makeFeedbackKey(peek) : '';
+      if (peek && prevKey && nextKey === prevKey) {
+        return;
+      }
+      // Soal sudah berpindah atau pelajaran selesai padahal kotak koreksi kosong -> lepas fokus & lanjut perbarui popup!
+      blurExtensionHost();
+    }
     if (!state.enabled) {
       removeOverlay();
       if (state.autoLearn) {
@@ -12356,6 +12691,20 @@ function buildContentJs(defaultApiEndpoint: string): string {
       'click',
       (ev) => {
         if (ev.target && ev.target.closest && ev.target.closest('#' + HOST_ID)) return;
+        const focusedEd = getFocusedShadowEditable();
+        if (focusedEd) {
+          const isEmptyFocused = !String(focusedEd.value || '').trim();
+          const clickedControl = Boolean(
+            ev.target &&
+              ev.target.closest &&
+              ev.target.closest(
+                'button, a, [role="button"], input, textarea, [data-test*="continue"], [data-test*="challenge"]'
+              )
+          );
+          if (isEmptyFocused || clickedControl) {
+            blurExtensionHost();
+          }
+        }
         captureCurrentUserAnswerSnapshot();
         scheduleScan(180);
         scheduleStoryFollowupScan();
@@ -12386,18 +12735,28 @@ function buildContentJs(defaultApiEndpoint: string): string {
       },
       true
     );
-    // Heartbeat ringan khusus halaman Mode Story agar baris bertahap / animasi reveal tidak pernah terlewat
+    window.addEventListener('popstate', () => scheduleScan(100), { passive: true });
+    window.addEventListener('hashchange', () => scheduleScan(100), { passive: true });
+    // Heartbeat ringan: pantau perpindahan rute SPA (mis. /lesson -> /learn) agar popup segera tertutup,
+    // serta pantau baris bertahap di halaman Mode Story.
     setInterval(() => {
-      if (
-        state.enabled &&
-        isStoryPage() &&
-        !state.isDragging &&
-        !state.isResizing &&
-        !isUserTypingCorrection()
-      ) {
+      if (state.isDragging || state.isResizing) return;
+      let currentHref = '';
+      try {
+        currentHref = String((window.location && window.location.href) || '');
+      } catch {}
+      const routeChanged = Boolean(currentHref && currentHref !== lastObservedHref);
+      const staleHostOnNonLesson = Boolean(
+        document.getElementById(HOST_ID) && isNonLessonDuolingoRoute()
+      );
+      if (routeChanged || staleHostOnNonLesson) {
+        scanAndRender();
+        return;
+      }
+      if (state.enabled && isStoryPage() && !isUserTypingCorrection()) {
         scanAndRender();
       }
-    }, 1500);
+    }, 1000);
     window.addEventListener('resize', scheduleReposition, { passive: true });
     window.addEventListener('scroll', scheduleReposition, { passive: true });
     window.addEventListener(

@@ -646,6 +646,78 @@ export function extractMissingBlankParts(
       }
     }
 
+    // Strategy 1.5: Boundary-Anchor Span Extraction
+    // Handles sentences where optional pronouns/possessives or connectors differ (e.g. "Uso la sedia come meglio posso." vs "Io uso la mia sedia ___ che posso.")
+    const SHORT_CONNECTOR_RE = /^(che|di|a|da|in|su|per|con|tra|fra|e|o|to|of|at|on|as|by|for|the|and|that)$/i;
+    let spanStart = -1;
+    let spanEnd = -1;
+    let anchorMatches = 0;
+
+    if (prefixTokens.length > 0) {
+      const lastPrefixKey = normTokenKey(prefixTokens[prefixTokens.length - 1]);
+      const pIdx = fullTokens.findIndex((t) => normTokenKey(t) === lastPrefixKey);
+      if (pIdx !== -1) {
+        spanStart = pIdx + 1;
+        const prefixSet = new Set(prefixTokens.map(normTokenKey));
+        for (let i = 0; i <= pIdx; i++) {
+          if (prefixSet.has(normTokenKey(fullTokens[i]))) anchorMatches += 1;
+        }
+      }
+    } else {
+      spanStart = 0;
+    }
+
+    if (suffixTokens.length > 0 && spanStart >= 0) {
+      const firstSuffixKey = normTokenKey(suffixTokens[0]);
+      let sIdx = -1;
+      for (let i = spanStart; i < fullTokens.length; i++) {
+        if (normTokenKey(fullTokens[i]) === firstSuffixKey) {
+          sIdx = i;
+          break;
+        }
+      }
+      if (
+        sIdx === -1 &&
+        suffixTokens.length >= 2 &&
+        SHORT_CONNECTOR_RE.test(suffixTokens[0])
+      ) {
+        const secondSuffixKey = normTokenKey(suffixTokens[1]);
+        for (let i = spanStart; i < fullTokens.length; i++) {
+          if (normTokenKey(fullTokens[i]) === secondSuffixKey) {
+            sIdx = i;
+            break;
+          }
+        }
+      }
+      if (sIdx !== -1) {
+        spanEnd = sIdx;
+        const suffixSet = new Set(suffixTokens.map(normTokenKey));
+        for (let i = sIdx; i < fullTokens.length; i++) {
+          if (suffixSet.has(normTokenKey(fullTokens[i]))) anchorMatches += 1;
+        }
+      }
+    } else if (suffixTokens.length === 0 && spanStart >= 0) {
+      spanEnd = fullTokens.length;
+    }
+
+    if (
+      spanStart >= 0 &&
+      spanEnd > spanStart &&
+      spanEnd - spanStart < fullTokens.length &&
+      spanEnd - spanStart <= Math.max(4, fullTokens.length - 2) &&
+      anchorMatches >= Math.min(2, fixedTokens.length)
+    ) {
+      const slice = fullTokens.slice(spanStart, spanEnd);
+      const missing = slice.join(' ').replace(/'\s+/g, "'").trim();
+      if (missing) {
+        return {
+          missingParts: [missing],
+          copyText: missing,
+          filledSentence: fillBlankTemplate(cleanTemplate, [missing]),
+        };
+      }
+    }
+
     // Strategy 2: Order-insensitive multiset token diff
     // Handles Italian/English word-order shifts like "La scorsa settimana..." vs "La settimana ___..."
     const fixedCounts = new Map<string, number>();
@@ -670,7 +742,8 @@ export function extractMissingBlankParts(
     if (
       leftover.length > 0 &&
       leftover.length < fullTokens.length &&
-      matchedFixed >= Math.ceil(fixedTokens.length * 0.5)
+      (matchedFixed >= Math.ceil(fixedTokens.length * 0.5) ||
+        (matchedFixed >= 3 && leftover.length <= 3))
     ) {
       const missing = leftover.join(' ').replace(/'\s+/g, "'").trim();
       if (missing) {
