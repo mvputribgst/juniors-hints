@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.20] - 2026-12-29
+
+### Added
+- **Detailed `match_pairs` Auto-Click Debug Telemetry (`insertDebug`)**: Added compact, privacy-safe `insertDebug` diagnostics captured during `Masukkan Jawaban` (and pre-fill tile DOM structure snapshots on `match_pairs`) flowing from `content.js` → `background.js` `summarizeDomSnapshotForUpload` → Cloud SQL `dom_summary` (root attr, column split `L/R`, per-pair activation method `K/C/P/F`, disabled count, and sample tile DOM attributes), plus automatic diagnostic log recording if 0 tiles react.
+- **Bundled EN↔IT Vocabulary Additions (`#643`, `#644`)**: Added `Let's exercise!` ↔ `Facciamo esercizio!` and `He likes exercising after work.` ↔ `A lui piace fare esercizio dopo il lavoro.`.
+- **Automated `match_pairs` Auto-Click Regression Suite (`RUNTIME 19` & `RUNTIME 20`)**: Added tests simulating realistic Duolingo `challenge-match` CSS-class-only keyboard selection (verifying zero double-toggle deselections on cognates `puzzle -> puzzle` and `hobby -> hobby`), `.click()` fallback with `"reading"`/`"play"` tiles, and honest failure auto-debug logging.
+
+### Fixed
+- **`match_pairs` Auto-Click Double-Toggle Cancellation (`#652`, `#237`)**: Replaced `aria-pressed`-only selection checks with full DOM/class/computed-style/disabled state-diff detection (`captureTileVisualState`) before and after `pressKeyboardDigit`, stopping immediately when keyboard selection changes tile state instead of firing a redundant `.click()` that immediately deselected the tile.
+- **`match_pairs` Word Filtering, Column Split, & Story Scoping (`#120`, `#652`)**: Unified `match_pairs` button collection with `getTapTokenButtonsClassified` (eliminating `isAudioOrIconButton` false-positives that dropped words like `"reading"`/`"play"`/`"speak"`), partitioned tiles by left/right column coordinates so cognates (`puzzle -> puzzle`, `hobby -> hobby`) match across columns cleanly, added `pointerdown`→`click` fallback (`dispatchPointerClick`), fixed Story Mode `match_pairs` LCA container scoping, and prevented false `"5 pasangan dipilih!"` toasts when 0 tiles reacted.
+
 ## [2.6.19] - 2026-12-29
 
 ### Added

@@ -1296,6 +1296,20 @@ export const BILINGUAL_LEXICON: LexiconEntry[] = [
     category: 'Sehari-hari',
     grammarNote: '"Soprattutto" berarti terutama; "di stasera" berarti malam ini.',
   },
+  {
+    id: 'al-120',
+    en: "Let's exercise!",
+    it: 'Facciamo esercizio!',
+    category: 'Sehari-hari',
+    grammarNote: '"Fare esercizio" (berolahraga) dipakai tanpa artikel tak tentu "un".',
+  },
+  {
+    id: 'al-121',
+    en: 'He likes exercising after work.',
+    it: 'A lui piace fare esercizio dopo il lavoro.',
+    category: 'Sehari-hari',
+    grammarNote: '"Dopo il lavoro" memerlukan artikel tentu "il" sebelum kata benda "lavoro".',
+  },
 ];
 
 export const WORD_GLOSSARY_EN_TO_IT: Record<string, string> = {

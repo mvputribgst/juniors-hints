@@ -393,7 +393,7 @@ function matchesSimpleSelector(el: MockElement, sel: string): boolean {
       continue;
     }
     if (rest.startsWith('[')) {
-      const m = rest.match(/^\[([a-zA-Z0-9_-]+)(?:(\*|\$|\^)?=["']?([^"'\]]*)["']?)?\]/);
+      const m = rest.match(/^\[([a-zA-Z0-9_-]+)(?:(\*|\$|\^|~)?=["']?([^"'\]]*)["']?)?\]/);
       if (!m) return false;
       const [, attr, op, val] = m;
       const actual = el.getAttribute(attr);
@@ -405,6 +405,8 @@ function matchesSimpleSelector(el: MockElement, sel: string): boolean {
         if (actual === null || !actual.endsWith(val)) return false;
       } else if (op === '^') {
         if (actual === null || !actual.startsWith(val)) return false;
+      } else if (op === '~') {
+        if (actual === null || !actual.split(/\s+/).includes(val)) return false;
       } else {
         if (actual !== val) return false;
       }
@@ -615,8 +617,10 @@ class MockElement extends MockNode {
     return null;
   }
 
+  _rect: { top: number; left: number; right: number; bottom: number; width: number; height: number } | null = null;
+
   getBoundingClientRect() {
-    return { top: 40, left: 40, right: 340, bottom: 90, width: 300, height: 50 };
+    return this._rect || { top: 40, left: 40, right: 340, bottom: 90, width: 300, height: 50 };
   }
 
   cloneNode(deep = false): MockElement {
@@ -1991,6 +1995,318 @@ test('RUNTIME 18 (#576, #590, #638): Word-bank synonym/article alignment & Story
     'REGRESSION (#638): "Complete the next phrase" must NOT be classified as word_bank (Susun Kata)!'
   );
 });
+
+test('RUNTIME 19 (#652, #237): match_pairs auto-click detects CSS-class keyboard selection without double-toggling, handles cognates, and logs insertDebug', async () => {
+  const rt = createContentRuntime('/lesson');
+  rt.doc.body.innerHTML = `
+    <div id="root">
+      <div data-test="challenge challenge-match">
+        <h1 data-test="challenge-header">Seleziona le coppie</h1>
+        <div class="match-columns">
+          <div class="col-left">
+            <button type="button" data-test="ripetere-challenge-tap-token" class="tile"><span>1</span><span data-test="challenge-tap-token-text">ripetere</span></button>
+            <button type="button" data-test="clinica-challenge-tap-token" class="tile"><span>2</span><span data-test="challenge-tap-token-text">clinica</span></button>
+            <button type="button" data-test="puzzle-challenge-tap-token" class="tile"><span>3</span><span data-test="challenge-tap-token-text">puzzle</span></button>
+            <button type="button" data-test="causare-challenge-tap-token" class="tile"><span>4</span><span data-test="challenge-tap-token-text">causare</span></button>
+            <button type="button" data-test="hobby-challenge-tap-token" class="tile"><span>5</span><span data-test="challenge-tap-token-text">hobby</span></button>
+          </div>
+          <div class="col-right">
+            <button type="button" data-test="clinic-challenge-tap-token" class="tile"><span>6</span><span data-test="challenge-tap-token-text">clinic</span></button>
+            <button type="button" data-test="repeat-challenge-tap-token" class="tile"><span>7</span><span data-test="challenge-tap-token-text">repeat</span></button>
+            <button type="button" data-test="hobby-r-challenge-tap-token" class="tile"><span>8</span><span data-test="challenge-tap-token-text">hobby</span></button>
+            <button type="button" data-test="cause-challenge-tap-token" class="tile"><span>9</span><span data-test="challenge-tap-token-text">cause</span></button>
+            <button type="button" data-test="puzzle-r-challenge-tap-token" class="tile"><span>0</span><span data-test="challenge-tap-token-text">puzzle</span></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  // Assign distinct horizontal rects for left vs right columns (mirrors real Duolingo 2-column layout)
+  const leftBtns = rt.doc.querySelectorAll('.col-left button');
+  const rightBtns = rt.doc.querySelectorAll('.col-right button');
+  leftBtns.forEach((b, i) => {
+    b._rect = { top: 100 + i * 60, left: 80, right: 260, bottom: 148 + i * 60, width: 180, height: 48 };
+  });
+  rightBtns.forEach((b, i) => {
+    b._rect = { top: 100 + i * 60, left: 420, right: 600, bottom: 148 + i * 60, width: 180, height: 48 };
+  });
+
+  // Realistic Duolingo challenge-match state machine:
+  // - Selecting a tile ONLY toggles CSS class "selected" (NO aria-pressed="true"!)
+  // - Triggering an already-selected tile DESELECTS it (this was the exact #652 double-toggle bug!)
+  // - Selecting a valid left+right pair disables both buttons!
+  const validPairs: Record<string, string> = {
+    ripetere: 'repeat',
+    clinica: 'clinic',
+    puzzle: 'puzzle',
+    causare: 'cause',
+    hobby: 'hobby',
+  };
+  const digitToBtn = new Map<string, MockElement>();
+  ['1', '2', '3', '4', '5'].forEach((d, idx) => digitToBtn.set(d, leftBtns[idx]));
+  ['6', '7', '8', '9', '0'].forEach((d, idx) => digitToBtn.set(d, rightBtns[idx]));
+
+  let activeLeft: MockElement | null = null;
+  let activeRight: MockElement | null = null;
+  let deselectCount = 0;
+
+  function labelOf(btn: MockElement) {
+    return (btn.querySelector('[data-test="challenge-tap-token-text"]')?.textContent || '').trim().toLowerCase();
+  }
+
+  function handleTileActivate(btn: MockElement) {
+    if (btn.disabled) return;
+    const isLeft = leftBtns.includes(btn);
+    if (isLeft) {
+      if (activeLeft === btn) {
+        btn.classList.remove('selected');
+        activeLeft = null;
+        deselectCount++;
+        return;
+      }
+      if (activeLeft) activeLeft.classList.remove('selected');
+      activeLeft = btn;
+      btn.classList.add('selected');
+    } else {
+      if (activeRight === btn) {
+        btn.classList.remove('selected');
+        activeRight = null;
+        deselectCount++;
+        return;
+      }
+      if (activeRight) activeRight.classList.remove('selected');
+      activeRight = btn;
+      btn.classList.add('selected');
+    }
+
+    if (activeLeft && activeRight) {
+      const lTxt = labelOf(activeLeft);
+      const rTxt = labelOf(activeRight);
+      if (validPairs[lTxt] === rTxt) {
+        activeLeft.classList.remove('selected');
+        activeRight.classList.remove('selected');
+        activeLeft.setAttribute('disabled', 'true');
+        activeRight.setAttribute('disabled', 'true');
+      } else {
+        activeLeft.classList.remove('selected');
+        activeRight.classList.remove('selected');
+      }
+      activeLeft = null;
+      activeRight = null;
+    }
+  }
+
+  [...leftBtns, ...rightBtns].forEach((btn) => {
+    btn.addEventListener('click', () => handleTileActivate(btn));
+  });
+  rt.windowObj.addEventListener('keydown', (ev: MockEvent) => {
+    const targetBtn = digitToBtn.get(ev.key);
+    if (targetBtn) handleTileActivate(targetBtn);
+  });
+
+  rt.bootExtension();
+  // Resolve AI response with the exact #652 pairs (including cognates puzzle->puzzle & hobby->hobby)
+  if (rt.pendingAiCalls.length > 0) {
+    rt.pendingAiCalls.pop()!.resolve({
+      ok: true,
+      data: {
+        primaryAnswer: 'ripetere -> repeat\nclinica -> clinic\npuzzle -> puzzle\ncausare -> cause\nhobby -> hobby',
+        matchedPairs: [
+          { left: 'ripetere', right: 'repeat' },
+          { left: 'clinica', right: 'clinic' },
+          { left: 'puzzle', right: 'puzzle' },
+          { left: 'causare', right: 'cause' },
+          { left: 'hobby', right: 'hobby' },
+        ],
+        grammarNote: 'Pasangan kata.',
+        source: 'Gemini AI',
+      },
+    });
+    await new Promise((r) => setImmediate(r));
+  }
+
+  const shadow = rt.getShadow();
+  const insertBtn = shadow.getElementById('pd-insert-answer');
+  assert.ok(insertBtn, '#pd-insert-answer must be visible for match_pairs');
+
+  insertBtn.click();
+  // Drive async sleep() timers to completion
+  for (let i = 0; i < 40; i++) {
+    rt.flushTimeouts();
+    await new Promise((r) => setImmediate(r));
+  }
+
+  assert.equal(
+    deselectCount,
+    0,
+    `REGRESSION (#652): Double-toggle deselection happened ${deselectCount} time(s)! Keyboard selection must NOT be followed by a redundant .click().`
+  );
+  const allBtns = [...leftBtns, ...rightBtns];
+  assert.equal(
+    allBtns.filter((b) => b.disabled).length,
+    10,
+    `All 10 match_pairs buttons (including cognates puzzle/hobby) must be disabled after auto-match, got ${allBtns.filter((b) => b.disabled).length}/10`
+  );
+
+  // Trigger Like to capture domSnapshot and verify insertDebug is present & serialized by background.js
+  shadow.getElementById('pd-like')!.click();
+  const logRec = rt.localStore.feedbackLogs[0];
+  assert.ok(logRec?.domSnapshot?.insertDebug, 'domSnapshot.insertDebug must be captured after match_pairs auto-click');
+  assert.ok(
+    logRec.domSnapshot.insertDebug.includes('fill[match,') &&
+      logRec.domSnapshot.insertDebug.includes('L5/R5') &&
+      logRec.domSnapshot.insertDebug.includes('dis=5') &&
+      logRec.domSnapshot.insertDebug.includes('m=K10/C0/P0/F0'),
+    `Unexpected insertDebug format: ${logRec.domSnapshot.insertDebug}`
+  );
+
+  // Verify background.js summarizeDomSnapshotForUpload keeps insertDebug inside domSummary
+  assert.ok(
+    BG_JS.includes('snap.insertDebug'),
+    'background.js summarizeDomSnapshotForUpload must serialize snap.insertDebug'
+  );
+});
+
+test('RUNTIME 20 (#120, #652): match_pairs falls back to .click() when keyboard is ignored (including "reading" tile), and logs auto-debug on 0-reaction failure', async () => {
+  // Part A: Keyboard ignored, .click() works, AND includes "reading" with aria-label="reading" (previously dropped by isAudioOrIconButton!)
+  const rtClick = createContentRuntime('/lesson');
+  rtClick.doc.body.innerHTML = `
+    <div id="root">
+      <div data-test="challenge challenge-match">
+        <h1 data-test="challenge-header">Select the matching pairs</h1>
+        <div class="col-left">
+          <button type="button" data-test="reading-challenge-tap-token" aria-label="reading"><span>1</span><span data-test="challenge-tap-token-text">reading</span></button>
+          <button type="button" data-test="play-challenge-tap-token" aria-label="play"><span>2</span><span data-test="challenge-tap-token-text">play</span></button>
+        </div>
+        <div class="col-right">
+          <button type="button" data-test="giocare-challenge-tap-token"><span>6</span><span data-test="challenge-tap-token-text">giocare</span></button>
+          <button type="button" data-test="lettura-challenge-tap-token"><span>7</span><span data-test="challenge-tap-token-text">lettura</span></button>
+        </div>
+      </div>
+    </div>
+  `;
+  const lBtns = rtClick.doc.querySelectorAll('.col-left button');
+  const rBtns = rtClick.doc.querySelectorAll('.col-right button');
+  lBtns.forEach((b, i) => {
+    b._rect = { top: 100 + i * 60, left: 60, right: 240, bottom: 148 + i * 60, width: 180, height: 48 };
+  });
+  rBtns.forEach((b, i) => {
+    b._rect = { top: 100 + i * 60, left: 400, right: 580, bottom: 148 + i * 60, width: 180, height: 48 };
+  });
+
+  // NO keydown handler — ONLY click handler!
+  let selL: MockElement | null = null;
+  let selR: MockElement | null = null;
+  const pairsMap: Record<string, string> = { reading: 'lettura', play: 'giocare' };
+  const txtOf = (b: MockElement) => (b.querySelector('[data-test="challenge-tap-token-text"]')?.textContent || '').trim().toLowerCase();
+  [...lBtns, ...rBtns].forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (btn.disabled) return;
+      if (lBtns.includes(btn)) {
+        selL = btn;
+        btn.classList.add('selected');
+      } else {
+        selR = btn;
+        btn.classList.add('selected');
+      }
+      if (selL && selR && pairsMap[txtOf(selL)] === txtOf(selR)) {
+        selL.setAttribute('disabled', 'true');
+        selR.setAttribute('disabled', 'true');
+        selL = null;
+        selR = null;
+      }
+    });
+  });
+
+  rtClick.bootExtension();
+  if (rtClick.pendingAiCalls.length > 0) {
+    rtClick.pendingAiCalls.pop()!.resolve({
+      ok: true,
+      data: {
+        primaryAnswer: 'reading -> lettura\nplay -> giocare',
+        matchedPairs: [
+          { left: 'reading', right: 'lettura' },
+          { left: 'play', right: 'giocare' },
+        ],
+        grammarNote: 'Pasangan kata.',
+        source: 'Gemini AI',
+      },
+    });
+    await new Promise((r) => setImmediate(r));
+  }
+
+  rtClick.getShadow().getElementById('pd-insert-answer')!.click();
+  for (let i = 0; i < 25; i++) {
+    rtClick.flushTimeouts();
+    await new Promise((r) => setImmediate(r));
+  }
+
+  assert.equal(
+    [...lBtns, ...rBtns].filter((b) => b.disabled).length,
+    4,
+    'REGRESSION (#120): "reading" and "play" tiles must NOT be dropped by isAudioOrIconButton and must match via .click() fallback!'
+  );
+  rtClick.getShadow().getElementById('pd-like')!.click();
+  const clickDebug = rtClick.localStore.feedbackLogs[0]?.domSnapshot?.insertDebug || '';
+  assert.ok(
+    clickDebug.includes('m=K0/C4/P0/F0') && clickDebug.includes('dis=2'),
+    `Expected .click() fallback telemetry m=K0/C4/P0/F0, got: ${clickDebug}`
+  );
+
+  // Part B: Completely unresponsive tiles -> honest failure + auto passive diagnostic log written!
+  const rtFail = createContentRuntime('/lesson');
+  rtFail.doc.body.innerHTML = `
+    <div id="root">
+      <div data-test="challenge challenge-match">
+        <h1 data-test="challenge-header">Select the matching pairs</h1>
+        <div class="col-left">
+          <button type="button" data-test="casa-challenge-tap-token"><span data-test="challenge-tap-token-text">casa</span></button>
+        </div>
+        <div class="col-right">
+          <button type="button" data-test="house-challenge-tap-token"><span data-test="challenge-tap-token-text">house</span></button>
+        </div>
+      </div>
+    </div>
+  `;
+  rtFail.doc.querySelector('.col-left button')!._rect = { top: 100, left: 60, right: 240, bottom: 148, width: 180, height: 48 };
+  rtFail.doc.querySelector('.col-right button')!._rect = { top: 100, left: 400, right: 580, bottom: 148, width: 180, height: 48 };
+
+  rtFail.bootExtension();
+  if (rtFail.pendingAiCalls.length > 0) {
+    rtFail.pendingAiCalls.pop()!.resolve({
+      ok: true,
+      data: {
+        primaryAnswer: 'casa -> house',
+        matchedPairs: [{ left: 'casa', right: 'house' }],
+        grammarNote: 'Pasangan kata.',
+        source: 'Gemini AI',
+      },
+    });
+    await new Promise((r) => setImmediate(r));
+  }
+
+  rtFail.getShadow().getElementById('pd-insert-answer')!.click();
+  for (let i = 0; i < 20; i++) {
+    rtFail.flushTimeouts();
+    await new Promise((r) => setImmediate(r));
+  }
+
+  assert.equal(
+    rtFail.localStore.feedbackLogs.length,
+    1,
+    'When 0 match_pairs tiles react, extension must automatically save a diagnostic log for investigation'
+  );
+  assert.ok(
+    String(rtFail.localStore.feedbackLogs[0]?.userNote || '').includes('Auto-debug match_pairs'),
+    `Expected Auto-debug match_pairs userNote, got: ${rtFail.localStore.feedbackLogs[0]?.userNote}`
+  );
+  assert.ok(
+    String(rtFail.localStore.feedbackLogs[0]?.domSnapshot?.insertDebug || '').includes('m=K0/C0/P0/F2'),
+    `Expected failure telemetry m=K0/C0/P0/F2, got: ${rtFail.localStore.feedbackLogs[0]?.domSnapshot?.insertDebug}`
+  );
+});
+
 
 
 

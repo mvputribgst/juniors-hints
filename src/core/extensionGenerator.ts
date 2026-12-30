@@ -2688,6 +2688,9 @@ function summarizeDomSnapshotForUpload(snap, userNote) {
     if (typeof snap.storySkeleton === 'string' && snap.storySkeleton.trim()) {
       parts.push(snap.storySkeleton.trim().slice(0, 560));
     }
+    if (typeof snap.insertDebug === 'string' && snap.insertDebug.trim()) {
+      parts.push(snap.insertDebug.trim().slice(0, 480));
+    }
   }
   const joined = parts.join(' | ').trim();
   return joined ? joined.slice(0, 1200) : null;
@@ -4928,6 +4931,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
         duolingoOfficialAnswer: '',
         duolingoVerdict: '',
         showCorrectionBox: false,
+        lastInsertDebug: '',
       };
     }
     return state.challengeSession;
@@ -5230,6 +5234,42 @@ function buildContentJs(defaultApiEndpoint: string): string {
       urlPath = '';
     }
 
+    let insertDebug = '';
+    try {
+      const activeKey = detected ? makeFeedbackKey(detected) : '';
+      if (
+        state.challengeSession &&
+        state.challengeSession.lastInsertDebug &&
+        (!activeKey || state.challengeSession.key === activeKey)
+      ) {
+        insertDebug = String(state.challengeSession.lastInsertDebug).slice(0, 480);
+      } else if (detected && detected.type === 'match_pairs' && tapInfo.textTokens.length > 0) {
+        const s0 = tapInfo.textTokens[0];
+        const b0 = s0 && s0.el;
+        const dt0 = b0 ? String(b0.getAttribute('data-test') || '').slice(0, 40) : '';
+        const dig0 = b0 ? extractShortcutDigit(b0) || '-' : '-';
+        const aria0 = b0
+          ? 'p:' + (b0.getAttribute('aria-pressed') || '-') + ',d:' + (b0.getAttribute('aria-disabled') || String(Boolean(b0.disabled)))
+          : '-';
+        insertDebug =
+          'matchDom[toks=' +
+          tapInfo.textTokens.length +
+          ',pairs=' +
+          (Array.isArray(detected.matchedPairs) ? detected.matchedPairs.length : 0) +
+          ',s0=' +
+          (b0 ? b0.tagName.toLowerCase() : '-') +
+          '(' +
+          dt0 +
+          ',lbl="' +
+          String((s0 && s0.text) || '').slice(0, 20) +
+          '",dig=' +
+          dig0 +
+          ',' +
+          aria0 +
+          ')]';
+      }
+    } catch {}
+
     return {
       urlPath,
       challengeTestAttr,
@@ -5244,6 +5284,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
       },
       sampleDataTests: Array.from(dataTestSet),
       ...(storySkeleton ? { storySkeleton } : {}),
+      ...(insertDebug ? { insertDebug } : {}),
     };
   }
 
@@ -5258,7 +5299,10 @@ function buildContentJs(defaultApiEndpoint: string): string {
     if (typeof snap.storySkeleton === 'string' && snap.storySkeleton.trim()) {
       parts.push(snap.storySkeleton.trim());
     }
-    return parts.join(' | ').slice(0, 500);
+    if (typeof snap.insertDebug === 'string' && snap.insertDebug.trim()) {
+      parts.push(snap.insertDebug.trim());
+    }
+    return parts.join(' | ').slice(0, 900);
   }
 
   function persistFeedbackData(detected, vote, attemptNumber, gaveUp, rejectedList, extra) {
@@ -9854,6 +9898,17 @@ function buildContentJs(defaultApiEndpoint: string): string {
       const t = (node.textContent || '').trim();
       if (/^[0-9]$/.test(t)) return t;
     }
+    // Cek sibling langsung di pembungkus 1-tombol jika Duolingo menaruh lencana angka di luar <button>
+    const parent = el.parentElement;
+    if (parent && parent.querySelectorAll && parent.querySelectorAll('button').length === 1) {
+      const parentLeaves = parent.querySelectorAll('span, div, kbd');
+      for (let i = 0; i < parentLeaves.length; i++) {
+        const node = parentLeaves[i];
+        if (!node || node.children.length > 0 || el.contains(node)) continue;
+        const t = (node.textContent || '').trim();
+        if (/^[0-9]$/.test(t)) return t;
+      }
+    }
     return null;
   }
 
@@ -9861,11 +9916,90 @@ function buildContentJs(defaultApiEndpoint: string): string {
     if (!el) return '';
     const tokenText = el.querySelector && el.querySelector('[data-test="challenge-tap-token-text"]');
     if (tokenText && tokenText.textContent && tokenText.textContent.trim()) {
-      return tokenText.textContent.trim();
+      return window.JuniorsHintsDict.cleanChoiceText(tokenText.textContent.trim());
     }
     const clone = el.cloneNode(true);
     stripNonTextUiControls(clone);
-    return extractReadableText(clone);
+    return window.JuniorsHintsDict.cleanChoiceText(extractReadableText(clone));
+  }
+
+  function captureTileVisualState(btn) {
+    if (!btn || !btn.isConnected) return 'disconnected';
+    let bg = '';
+    let border = '';
+    let borderBottom = '';
+    let color = '';
+    let opacity = '';
+    try {
+      const cs = window.getComputedStyle(btn);
+      bg = cs.backgroundColor || '';
+      border = cs.borderColor || '';
+      borderBottom = cs.borderBottomColor || '';
+      color = cs.color || '';
+      opacity = cs.opacity || '';
+    } catch {}
+    const childClasses = btn.querySelectorAll
+      ? Array.from(btn.querySelectorAll('[class]'))
+          .slice(0, 6)
+          .map((c) => String(c.className || ''))
+          .join('|')
+      : '';
+    return [
+      btn.disabled ? 'D1' : 'D0',
+      btn.getAttribute('aria-disabled') || '',
+      btn.getAttribute('aria-pressed') || '',
+      btn.getAttribute('aria-selected') || '',
+      btn.getAttribute('aria-checked') || '',
+      btn.getAttribute('data-test') || '',
+      String(btn.className || ''),
+      childClasses,
+      bg,
+      border,
+      borderBottom,
+      color,
+      opacity,
+    ].join('::');
+  }
+
+  function dispatchPointerClick(el) {
+    if (!el || !el.isConnected) return;
+    let cx = 0;
+    let cy = 0;
+    try {
+      const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+      if (r && r.width > 0 && r.height > 0) {
+        cx = Math.round(r.left + r.width / 2);
+        cy = Math.round(r.top + r.height / 2);
+      }
+    } catch {}
+    const baseInit = {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      button: 0,
+      buttons: 1,
+      clientX: cx,
+      clientY: cy,
+    };
+    try {
+      if (typeof PointerEvent === 'function') {
+        el.dispatchEvent(new PointerEvent('pointerdown', Object.assign({ pointerId: 1, pointerType: 'mouse', isPrimary: true }, baseInit)));
+      }
+    } catch {}
+    try {
+      el.dispatchEvent(new MouseEvent('mousedown', baseInit));
+    } catch {}
+    try {
+      if (typeof PointerEvent === 'function') {
+        el.dispatchEvent(new PointerEvent('pointerup', Object.assign({ pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 0 }, baseInit)));
+      }
+    } catch {}
+    try {
+      el.dispatchEvent(new MouseEvent('mouseup', Object.assign({}, baseInit, { buttons: 0 })));
+    } catch {}
+    try {
+      el.dispatchEvent(new MouseEvent('click', Object.assign({}, baseInit, { buttons: 0 })));
+    } catch {}
   }
 
   function pressKeyboardDigit(digit) {
@@ -9874,11 +10008,10 @@ function buildContentJs(defaultApiEndpoint: string): string {
     const d = String(digit);
     const code = 'Digit' + d;
     const keyCode = d.charCodeAt(0);
+    const active = document.activeElement;
     const target =
-      (document.activeElement &&
-      document.activeElement !== document.body &&
-      document.activeElement.id !== HOST_ID
-        ? document.activeElement
+      (active && active !== document.body && !isInsideExtensionUi(active)
+        ? active
         : document.body) || document.documentElement;
     const evInit = {
       key: d,
@@ -10022,17 +10155,22 @@ function buildContentJs(defaultApiEndpoint: string): string {
           (item) => !hasFollowingDialogueElement(storiesRoot, item.el)
         );
         if (trailingTokens.length > 0 && trailingTokens[0].el) {
-          return (
-            trailingTokens[0].el.closest('[data-test="word-bank"], [data-test*="challenge"], [data-test*="stories"]') ||
-            trailingTokens[0].el.parentElement ||
-            storiesRoot
-          );
+          // Cari leluhur bersama terdekat (LCA) agar soal 2 kolom seperti Story Match Pairs mencakup KEDUA kolom!
+          let lca = trailingTokens[0].el.parentElement || storiesRoot;
+          while (
+            lca &&
+            lca !== storiesRoot &&
+            !trailingTokens.every((item) => lca.contains && lca.contains(item.el))
+          ) {
+            lca = lca.parentElement;
+          }
+          return lca || storiesRoot;
         }
         const trailingInput = Array.from(
           storiesRoot.querySelectorAll('input[type="text"], input:not([type]), textarea')
         ).find(
           (inp) =>
-            !inp.closest('#' + HOST_ID) &&
+            !isInsideExtensionUi(inp) &&
             isElementVisible(inp) &&
             !isButtonDisabled(inp) &&
             !inp.readOnly &&
@@ -10045,6 +10183,7 @@ function buildContentJs(defaultApiEndpoint: string): string {
       }
     }
     return (
+      document.querySelector('[data-test~="challenge"]') ||
       document.querySelector('[data-test*="challenge"]') ||
       document.querySelector('[data-test="stories-player"]') ||
       document.querySelector('main') ||
@@ -10463,74 +10602,299 @@ function buildContentJs(defaultApiEndpoint: string): string {
       return { ok: true, message: 'Terpilih!' };
     }
 
-    // 4. Soal Pasangkan Kata (Match Pairs — coba tombol angka 1–5 / 6–0 bila ada, lalu fallback klik berjeda)
-    const pairsToInsert =
-      Array.isArray(data.matchedPairs) && data.matchedPairs.length > 0
-        ? data.matchedPairs
-        : Array.isArray(data.pairs)
-        ? data.pairs
-        : [];
+    // 4. Soal Pasangkan Kata (Match Pairs)
+    //    Gunakan detektor kepingan yang sama persis dengan detectChallenge(), pisah kolom Kiri/Kanan secara geometris,
+    //    deteksi perubahan visual/DOM (class/style/aria/disabled) agar shortcut angka TIDAK pernah double-toggle membatalkan pilihan,
+    //    dan catat jejak debug lengkap (insertDebug) ke sesi & log Cloud SQL!
+    function resolvePairsToInsertList(d) {
+      if (Array.isArray(d.matchedPairs) && d.matchedPairs.length > 0) return d.matchedPairs;
+      if (Array.isArray(d.pairs) && d.pairs.length > 0) return d.pairs;
+      const rawAns = String(d.answer || '').trim();
+      if (!rawAns) return [];
+      const parsed = [];
+      for (const line of rawAns.split(/\\r?\\n/)) {
+        const m = line.match(/^\\s*(.+?)\\s*(?:->|→)\\s*(.+?)\\s*$/);
+        if (m && m[1] && m[2]) {
+          parsed.push({ left: m[1].trim(), right: m[2].trim() });
+        }
+      }
+      return parsed;
+    }
+
+    function collectMatchButtonsSplit(scopeRoot) {
+      const classified = getTapTokenButtonsClassified(scopeRoot);
+      const rawItems = [];
+      const seen = new Set();
+      for (const item of classified.textTokens) {
+        if (!item || !item.el || seen.has(item.el)) continue;
+        seen.add(item.el);
+        rawItems.push({ el: item.el, text: item.text || extractTapTokenText(item.el) });
+      }
+      const fallbackNodes = Array.from(
+        scopeRoot.querySelectorAll(
+          'button[data-test$="-challenge-tap-token"], button[data-test="challenge-tap-token"], button[data-test*="tap-token"], button[data-test*="stories-match-token"], [role="button"][data-test*="tap-token"]'
+        )
+      );
+      for (const btn of fallbackNodes) {
+        if (!btn || seen.has(btn)) continue;
+        seen.add(btn);
+        const lbl = extractTapTokenText(btn);
+        if (lbl) rawItems.push({ el: btn, text: lbl });
+      }
+
+      const active = rawItems.filter((item) => {
+        const btn = item.el;
+        if (!btn || !btn.isConnected) return false;
+        if (isInsideExtensionUi(btn)) return false;
+        if (isButtonDisabled(btn) || isFooterControlButton(btn)) return false;
+        if (!item.text) return false;
+        return isElementVisible(btn);
+      });
+
+      const withRect = active.map((item) => {
+        const r = item.el.getBoundingClientRect ? item.el.getBoundingClientRect() : null;
+        return {
+          el: item.el,
+          text: item.text,
+          norm: normalizeMatchWord(item.text),
+          left: r ? r.left : 0,
+          top: r ? r.top : 0,
+          width: r ? r.width : 0,
+        };
+      });
+
+      let leftCol = [];
+      let rightCol = [];
+      const validRects = withRect.filter((x) => x.width > 0);
+      if (validRects.length === withRect.length && validRects.length >= 2) {
+        const xs = validRects.map((x) => x.left);
+        const minX = Math.min(...xs);
+        const maxX = Math.max(...xs);
+        if (maxX - minX > 60) {
+          const midX = (minX + maxX) / 2;
+          leftCol = validRects.filter((x) => x.left <= midX).sort((a, b) => a.top - b.top);
+          rightCol = validRects.filter((x) => x.left > midX).sort((a, b) => a.top - b.top);
+        }
+      }
+      return { all: withRect, leftCol, rightCol };
+    }
+
+    async function activateMatchTile(btn, partnerBtn, digit, runId) {
+      const btnBefore = captureTileVisualState(btn);
+      const partnerBefore = partnerBtn ? captureTileVisualState(partnerBtn) : '';
+      const didReact = () => {
+        if (!btn.isConnected || isButtonDisabled(btn) || isChoiceMarkedSelected(btn)) return true;
+        if (captureTileVisualState(btn) !== btnBefore) return true;
+        if (partnerBtn) {
+          if (!partnerBtn.isConnected || isButtonDisabled(partnerBtn)) return true;
+          if (captureTileVisualState(partnerBtn) !== partnerBefore) return true;
+        }
+        return false;
+      };
+
+      // Strategi 1: Shortcut angka keyboard Duolingo (1-5 kiri, 6-0 kanan)
+      if (digit) {
+        pressKeyboardDigit(digit);
+        await sleepMs(105);
+        if (isFillCancelled(runId)) return { ok: false, cancelled: true, method: 'x' };
+        if (didReact()) {
+          return { ok: true, method: 'k' + digit };
+        }
+      }
+
+      // Strategi 2: Klik native button.click() HANYA jika shortcut keyboard tidak mengubah state visual/DOM sama sekali
+      blurExtensionHost();
+      btn.click();
+      await sleepMs(100);
+      if (isFillCancelled(runId)) return { ok: false, cancelled: true, method: 'x' };
+      if (didReact()) {
+        return { ok: true, method: 'c' };
+      }
+
+      // Strategi 3: Urutan lengkap pointerdown -> mousedown -> pointerup -> mouseup -> click
+      blurExtensionHost();
+      dispatchPointerClick(btn);
+      await sleepMs(100);
+      if (isFillCancelled(runId)) return { ok: false, cancelled: true, method: 'x' };
+      if (didReact()) {
+        return { ok: true, method: 'p' };
+      }
+
+      return { ok: false, method: '0' };
+    }
+
+    const pairsToInsert = resolvePairsToInsertList(data);
     if (data.type === 'match_pairs' && pairsToInsert.length > 0) {
-      let matchedPairsCount = 0;
+      const rootAttr = root && root.getAttribute ? String(root.getAttribute('data-test') || root.tagName || '').slice(0, 36) : '';
+      const initialPool = collectMatchButtonsSplit(root);
+      const sampleItem = initialPool.all[0];
+      const sampleStr = sampleItem
+        ? 's0:' +
+          sampleItem.el.tagName.toLowerCase() +
+          '(' +
+          String(sampleItem.el.getAttribute('data-test') || '').slice(0, 32) +
+          ',lbl="' +
+          sampleItem.text.slice(0, 18) +
+          '",dig=' +
+          (extractShortcutDigit(sampleItem.el) || '-') +
+          ',ap=' +
+          (sampleItem.el.getAttribute('aria-pressed') || '-') +
+          ')'
+        : 's0:none';
+
+      let tappedPairsCount = 0;
+      let reactedPairsCount = 0;
+      let verifiedDisabledCount = 0;
+      const methodStats = { k: 0, c: 0, p: 0, f: 0 };
+      const pairTraces = [];
+
+      function buildMatchDebugSummary() {
+        return (
+          'fill[match,root=' +
+          rootAttr.replace(/\\s+/g, '_') +
+          ',pairs=' +
+          pairsToInsert.length +
+          ',toks=' +
+          initialPool.all.length +
+          '(L' +
+          initialPool.leftCol.length +
+          '/R' +
+          initialPool.rightCol.length +
+          '),tap=' +
+          tappedPairsCount +
+          ',chg=' +
+          reactedPairsCount +
+          ',dis=' +
+          verifiedDisabledCount +
+          ',m=K' +
+          methodStats.k +
+          '/C' +
+          methodStats.c +
+          '/P' +
+          methodStats.p +
+          '/F' +
+          methodStats.f +
+          ' | ' +
+          pairTraces.join(';') +
+          ' | ' +
+          sampleStr +
+          ']'
+        ).slice(0, 480);
+      }
+
+      function saveMatchDebugSummary() {
+        const line = buildMatchDebugSummary();
+        try {
+          const fbKey = makeFeedbackKey(data);
+          const sess = ensureChallengeSession(fbKey);
+          sess.lastInsertDebug = line;
+        } catch {}
+        return line;
+      }
+
       for (let p = 0; p < pairsToInsert.length; p++) {
         if (isFillCancelled(runId)) return { ok: false, cancelled: true, message: 'Dibatalkan' };
         const pair = pairsToInsert[p];
         if (!pair || !pair.left || !pair.right) continue;
 
-        const allBtns = Array.from(
-          root.querySelectorAll(
-            'button[data-test$="-challenge-tap-token"], button[data-test="challenge-tap-token"], button[data-test*="tap-token"], button[data-test*="stories-match-token"]'
-          )
-        ).filter((btn) => {
-          if (!btn || !btn.isConnected) return false;
-          if (btn.closest && btn.closest('#' + HOST_ID)) return false;
-          if (isButtonDisabled(btn) || isAudioOrIconButton(btn) || isFooterControlButton(btn)) {
-            return false;
-          }
-          return isElementVisible(btn);
-        });
-
+        const pool = collectMatchButtonsSplit(root);
         const leftNorm = normalizeMatchWord(pair.left);
         const rightNorm = normalizeMatchWord(pair.right);
-        const leftBtn = allBtns.find((b) => normalizeMatchWord(getCleanInteractiveLabel(b)) === leftNorm);
-        const rightBtn = allBtns.find(
-          (b) => b !== leftBtn && normalizeMatchWord(getCleanInteractiveLabel(b)) === rightNorm
-        );
-        if (!leftBtn || !rightBtn) continue;
 
+        let leftItem = null;
+        let rightItem = null;
+        if (pool.leftCol.length > 0 && pool.rightCol.length > 0) {
+          leftItem = pool.leftCol.find((x) => x.norm === leftNorm) || null;
+          rightItem = pool.rightCol.find((x) => x.norm === rightNorm) || null;
+          // Jika urutan pasangan dari solver terbalik kolomnya, cek sisi sebaliknya
+          if (!leftItem || !rightItem) {
+            const swapL = pool.rightCol.find((x) => x.norm === leftNorm) || null;
+            const swapR = pool.leftCol.find((x) => x.norm === rightNorm) || null;
+            if (swapL && swapR) {
+              leftItem = swapR;
+              rightItem = swapL;
+            }
+          }
+        }
+        if (!leftItem || !rightItem) {
+          leftItem = pool.all.find((x) => x.norm === leftNorm) || null;
+          rightItem = pool.all.find((x) => x !== leftItem && x.norm === rightNorm) || null;
+        }
+        if (!leftItem || !rightItem) {
+          pairTraces.push(
+            'p' + p + ':miss(' + (leftItem ? 'R:' + pair.right.slice(0, 12) : 'L:' + pair.left.slice(0, 12)) + ')'
+          );
+          methodStats.f += 1;
+          saveMatchDebugSummary();
+          continue;
+        }
+
+        const leftBtn = leftItem.el;
+        const rightBtn = rightItem.el;
         const leftDigit = extractShortcutDigit(leftBtn);
-        let leftDone = false;
-        if (leftDigit) {
-          pressKeyboardDigit(leftDigit);
-          await sleepMs(110);
-          leftDone = isChoiceMarkedSelected(leftBtn) || isButtonDisabled(leftBtn);
-        }
-        if (!leftDone) {
-          blurExtensionHost();
-          leftBtn.click();
-        }
-        await sleepMs(randomJitterMs(135, 215));
+        const rightDigit = extractShortcutDigit(rightBtn);
+
+        const leftRes = await activateMatchTile(leftBtn, null, leftDigit, runId);
+        if (leftRes.cancelled) return { ok: false, cancelled: true, message: 'Dibatalkan' };
+        await sleepMs(randomJitterMs(125, 190));
         if (isFillCancelled(runId)) return { ok: false, cancelled: true, message: 'Dibatalkan' };
 
-        const rightDigit = extractShortcutDigit(rightBtn);
-        let rightDone = false;
-        if (rightDigit) {
-          pressKeyboardDigit(rightDigit);
-          await sleepMs(110);
-          rightDone = isChoiceMarkedSelected(rightBtn) || isButtonDisabled(rightBtn);
+        const rightRes = await activateMatchTile(rightBtn, leftBtn, rightDigit, runId);
+        if (rightRes.cancelled) return { ok: false, cancelled: true, message: 'Dibatalkan' };
+
+        if (
+          (leftBtn.isConnected && !isButtonDisabled(leftBtn)) ||
+          (rightBtn.isConnected && !isButtonDisabled(rightBtn))
+        ) {
+          await sleepMs(135);
         }
-        if (!rightDone) {
-          blurExtensionHost();
-          rightBtn.click();
+        const lDis = !leftBtn.isConnected || isButtonDisabled(leftBtn) ? 1 : 0;
+        const rDis = !rightBtn.isConnected || isButtonDisabled(rightBtn) ? 1 : 0;
+        const bothReacted = Boolean(leftRes.ok || rightRes.ok || lDis || rDis);
+
+        tappedPairsCount += 1;
+        if (bothReacted) reactedPairsCount += 1;
+        if (lDis && rDis) verifiedDisabledCount += 1;
+
+        for (const r of [leftRes, rightRes]) {
+          if (r.method && r.method[0] === 'k') methodStats.k += 1;
+          else if (r.method === 'c') methodStats.c += 1;
+          else if (r.method === 'p') methodStats.p += 1;
+          else methodStats.f += 1;
         }
-        matchedPairsCount += 1;
+        pairTraces.push(
+          'p' + p + ':' + leftRes.method + '>' + rightRes.method + '(d' + lDis + '/' + rDis + ')'
+        );
+        saveMatchDebugSummary();
+
         if (p < pairsToInsert.length - 1) {
-          await sleepMs(randomJitterMs(220, 320));
+          await sleepMs(randomJitterMs(190, 270));
         }
       }
-      return matchedPairsCount > 0
-        ? { ok: true, message: matchedPairsCount + ' pasangan dipilih!' }
-        : { ok: false, message: 'Kepingan pasangan tidak ditemukan.' };
+
+      const debugSummary = saveMatchDebugSummary();
+
+      if (tappedPairsCount === 0) {
+        return { ok: false, message: 'Kepingan pasangan tidak ditemukan.', debugSummary };
+      }
+      if (reactedPairsCount === 0) {
+        // Catat otomatis log diagnostik pasif jika 0 kepingan bereaksi agar penyebabnya langsung terlihat di Cloud SQL!
+        try {
+          persistFeedbackData(data, 'dislike', 1, false, [], {
+            captureMode: 'passive_expanded',
+            passiveOutcome: 'eval_mismatch',
+            userNote: 'Auto-debug match_pairs: 0 kepingan bereaksi saat Masukkan Jawaban',
+          });
+        } catch {}
+        return { ok: false, message: 'Gagal klik otomatis (cek log)', debugSummary };
+      }
+      return {
+        ok: true,
+        message:
+          (verifiedDisabledCount > 0 ? verifiedDisabledCount : reactedPairsCount) +
+          ' pasangan dipilih!',
+        debugSummary,
+      };
     }
 
     return { ok: false, message: 'Tipe soal ini tidak mendukung isi otomatis.' };
