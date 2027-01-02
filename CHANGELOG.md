@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.21] - 2027-01-01
+
+### Added
+- **Unified Multi-Layer QA Gate (`npm run qa:fast`, `npm run qa:e2e`, `npm run qa`)**: Added extension/background/server contract tests (JS syntax validation across all generated files, ZIP integrity, `background.js` VM log compaction round-trip, and `dictionary.js` parity) and a 5-scenario real headless Chromium E2E runner covering isolated correction/bug-report `<iframe>` typing, `match_pairs` auto-click, `word_bank` capitalization, `fill_blank` extraction, and `Story Mode` standby/hold/release lifecycle.
+
+### Fixed
+- **Word-Bank Auto-Click Case Sensitivity (`Masukkan Jawaban`)**: Caught by the new Chromium E2E suite — updated `insertAnswerIntoDuolingo` to prefer exact case-sensitive tile matches (`"He"` vs `"he"`) before falling back to case-insensitive matching so auto-clicking respects sentence capitalization.
+
 ## [2.6.20] - 2026-12-29
 
 ### Added

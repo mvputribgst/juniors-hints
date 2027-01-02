@@ -10439,15 +10439,21 @@ function buildContentJs(defaultApiEndpoint: string): string {
         if (isFillCancelled(runId)) return { ok: false, cancelled: true, message: 'Dibatalkan' };
         const targetWord = rawTargets[i];
         const targetNorm = normalizeMatchWord(targetWord);
-        const targetExact = String(targetWord || '').trim().toLowerCase();
+        const targetRaw = String(targetWord || '').trim();
+        const targetExact = targetRaw.toLowerCase();
 
         const currentBank = getWordBankTokenButtonsForFill(root);
         const candidates = currentBank.buttons.filter(
           (btn) => !usedButtons.has(btn) && !isButtonDisabled(btn)
         );
         let matchBtn = candidates.find(
-          (btn) => getCleanInteractiveLabel(btn).trim().toLowerCase() === targetExact
+          (btn) => getCleanInteractiveLabel(btn).trim() === targetRaw
         );
+        if (!matchBtn) {
+          matchBtn = candidates.find(
+            (btn) => getCleanInteractiveLabel(btn).trim().toLowerCase() === targetExact
+          );
+        }
         if (!matchBtn) {
           matchBtn = candidates.find(
             (btn) => normalizeMatchWord(getCleanInteractiveLabel(btn)) === targetNorm

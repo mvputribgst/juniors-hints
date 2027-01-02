@@ -1,7 +1,7 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "2.6.20",
+  "version": "2.6.21",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -10,7 +10,10 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js release",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/core/solverEngine.test.ts src/core/storyHelpers.test.ts src/core/correctionTyping.test.ts",
+    "test": "tsx --test src/core/solverEngine.test.ts src/core/storyHelpers.test.ts src/core/correctionTyping.test.ts src/core/routes.test.ts src/core/extensionContracts.test.ts",
+    "qa:fast": "npm run lint && npm test",
+    "qa:e2e": "tsx scripts/qa-e2e-chromium.ts",
+    "qa": "npm run qa:fast && npm run qa:e2e",
     "build:extension": "tsx scripts/bump-version.ts --auto && tsx scripts/build-extension.ts",
     "version:auto": "tsx scripts/bump-version.ts --auto",
     "version:patch": "tsx scripts/bump-version.ts --patch",
